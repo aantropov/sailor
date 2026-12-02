@@ -132,6 +132,15 @@ namespace Sailor
 			const RHI::RHIMaterialPtr& source,
 			RHI::RHIVertexDescriptionPtr vertex,
 			bool bSkinned);
+		struct CustomDepthPipeline
+		{
+			RHI::RHIMaterialPtr m_pipeline;
+			RHI::RHIMaterialVersionPtr m_sourceVersion;
+			uint64_t m_lastUsedFrame = 0;
+		};
+		TMap<RHI::RHIMaterialPtr, CustomDepthPipeline> m_customDepthPipelines;
+		bool SelectCustomDepthPipeline(RHI::RHIBatch& batch, uint64_t frame);
+		void EvictCustomDepthPipelines(uint64_t frame);
 		// Culling
 		ShaderSetPtr m_pComputeMeshCullingShader{};
 		Framegraph::TextureBindingCache m_textureBindingCache;

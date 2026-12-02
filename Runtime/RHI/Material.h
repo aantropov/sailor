@@ -1,6 +1,7 @@
 #pragma once
 #include "Memory/RefPtr.hpp"
 #include "Types.h"
+#include "Engine/Types.h"
 #include "Containers/Map.h"
 #include "GraphicsDriver/Vulkan/VulkanApi.h"
 #include "GraphicsDriver/Vulkan/VulkanPipeline.h"
@@ -102,12 +103,14 @@ namespace Sailor::RHI
 		} m_vulkan{};
 #endif
 		SAILOR_API RHIMaterial(RenderState renderState, RHIShaderPtr vertexShader, RHIShaderPtr fragmentShader,
-			RHIVertexDescriptionPtr vertexDescription = {}, EPrimitiveTopology topology = EPrimitiveTopology::TriangleList) :
+			RHIVertexDescriptionPtr vertexDescription = {}, EPrimitiveTopology topology = EPrimitiveTopology::TriangleList,
+			ShaderSetPtr sourceShader = {}) :
 			m_renderState(std::move(renderState)),
 			m_vertexShader(vertexShader),
 			m_fragmentShader(fragmentShader),
 			m_vertexDescription(std::move(vertexDescription)),
-			m_topology(topology)
+			m_topology(topology),
+			m_sourceShader(std::move(sourceShader))
 		{}
 
 		SAILOR_API bool IsReady() const;
@@ -118,6 +121,7 @@ namespace Sailor::RHI
 		SAILOR_API RHIShaderPtr GetFragmentShader() const { return m_fragmentShader; }
 		const RHIVertexDescriptionPtr& GetVertexDescription() const { return m_vertexDescription; }
 		EPrimitiveTopology GetTopology() const { return m_topology; }
+		const ShaderSetPtr& GetSourceShader() const { return m_sourceShader; }
 
 		SAILOR_API RHIShaderBindingSetPtr GetBindings() const;
 		SAILOR_API RHIMaterialVersionPtr GetVersion() const;
@@ -143,6 +147,7 @@ namespace Sailor::RHI
 		RHIShaderPtr m_fragmentShader;
 		RHIVertexDescriptionPtr m_vertexDescription;
 		EPrimitiveTopology m_topology;
+		ShaderSetPtr m_sourceShader;
 
 		mutable SpinLock m_versionLock;
 		RHIMaterialVersionPtr m_version{};

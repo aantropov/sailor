@@ -1799,6 +1799,7 @@ namespace
 		const auto content = std::filesystem::path(SAILOR_TEST_SOURCE_DIR) / "Content";
 		ShaderAsset shader;
 		shader.Deserialize(YAML::LoadFile((content / "Shaders/Standard_glTF.shader").string()));
+		Require(shader.GetSupportedDefines().Contains("DEPTH_ONLY"), "the standard shader must advertise custom depth");
 		const glm::vec4* color = nullptr;
 		Require(shader.GetDefaultUniformsVec4().Find("material.baseColorFactor", color) && *color == glm::vec4(1),
 			"the surface shader must describe a white default base color");
@@ -2231,6 +2232,27 @@ void main() { result.value = params.value; }
 		compileRuntimeFragment(
 			"Shaders/Standard_glTF.shader",
 			{ "ALPHA_CUTOUT" });
+		const char* standard = "Shaders/Standard_glTF.shader";
+		const ReflectedShader opaqueDepth(compileRuntimeFragment(standard, { "DEPTH_ONLY", "MOTIONS" }));
+		Require(opaqueDepth.GetModule().descriptor_binding_count == 0u &&
+			opaqueDepth.GetModule().entry_points[0].output_variable_count == 0u,
+			"opaque depth must not sample the material or write color or motion");
+		const ReflectedShader maskedDepth(compileRuntimeFragment(standard,
+			{ "DEPTH_ONLY", "SKINNING", "MOTIONS", "ALPHA_CUTOUT", "TRANSMISSION" }));
+		Require(maskedDepth.GetModule().entry_points[0].output_variable_count == 0u,
+			"masked depth must not write color or motion");
+		RequireSpirvStorageBufferBinding(maskedDepth, 3u, 0u);
+#if defined(__APPLE__)
+		RequireSpirvStorageBufferBinding(maskedDepth, 4u, 0u);
+		RequireSpirvCombinedImageSamplerBinding(maskedDepth, 4u, 1u);
+#else
+		RequireSpirvCombinedImageSamplerBinding(maskedDepth, 4u, 0u);
+#endif
+		RequireSpirvDescriptorBindingAbsent(maskedDepth, 1u, 0u);
+		const ReflectedShader depthVertex(compileRuntimeVertex(standard,
+			{ "DEPTH_ONLY", "SKINNING", "MOTIONS", "ALPHA_CUTOUT", "TRANSMISSION" }));
+		RequireSpirvStorageBufferBinding(depthVertex, 5u, 0u);
+		RequireSpirvDescriptorBindingAbsent(depthVertex, 0u, 2u);
 		const ReflectedShader materialExtensions(
 			compileRuntimeFragment(
 				"Shaders/Standard_glTF.shader",

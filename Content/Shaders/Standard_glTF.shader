@@ -16,6 +16,7 @@ defines:
  - MATERIAL_IOR
  - SUPPORT_LIGHTS_OVERFLOW
  - MOTIONS
+ - DEPTH_ONLY
 
 defaultUniformsVec4:
   material.baseColorFactor: [1, 1, 1, 1]
@@ -77,7 +78,7 @@ glslVertex: |
   {
     uint instanceIndex = instanceIndices.instance[gl_InstanceIndex];
     mat4 modelMatrix = data.instance[instanceIndex].model;
-  #ifdef TRANSMISSION
+  #if defined(TRANSMISSION) && !defined(DEPTH_ONLY)
     mat3 instanceLinearMatrix = mat3(modelMatrix);
     vout.modelScale = vec3(
       length(instanceLinearMatrix[0]),
@@ -99,6 +100,10 @@ glslVertex: |
     }
   #endif
 
+  #ifdef DEPTH_ONLY
+    vec4 vertexPosition = modelMatrix * vec4(inPosition, 1.0);
+    gl_Position = frame.projection * (frame.view * vertexPosition);
+  #else
     BuildForwardVertexFrame(
       modelMatrix,
       inPosition,
@@ -108,12 +113,13 @@ glslVertex: |
       vout.worldPosition,
       vout.normal,
       vout.tangentBasis);
+    reflectionProbeIndex = data.instance[instanceIndex].reflectionProbeIndex;
+  #endif
 
     vout.color = inColor;
     vout.texcoord = inTexcoord;
     materialInstance = data.instance[instanceIndex].materialInstance;
-    reflectionProbeIndex = data.instance[instanceIndex].reflectionProbeIndex;
-  #ifdef MOTIONS
+  #if defined(MOTIONS) && !defined(DEPTH_ONLY)
     ObjectMotionData motion = data.instance[instanceIndex].motion;
     bool historyValid = motion.state.y != 0u;
     vec4 oldPosition = vec4(inPosition, 1.0);
@@ -142,7 +148,9 @@ glslFragment: |
   #endif
   } vin;
   
+  #ifndef DEPTH_ONLY
   layout(location=0) out vec4 outColor;
+  #endif
 
   #ifdef SHEEN
   layout(set=1, binding=19) uniform samplerCube g_sheenEnvCubemap;
@@ -522,13 +530,7 @@ glslFragment: |
   
   void main() 
   {
-    const vec3 viewDirection = normalize(vin.worldPosition - frame.cameraPosition.xyz);
-    // gl_FragCoord is expressed in the full scene render extent. AO and the
-    // resolved GI target are lower-resolution resources, so their texture size
-    // must not be used to normalize the screen coordinate.
-    const vec2 viewportUv = gl_FragCoord.xy *
-      rcp(vec2(frame.viewportSize));
-    
+  #if !defined(DEPTH_ONLY) || defined(ALPHA_CUTOUT)
     MaterialData material = GetMaterialData();
     if(material.baseColorSampler != 0)
     {
@@ -542,6 +544,15 @@ glslFragment: |
       discard;
     }
   #endif
+
+  #endif
+  #ifndef DEPTH_ONLY
+    const vec3 viewDirection = normalize(vin.worldPosition - frame.cameraPosition.xyz);
+    // gl_FragCoord is expressed in the full scene render extent. AO and the
+    // resolved GI target are lower-resolution resources, so their texture size
+    // must not be used to normalize the screen coordinate.
+    const vec2 viewportUv = gl_FragCoord.xy *
+      rcp(vec2(frame.viewportSize));
 
     if(material.ormSampler != 0)
     {
@@ -918,5 +929,6 @@ glslFragment: |
     outColor.a = material.baseColorFactor.a;
   #ifdef MOTIONS
     WriteMotionFragment(outColor.a);
+  #endif
   #endif
   }

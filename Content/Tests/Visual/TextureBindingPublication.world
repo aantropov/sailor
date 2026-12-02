@@ -8,7 +8,7 @@ prefabs:
         scale: [1, 1, 1, 1]
         parentIndex: 4294967295
         instanceId: 18190000000000000001
-        components: [0]
+        components: [0, 1]
     components:
       - typename: Sailor::TextureBindingPublicationTestComponent
         overrideProperties:
@@ -16,3 +16,7 @@ prefabs:
           quitAfterFinish: true
           fileId: NullFileId
           instanceId: 1819000000000001_18190000000000000001
+      - typename: Sailor::CameraComponent
+        overrideProperties:
+          fileId: NullFileId
+          instanceId: 1819000000000002_18190000000000000001

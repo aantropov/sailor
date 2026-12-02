@@ -5,7 +5,7 @@ struct ObjectMotionData
   uvec4 state;
 };
 
-#if defined(MOTIONS) && !defined(SHADOW) && !defined(SHADOW_CASTER)
+#if defined(MOTIONS) && !defined(SHADOW) && !defined(SHADOW_CASTER) && !defined(DEPTH_ONLY)
 #ifdef VERTEX
 layout(location=12) out vec4 motionCurrentClip;
 layout(location=13) out vec4 motionPreviousClip;

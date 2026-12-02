@@ -111,6 +111,68 @@ RHI::RHIMaterialPtr DepthPrepassNode::GetOrAddDepthMaterial(
 	return material;
 }
 
+bool DepthPrepassNode::SelectCustomDepthPipeline(RHIBatch& batch, uint64_t frame)
+{
+	const auto& sourceShader = batch.m_material->GetSourceShader();
+	if (!sourceShader)
+	{
+		return true;
+	}
+
+	auto& entry = m_customDepthPipelines[batch.m_material];
+	entry.m_lastUsedFrame = frame;
+	if (!entry.m_pipeline || entry.m_sourceVersion != batch.m_materialVersion)
+	{
+		auto compiler = App::GetSubmodule<ShaderCompiler>();
+		const auto asset = compiler->LoadShaderAsset(sourceShader->GetFileId());
+		if (asset && asset->GetSupportedDefines().Contains("DEPTH_ONLY"))
+		{
+			auto defines = sourceShader->GetDefines();
+			if (!defines.Contains("DEPTH_ONLY"))
+			{
+				defines.Add("DEPTH_ONLY");
+			}
+			ShaderSetPtr shader;
+			compiler->LoadShader(sourceShader->GetFileId(), shader, defines);
+			if (!shader || !shader->IsReady())
+			{
+				return false;
+			}
+			entry.m_pipeline = RHI::Renderer::GetDriver()->CreateMaterial(
+				batch.m_material->GetVertexDescription(), batch.m_material->GetTopology(),
+				batch.m_material->GetRenderState(), shader, batch.GetMaterialBindings());
+			if (!entry.m_pipeline)
+			{
+				return false;
+			}
+		}
+		else
+		{
+			entry.m_pipeline = batch.m_material;
+		}
+		entry.m_sourceVersion = batch.m_materialVersion;
+	}
+	// The source version owns the material SSBO and its instance index for this submission.
+	batch.m_material = entry.m_pipeline;
+	return true;
+}
+
+void DepthPrepassNode::EvictCustomDepthPipelines(uint64_t frame)
+{
+	TVector<RHIMaterialPtr> expired;
+	for (const auto& entry : m_customDepthPipelines)
+	{
+		if (frame > entry.Second()->m_lastUsedFrame && frame - entry.Second()->m_lastUsedFrame > 5u)
+		{
+			expired.Add(entry.First());
+		}
+	}
+	for (const auto& material : expired)
+	{
+		m_customDepthPipelines.Remove(material);
+	}
+}
+
 RHI::ESortingOrder DepthPrepassNode::GetSortingOrder() const
 {
 	const std::string& sortOrder = GetString("Sorting"_h);
@@ -169,6 +231,7 @@ Tasks::TaskPtr<void, void> DepthPrepassNode::Prepare(RHI::RHIFrameGraphPtr frame
 				BuildStableArenas(sceneViewSnapshot, *submissionResources, preparedMaterials, QueueTagHash);
 			}
 			Framegraph::Details::EvictTextureBindingCache(m_textureBindingCache, sceneViewSnapshot.m_frame);
+			EvictCustomDepthPipelines(sceneViewSnapshot.m_frame);
 			m_pagedArenaCache.Evict(sceneViewSnapshot.m_frame);
 			m_customPagedArenaCache.Evict(sceneViewSnapshot.m_frame);
 			BuildVisiblePacket(sceneViewSnapshot, *submissionResources, preparedMaterials, QueueTagHash, bVirtualizeInstancePayloads);
@@ -538,6 +601,11 @@ void DepthPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 				continue;
 			}
 			RHIBatch batch = preparedMaterials.MakeBatch(preparedDepthMaterial, mesh);
+			if (bRequiredCustomDepth && !SelectCustomDepthPipeline(batch, sceneView.m_frame))
+			{
+				resources.m_bAreMaterialsReady = false;
+				continue;
+			}
 
 			if (bRequiredCustomDepth || bMaskedQueue)
 			{
@@ -660,6 +728,11 @@ void DepthPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 				}
 
 				RHIBatch batchTemplate = preparedMaterials.MakeBatch(depthMaterial, sourceMesh);
+				if (bRequiredCustomDepth && !SelectCustomDepthPipeline(batchTemplate, sceneView.m_frame))
+				{
+					resources.m_bAreMaterialsReady = false;
+					continue;
+				}
 				const auto materialData = GetDepthMaterialData(sourceMaterial->GetRenderState(),
 					bRequiredCustomDepth ? preparedMaterials.Get(depthMaterial).m_materialInstance : 0u,
 					meshIndex < group.m_baseColorSamplers.Num() ? group.m_baseColorSamplers[meshIndex] : 0u,
@@ -1032,6 +1105,7 @@ void DepthPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListP
 
 void DepthPrepassNode::Clear()
 {
+	m_customDepthPipelines.Clear();
 	m_textureBindingCache.Clear();
 	m_pagedArenaCache.Clear();
 	m_customPagedArenaCache.Clear();
