@@ -217,6 +217,21 @@ namespace
 			"an empty catalogue must not create geometry");
 	}
 
+	void TestStarMagnitudeChangesOnlyFlux()
+	{
+		const std::string colors = YAML::Dump(MakeStarColors());
+		auto catalogue = MakeStarCatalogue();
+		WriteStarField(catalogue, 50, int16_t(-100));
+		const auto bright = SkyNodeProbe::ParseStarsMesh(colors, catalogue);
+		WriteStarField(catalogue, 50, int16_t(400));
+		const auto faint = SkyNodeProbe::ParseStarsMesh(colors, catalogue);
+		Require(bright.m_first.Num() == 1 && faint.m_first.Num() == 1, "both magnitudes must produce a point");
+		const auto& a = bright.m_first[0];
+		const auto& b = faint.m_first[0];
+		Require(a.m_position == b.m_position && IsNear(glm::length(a.m_position), 1.0f) &&
+			IsNear(a.m_color.a, 100.0f * b.m_color.a), "five magnitudes must scale flux a hundredfold at the same direction");
+	}
+
 	void TestStarCatalogueColorsAndIndependentParses()
 	{
 		const auto catalogue = MakeStarCatalogue();
@@ -232,7 +247,7 @@ namespace
 					const auto result = SkyNodeProbe::ParseStarsMesh(yaml, catalogue);
 					Require(result.m_first.Num() == 1 && result.m_second.Num() == 1 && result.m_second[0] == 0,
 						"a complete catalogue must return the original point-list topology");
-					Require(IsNear(result.m_first[0].m_position, Utils::ConvertToEuclidean(1.0f, 0.3f, 1.0f) / 2.4f * 5000.0f) &&
+					Require(IsNear(result.m_first[0].m_position, Utils::ConvertToEuclidean(1.0f, 0.3f, 1.0f)) &&
 						IsNear(result.m_first[0].m_color, glm::vec4(glm::pow(color, glm::vec3(1 / 2.2f)), 1)),
 						"parallel parses must preserve positions and use only their own color table");
 				}
@@ -278,7 +293,7 @@ namespace
 			std::memcpy(&ra, record + 4, sizeof(ra));
 			std::memcpy(&dec, record + 12, sizeof(dec));
 			std::memcpy(&magnitude, record + 22, sizeof(magnitude));
-			const auto position = Utils::ConvertToEuclidean(float(ra), float(dec), 1.0f) / (magnitude / 100.0f + 0.4f) * 5000.0f;
+			const auto position = Utils::ConvertToEuclidean(float(ra), float(dec), 1.0f);
 			Require(result.m_second[i] == i && result.m_first[i].m_position == position,
 				"every owned star must retain its exact original position and index");
 			glm::vec3 color(1);
@@ -290,8 +305,10 @@ namespace
 				color = colors[(temperature - 1000) / 100];
 				++numeric;
 			}
-			const glm::vec4 expected(pow(color.x, 1 / 2.2f), pow(color.y, 1 / 2.2f), pow(color.z, 1 / 2.2f), 1);
-			Require(result.m_first[i].m_color == expected, "numeric classifications must keep the original temperature and gamma mapping");
+			const float flux = std::pow(10.0f, -0.4f * (magnitude * 0.01f - 2.0f));
+			const glm::vec4 expected(pow(color.x, 1 / 2.2f), pow(color.y, 1 / 2.2f), pow(color.z, 1 / 2.2f), flux);
+			Require(glm::vec3(result.m_first[i].m_color) == glm::vec3(expected) && IsNear(result.m_first[i].m_color.w, flux),
+				"each star must retain its spectral color and relative visual flux");
 		}
 		Require(numeric == 9029, "all 9029 numeric classifications must be covered by exact color parity");
 	}
@@ -1555,6 +1572,7 @@ int main()
 		{ "SkyNodeRenderState", TestSkyNodeRenderState },
 		{ "SelectedSkyControlsLinkedSun", TestSelectedSkyControlsLinkedSun },
 		{ "StarCatalogueEpochs", TestStarCatalogueEpochs },
+		{ "StarMagnitudeChangesOnlyFlux", TestStarMagnitudeChangesOnlyFlux },
 		{ "StarCatalogueColorsAndIndependentParses", TestStarCatalogueColorsAndIndependentParses },
 		{ "OwnedStarCatalogueParity", TestOwnedStarCatalogueParity },
 		{ "CloudNoiseRemapping", TestCloudNoiseRemapping },

@@ -43,32 +43,23 @@ glslVertex: |
   layout(location=DefaultColorBinding) in vec4 inColor;
   
   layout(location=0) out vec4 fragColor;
-  layout(location=1) out vec4 fragWPosition;
-  layout(location=2) out vec4 fragUV;
-  
-  void main() 
+  layout(location=1) out vec3 starDirection;
+
+  void main()
   {
-    gl_PointSize = 1;
-  	gl_Position = frame.projection * frame.view * PushConstants.model * vec4(inPosition, 1.0);
-
-    // Stars are directions on the celestial sphere. Keep them on the reverse-Z
-    // far plane so changing the camera far distance cannot clip the catalogue.
-    gl_Position.z = 0.0f;
-
-    vec3 pos = gl_Position.xyz/gl_Position.w;
-    
-    //pos.y = 1.0f - pos.y;
-    fragUV.xy = (pos.xy + 1) * 0.5f;
+    starDirection = mat3(PushConstants.model) * inPosition;
+    gl_Position = frame.projection * vec4(mat3(frame.view) * starDirection, 0.0);
+    // A celestial direction belongs on the reverse-Z far plane at every camera position.
+    gl_Position.z = 0.0;
+    gl_PointSize = 1.0;
     fragColor = inColor;
   }
 
 glslFragment: |
   layout(location=0) in vec4 fragColor;
-  layout(location=1) in vec4 worldPos;
-  layout(location=2) in vec4 fragUV;
-  
+  layout(location=1) in vec3 starDirection;
   layout(location=0) out vec4 outColor;
-  
+
   layout(set = 0, binding = 0) uniform FrameData
   {
       mat4 view;
@@ -98,7 +89,7 @@ glslFragment: |
     vec4 lightDirection;
   } data;
   
-  layout(set=1, binding=6) uniform sampler2D cloudsSampler;
+  // SkyNode composites the cloud layer over the stars in the next draw.
 
   const float earthRadius = 6371000.0f;
 
@@ -179,38 +170,17 @@ glslFragment: |
   void main()
   { 
     const vec3 origin = frame.cameraPosition.xyz;
-    vec2 viewportPos = gl_FragCoord.xy / vec2(frame.viewportSize);
-    viewportPos.y = 1.0f - viewportPos.y;
-    
-    vec4 dirWorldSpace = vec4(0);
-    
-    dirWorldSpace.xyz = ScreenSpaceToViewSpace(viewportPos, 1.0f, frame.invProjection).xyz;
-    dirWorldSpace.z *= -1;
-    dirWorldSpace = normalize(inverse(frame.view) * dirWorldSpace);
-
-    outColor = vec4(0);
-
-    float clouds = texture(cloudsSampler, viewportPos).a;
-
-    if(RayCanReachSky(origin, dirWorldSpace.xyz))
+    vec3 direction = normalize(starDirection);
+    if (!RayCanReachSky(origin, direction))
     {
-        const float mask = clamp(1 - 1000 * clamp(length(viewportPos.xy - fragUV.xy), 0.0, 1), 0, 1);
-        const vec3 dirToSun = normalize(-data.lightDirection.xyz);
-        const vec3 planetUp = normalize(vec3(
-          origin.x,
-          earthRadius + origin.y,
-          origin.z));
-        const float sunElevation = asin(clamp(
-          dot(dirToSun, planetUp),
-          -1.0f,
-          1.0f));
-        const float starVisibility = 1.0f - smoothstep(
-          radians(-18.0f),
-          radians(-6.0f),
-          sunElevation);
-
-        outColor = mask * fragColor;
-        outColor.xyz *= starVisibility * (1.0f - clouds) * 0.15f;
-        outColor.a = starVisibility;
+      discard;
     }
+
+    vec3 up = normalize(origin + vec3(0.0, earthRadius, 0.0));
+    float solarHeight = dot(normalize(-data.lightDirection.xyz), up);
+    float night = 1.0 - smoothstep(sin(radians(-18.0)), sin(radians(-6.0)), solarHeight);
+    float elevation = max(dot(direction, up), 0.0);
+    float transmission = exp(-0.14 / max(elevation, 0.025));
+    const float magnitudeTwoRadiance = 8.0;
+    outColor = vec4(fragColor.rgb * (magnitudeTwoRadiance * fragColor.a * night * transmission), 0.0);
   }
