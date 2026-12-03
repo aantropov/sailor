@@ -74,6 +74,16 @@ public sealed record RuntimeGIProbesQualitySettings
     public int MaxDirtyUploadBytesPerFrame { get; init; } = 2 * 1024 * 1024;
 }
 
+public sealed record ContactShadowSettings
+{
+    public double Strength { get; init; }
+    public double Distance { get; init; } = 15;
+    public double RayLength { get; init; } = 0.72;
+    public int Steps { get; init; } = 12;
+    public double Thickness { get; init; } = 0.18;
+    public double Bias { get; init; } = 0.012;
+}
+
 public sealed record GraphicsQualityPresetSettings
 {
     public double ResolutionFactor { get; init; }
@@ -85,6 +95,7 @@ public sealed record GraphicsQualityPresetSettings
     public double DistantShadowDistance { get; init; }
     public int ShadowCascadeCount { get; init; }
     public IReadOnlyList<int> ShadowCascadeResolutions { get; init; } = [];
+    public ContactShadowSettings ContactShadows { get; init; } = new();
     public bool SupportSoftShadows { get; init; }
     public double CloudsResolutionMultiplier { get; init; }
     public bool CloudsDithering { get; init; }
@@ -531,6 +542,17 @@ public static class GraphicsSettingsValidator
                 "Maximum GI probe states per snapshot",
                 "0 and 16");
         }
+        var contact = preset.ContactShadows;
+        ValidateFiniteRange(contact.Strength, 0, 1, $"{path}.contactShadows.strength", "Contact shadow strength", issues);
+        ValidateFiniteRange(contact.Distance, 0.01, 1000, $"{path}.contactShadows.distance", "Contact shadow distance", issues);
+        ValidateFiniteRange(contact.RayLength, 0.001, 100, $"{path}.contactShadows.rayLength", "Contact ray length", issues);
+        ValidateFiniteRange(contact.Steps, 1, 64, $"{path}.contactShadows.steps", "Contact trace steps", issues);
+        ValidateFiniteRange(contact.Thickness, 0.001, 10, $"{path}.contactShadows.thickness", "Contact thickness", issues);
+        ValidateFiniteRange(contact.Bias, 0, 10, $"{path}.contactShadows.bias", "Contact trace bias", issues);
+        if (contact.Bias >= contact.Thickness)
+        {
+            issues.Add(new GraphicsSettingsValidationIssue($"{path}.contactShadows.bias", "Contact trace bias must be below thickness."));
+        }
         ValidateRuntimeGIProbes(
             preset.RuntimeGIProbes,
             $"{path}.runtimeGIProbes",
@@ -943,10 +965,35 @@ public static class GraphicsSettingsYamlCodec
                 "maxGiProbeStatesPerSnapshot",
                 $"{path}.maxGiProbeStatesPerSnapshot",
                 issues),
+            ContactShadows = ReadContactShadows(preset, $"{path}.contactShadows", issues),
             RuntimeGIProbes = ReadRuntimeGIProbes(
                 preset,
                 $"{path}.runtimeGIProbes",
                 issues)
+        };
+    }
+
+    static ContactShadowSettings ReadContactShadows(
+        YamlMappingNode preset,
+        string path,
+        ICollection<GraphicsSettingsValidationIssue> issues)
+    {
+        var defaults = new ContactShadowSettings();
+        if (!preset.Children.ContainsKey("contactShadows"))
+        {
+            return defaults;
+        }
+        var node = ReadMapping(preset, "contactShadows", path, issues);
+        double Read(string key, double fallback) =>
+            node.Children.ContainsKey(key) ? ReadDouble(node, key, $"{path}.{key}", issues) : fallback;
+        return defaults with
+        {
+            Strength = Read("strength", defaults.Strength),
+            Distance = Read("distance", defaults.Distance),
+            RayLength = Read("rayLength", defaults.RayLength),
+            Steps = ReadOptionalInt(node, "steps", $"{path}.steps", defaults.Steps, issues),
+            Thickness = Read("thickness", defaults.Thickness),
+            Bias = Read("bias", defaults.Bias)
         };
     }
 
@@ -1007,6 +1054,13 @@ public static class GraphicsSettingsYamlCodec
             preset,
             "maxGiProbeStatesPerSnapshot",
             settings.MaxGiProbeStatesPerSnapshot);
+        var contact = GetWritableMapping(preset, "contactShadows");
+        SetScalar(contact, "strength", settings.ContactShadows.Strength);
+        SetScalar(contact, "distance", settings.ContactShadows.Distance);
+        SetScalar(contact, "rayLength", settings.ContactShadows.RayLength);
+        SetScalar(contact, "steps", settings.ContactShadows.Steps);
+        SetScalar(contact, "thickness", settings.ContactShadows.Thickness);
+        SetScalar(contact, "bias", settings.ContactShadows.Bias);
         var runtime = GetWritableMapping(preset, "runtimeGIProbes");
         SetScalar(runtime, "version", settings.RuntimeGIProbes.Version);
         SetScalar(runtime, "enabled", settings.RuntimeGIProbes.Enabled);

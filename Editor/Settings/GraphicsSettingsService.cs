@@ -935,6 +935,7 @@ static class GraphicsSettingsEquality
             left.MsaaSamples == right.MsaaSamples &&
             left.ShadowQuality == right.ShadowQuality &&
             left.ShadowBias.Equals(right.ShadowBias) &&
+            left.ContactShadows == right.ContactShadows &&
             left.ShadowDistance.Equals(right.ShadowDistance) &&
             left.DistantShadowDistance.Equals(right.DistantShadowDistance) &&
             left.ShadowCascadeCount == right.ShadowCascadeCount &&

@@ -50,6 +50,20 @@ namespace
 			"distantShadowDistance", "requires at least two cascades and a distance above shadowDistance, up to 100000 m");
 		RequireSetting(profile.m_shadowDistance >= 1.0f && profile.m_shadowDistance <= 10000.0f,
 			"shadowDistance", "must be in the range [1, 10000]");
+		const auto& contact = profile.m_contactShadows;
+		RequireSetting(contact.m_strength >= 0.0f && contact.m_strength <= 1.0f,
+			"contactShadows.strength", "must be in the range [0, 1]");
+		RequireSetting(contact.m_distance >= 0.01f && contact.m_distance <= 1000.0f,
+			"contactShadows.distance", "must be in the range [0.01, 1000]");
+		RequireSetting(contact.m_rayLength >= 0.001f && contact.m_rayLength <= 100.0f,
+			"contactShadows.rayLength", "must be in the range [0.001, 100]");
+		RequireSetting(contact.m_steps >= 1u && contact.m_steps <= 64u,
+			"contactShadows.steps", "must be in the range [1, 64]");
+		RequireSetting(contact.m_thickness >= 0.001f && contact.m_thickness <= 10.0f,
+			"contactShadows.thickness", "must be in the range [0.001, 10]");
+		RequireSetting(contact.m_bias >= 0.0f && contact.m_bias <= 10.0f,
+			"contactShadows.bias", "must be in the range [0, 10]");
+		RequireSetting(contact.m_bias < contact.m_thickness, "contactShadows.bias", "must be below thickness");
 		RequireSetting(profile.m_cloudsResolutionMultiplier >= 0.0625f && profile.m_cloudsResolutionMultiplier <= 2.0f,
 			"cloudsResolutionMultiplier", "must be in the range [0.0625, 2.0]");
 		RequireSetting(IsTextureResolution(profile.m_skyResolution), "skyResolution", "must be a power of two in [32, 8192]");

@@ -43,6 +43,7 @@ public class SettingsContractsTests
             var changed = preset with
             {
                 ResolutionFactor = 0.5,
+                ContactShadows = new ContactShadowSettings { Strength = 0.8, Steps = 19, RayLength = 1.5 },
                 RuntimeGIProbes = preset.RuntimeGIProbes with { WorkerCount = 3 }
             };
             var project = before.Project with
@@ -65,6 +66,7 @@ public class SettingsContractsTests
                 var expected = level == quality ? changed : before.Project.Graphics.Presets.Get(level);
                 var actual = after.Project.Graphics.Presets.Get(level);
                 Assert.Equal(expected.ResolutionFactor, actual.ResolutionFactor);
+                Assert.Equal(expected.ContactShadows, actual.ContactShadows);
                 Assert.Equal(expected.RuntimeGIProbes, actual.RuntimeGIProbes);
             }
             Assert.True(GraphicsSettingsYamlCodec.TryLoadRoot(

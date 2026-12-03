@@ -93,6 +93,16 @@ namespace Sailor::Settings
 		uint32_t m_height = 1u;
 	};
 
+	struct ContactShadowSettings final
+	{
+		float m_strength = 0.0f;
+		float m_distance = 15.0f;
+		float m_rayLength = 0.72f;
+		uint32_t m_steps = 12u;
+		float m_thickness = 0.18f;
+		float m_bias = 0.012f;
+	};
+
 	struct SAILOR_SHARED_API GraphicsQualityProfile final
 	{
 		float m_resolutionFactor = 1.0f;
@@ -111,6 +121,7 @@ namespace Sailor::Settings
 			0u,
 			0u
 		};
+		ContactShadowSettings m_contactShadows{};
 		bool m_bSupportSoftShadows = false;
 		float m_cloudsResolutionMultiplier = 0.5f;
 		bool m_bCloudsDithering = false;

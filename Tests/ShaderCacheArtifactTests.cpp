@@ -2155,6 +2155,18 @@ void main() { result.value = params.value; }
 			if (shader.m_bLighting)
 			{
 				RequireLocalReflectionUniformLayout(fragment);
+				RequireSpirvCombinedImageSamplerBinding(fragment, 2u, 5u);
+				const auto* contact = fragment.FindBinding(2u, 6u);
+				using Contact = Framegraph::RenderSceneNode::ContactShadowParameters;
+				Require(contact && contact->descriptor_type == SPV_REFLECT_DESCRIPTOR_TYPE_UNIFORM_BUFFER &&
+					contact->block.padded_size == sizeof(Contact) && contact->block.member_count == 6u &&
+					contact->block.members[0].offset == offsetof(Contact, m_strength) &&
+					contact->block.members[1].offset == offsetof(Contact, m_distance) &&
+					contact->block.members[2].offset == offsetof(Contact, m_rayLength) &&
+					contact->block.members[3].offset == offsetof(Contact, m_steps) &&
+					contact->block.members[4].offset == offsetof(Contact, m_thickness) &&
+					contact->block.members[5].offset == offsetof(Contact, m_bias),
+					"contact shadow trace settings must match the pass uniform layout");
 				RequireSpirvCombinedImageSamplerBinding(fragment, 1u, 21u);
 				RequireSpirvStorageBufferArrayStride(
 					fragment,

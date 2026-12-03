@@ -143,8 +143,12 @@ renderTargets:
 		graph.ResetCurrentDepthPyramids();
 		Require(!graph.HasCurrentDepthPyramid(pyramid),
 			"another view or a skipped producer must not reuse stale depth");
+		graph.SetCurrentLinearDepth(pyramid, replacement);
+		Require(graph.GetCurrentLinearDepth(pyramid) == replacement && !graph.GetCurrentLinearDepth(replacement),
+			"contact shadows must sample linear depth from the matching scene depth attachment");
 		graph.MarkCurrentDepthPyramid(replacement);
 		graph.Clear();
+		Require(!graph.GetCurrentLinearDepth(pyramid), "clearing a view must invalidate its linear depth");
 		Require(!graph.HasCurrentDepthPyramid(replacement),
 			"clearing the frame graph must invalidate recorded depth");
 	}

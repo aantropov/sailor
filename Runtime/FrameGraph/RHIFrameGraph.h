@@ -47,6 +47,17 @@ namespace Sailor::RHI
 		SAILOR_API RHI::RHISurfacePtr GetSurface(StringHash name) const;
 		SAILOR_API glm::ivec2 GetSceneRenderExtent();
 
+		// Linear depth is valid only for the depth attachment and view that produced it.
+		void SetCurrentLinearDepth(RHITexturePtr source, RHITexturePtr linearDepth)
+		{
+			m_linearDepthSource = std::move(source);
+			m_currentLinearDepth = std::move(linearDepth);
+		}
+		RHITexturePtr GetCurrentLinearDepth(const RHITexturePtr& source) const
+		{
+			return source && source == m_linearDepthSource ? m_currentLinearDepth : RHITexturePtr{};
+		}
+
 		void ResetCurrentDepthPyramids() { m_currentDepthPyramids.Clear(); }
 		void MarkCurrentDepthPyramid(RHI::RHITexturePtr pyramid)
 		{
@@ -121,6 +132,8 @@ namespace Sailor::RHI
 		TVector<Framegraph::FrameGraphNodePtr> m_graph;
 		// Cleared for every recorded view, including multiple cameras in one frame.
 		TVector<RHI::RHITexturePtr> m_currentDepthPyramids;
+		RHITexturePtr m_linearDepthSource;
+		RHITexturePtr m_currentLinearDepth;
 
 		RHI::RHIMeshPtr m_postEffectPlane;
 

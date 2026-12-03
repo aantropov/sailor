@@ -174,6 +174,18 @@ layout(set = 4, binding = 1) uniform sampler2D textureSamplers[];
 layout(set = 4, binding = 0) uniform sampler2D textureSamplers[];
 #endif
 
+// The source is the current view's linearized prepass, including masked casters.
+layout(set = 2, binding = 5) uniform sampler2D g_contactShadowDepth;
+layout(std140, set = 2, binding = 6) uniform ContactShadowParameters
+{
+  float strength;
+  float distance;
+  float rayLength;
+  uint steps;
+  float thickness;
+  float bias;
+} contactShadows;
+
 const float Epsilon = 0.00001;
 const vec3 Fdielectric = vec3(0.04);
 
@@ -322,6 +334,49 @@ float CalculateLocalLightShadow(
     lightData.shadowBias);
 }
 
+float TraceDirectionalContactShadow(vec3 worldPosition, vec3 directionToLight)
+{
+  vec3 receiver = (frame.view * vec4(worldPosition, 1.0)).xyz;
+  float cameraDistance = length(receiver);
+  if(cameraDistance >= contactShadows.distance)
+  {
+    return 1.0;
+  }
+
+  vec3 viewRay = mat3(frame.view) * directionToLight * contactShadows.rayLength;
+  vec4 clipOrigin = frame.projection * vec4(receiver, 1.0);
+  vec4 clipRay = frame.projection * vec4(viewRay, 0.0);
+  float bias = contactShadows.bias;
+  float thickness = contactShadows.thickness;
+  float occlusion = 0.0;
+  for(uint i = 1u; i <= contactShadows.steps; ++i)
+  {
+    float t = float(i) / float(contactShadows.steps);
+    // Finer samples at the receiver resolve thin grass against the ground.
+    float travel = t * mix(0.3, 1.0, t);
+    vec4 clip = clipOrigin + travel * clipRay;
+    if(clip.w <= 0.0 || clip.z < 0.0 || clip.z > clip.w)
+    {
+      break;
+    }
+    vec2 uv = (clip.xy / clip.w) * vec2(0.5, -0.5) + 0.5;
+    if(any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0))))
+    {
+      break;
+    }
+    float sampleDepth = textureLod(g_contactShadowDepth, uv, 0.0).r;
+    float separation = -(receiver.z + travel * viewRay.z) - sampleDepth - bias;
+    if(separation > 0.0 && separation < thickness)
+    {
+      float hit = smoothstep(0.0, 0.1 * thickness, separation) *
+        (1.0 - smoothstep(0.5 * thickness, thickness, separation));
+      occlusion = max(occlusion, hit * (1.0 - smoothstep(0.5, 1.0, travel)));
+    }
+  }
+  float fade = 1.0 - smoothstep(0.6 * contactShadows.distance, contactShadows.distance, cameraDistance);
+  return 1.0 - contactShadows.strength * fade * occlusion;
+}
+
 ForwardLightSample ResolveForwardLightSample(
   LightData lightData,
   uint lightIndex,
@@ -337,10 +392,15 @@ ForwardLightSample ResolveForwardLightSample(
   if(lightData.type == 0u)
   {
     result.direction = -lightData.direction;
-    result.shadow = CalculateCascadedDirectionalShadow(
-      lightData,
-      worldPosition,
-      geometricNormal);
+    // LightingECS publishes a shadow type only for the directional CSM owner.
+    if(lightData.shadowType != SHADOW_TYPE_NONE)
+    {
+      result.shadow = CalculateCascadedDirectionalShadow(lightData, worldPosition, geometricNormal);
+      if(contactShadows.strength > 0.0 && result.shadow > 0.0)
+      {
+        result.shadow *= TraceDirectionalContactShadow(worldPosition, result.direction);
+      }
+    }
   }
   else if(lightData.type == 1u || lightData.type == 2u)
   {

@@ -183,6 +183,31 @@ graphics:
 		std::cout << "GraphicsSettings five complete built-in presets passed\n";
 	}
 
+	void TestContactShadows()
+	{
+		auto document = ProjectDocument();
+		auto high = document["graphics"]["presets"]["High"];
+		high["contactShadows"] = YAML::Load("{strength: 0.8, rayLength: 0.9, steps: 24}");
+		auto parsed = ParseProjectGraphicsSettings(YAML::Dump(document));
+		Require(parsed.IsLoaded(), parsed.m_diagnostic);
+		const auto& contact = parsed.m_settings.GetProfile(EGraphicsQuality::High).m_contactShadows;
+		Require(contact.m_strength == 0.8f && contact.m_rayLength == 0.9f && contact.m_steps == 24u &&
+			contact.m_distance == 15.0f && contact.m_thickness == 0.18f && contact.m_bias == 0.012f,
+			"a partial contact shadow block must preserve defaults for omitted trace parameters");
+		Require(parsed.m_settings.GetProfile(EGraphicsQuality::Low).m_contactShadows.m_strength == 0.0f,
+			"unconfigured quality presets must disable contact shadow tracing");
+
+		for (const auto& invalid : { "{steps: 0}", "{steps: 65}", "{rayLength: 0}", "{distance: .nan}",
+			"{bias: 0.2, thickness: 0.1}", "{strength: 2}" })
+		{
+			high["contactShadows"] = YAML::Load(invalid);
+			parsed = ParseProjectGraphicsSettings(YAML::Dump(document));
+			Require(parsed.m_status == EGraphicsSettingsLoadStatus::Invalid &&
+				parsed.m_diagnostic.find("contactShadows.") != std::string::npos,
+				"invalid contact shadow settings must identify the trace parameter");
+		}
+	}
+
 	void TestFramesInFlight()
 	{
 		for (uint32_t frames : { 1u, 2u, 3u, 4u })
@@ -534,6 +559,7 @@ int main(int argc, char** argv)
 	{
 		TestPresets();
 		TestFramesInFlight();
+		TestContactShadows();
 		TestBorrowedSourceNames();
 		TestReflectedSerialization();
 		TestProfileDiagnostics();

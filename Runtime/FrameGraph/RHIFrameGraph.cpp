@@ -397,6 +397,7 @@ void RHIFrameGraph::PublishGlobalIlluminationRenderStats(const RHIGlobalIllumina
 void RHIFrameGraph::Clear()
 {
 	PublishGlobalIlluminationRenderStats({});
+	SetCurrentLinearDepth({}, {});
 	ResetCurrentDepthPyramids();
 	m_samplers.Clear();
 	m_graph.Clear();
@@ -816,6 +817,7 @@ bool RHIFrameGraph::Process(RHI::RHISceneViewPtr rhiSceneView,
 		}
 		auto& snapshot = rhiSceneView->m_snapshots[i];
 		SAILOR_PROFILE_SCOPE("Process snapshot");
+		SetCurrentLinearDepth({}, {});
 		ResetCurrentDepthPyramids();
 
 		auto cmdList = renderer->GetDriver()->CreateCommandList(false, RHI::ECommandListQueue::Graphics);

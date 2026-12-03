@@ -951,6 +951,12 @@ public sealed class SettingsPanelView : ContentView
         readonly Switch _enableGlobalIllumination;
         readonly Entry _maxGiProbeStatesPerSnapshot;
         readonly Switch _runtimeGIEnabled;
+        readonly Entry _contactStrength;
+        readonly Entry _contactDistance;
+        readonly Entry _contactRayLength;
+        readonly Entry _contactSteps;
+        readonly Entry _contactThickness;
+        readonly Entry _contactBias;
         readonly Entry _runtimeGIMaxActiveProbes;
         readonly Entry _runtimeGISpacingMultiplier;
         readonly Entry _runtimeGIInitialSamples;
@@ -1025,6 +1031,12 @@ public sealed class SettingsPanelView : ContentView
                 HorizontalOptions = LayoutOptions.End
             };
             _runtimeGIEnabled.Toggled += (_, _) => _changed();
+            _contactStrength = CreateEntry(draft.ContactShadows.Strength);
+            _contactDistance = CreateEntry(draft.ContactShadows.Distance);
+            _contactRayLength = CreateEntry(draft.ContactShadows.RayLength);
+            _contactSteps = CreateEntry(draft.ContactShadows.Steps);
+            _contactThickness = CreateEntry(draft.ContactShadows.Thickness);
+            _contactBias = CreateEntry(draft.ContactShadows.Bias);
             _runtimeGIMaxActiveProbes = CreateEntry(
                 draft.RuntimeGIProbes.MaxActiveProbes);
             _runtimeGISpacingMultiplier = CreateEntry(
@@ -1068,6 +1080,13 @@ public sealed class SettingsPanelView : ContentView
                 _vegetationInstanceBudget.Text ?? string.Empty,
                 _lodBias.Text ?? string.Empty,
                 _enableGlobalIllumination.IsToggled,
+                new ContactShadowDraft(
+                    _contactStrength.Text ?? string.Empty,
+                    _contactDistance.Text ?? string.Empty,
+                    _contactRayLength.Text ?? string.Empty,
+                    _contactSteps.Text ?? string.Empty,
+                    _contactThickness.Text ?? string.Empty,
+                    _contactBias.Text ?? string.Empty),
                 _maxGiProbeStatesPerSnapshot.Text ?? string.Empty,
                 new RuntimeGIProbesQualityDraft(
                     _runtimeGIEnabled.IsToggled,
@@ -1099,6 +1118,12 @@ public sealed class SettingsPanelView : ContentView
                     CreatePresetField("Distant Shadow Distance", "Extend the last cascade to this distance in meters. Set to 0 to use the ordinary range.", _distantShadowDistance),
                     CreatePresetField("Shadow Cascade Count", "Active directional cascades, 1–4", _shadowCascadeCount),
                     CreatePresetField("Cascade Resolutions", "Comma-separated powers of two, one per active cascade", _shadowCascadeResolutions),
+                    CreatePresetField("Contact shadow strength", "0 disables tracing; 1 applies full occlusion", _contactStrength),
+                    CreatePresetField("Contact shadow distance", "Camera range in meters; fades over the last 40%", _contactDistance),
+                    CreatePresetField("Contact ray length", "Maximum distance along the light ray, in meters", _contactRayLength),
+                    CreatePresetField("Contact trace steps", "Depth samples per ray, 1–64", _contactSteps),
+                    CreatePresetField("Contact thickness", "Maximum depth separation for a hit, in meters", _contactThickness),
+                    CreatePresetField("Contact trace bias", "Minimum depth separation for a hit, in meters", _contactBias),
                     CreatePresetField("Soft Shadows", "Enable soft shadow filtering", _supportSoftShadows),
                     CreatePresetField("Clouds Resolution Multiplier", "0.0625–2.0", _cloudsResolutionMultiplier),
                     CreatePresetField("Clouds Dithering", "Render interleaved cloud samples", _cloudsDithering),
@@ -1187,132 +1212,6 @@ public sealed class SettingsPanelView : ContentView
         static string FormatPresetState(bool expanded, bool isActive)
             => $"{(expanded ? "▾" : "▸")}{(isActive ? "  Active" : string.Empty)}";
 
-        public bool TryBuild(
-            out GraphicsQualityPresetSettings settings,
-            ICollection<GraphicsSettingsValidationIssue> issues)
-        {
-            var path = $"graphics.presets.{Quality}";
-            var valid = true;
-            valid &= TryParseDouble(
-                _resolutionFactor.Text,
-                $"{path}.resolutionFactor",
-                "Resolution factor",
-                issues,
-                out var resolutionFactor);
-            valid &= TryParseInt(
-                _fpsCap.Text,
-                $"{path}.fpsCap",
-                "FPS cap",
-                issues,
-                out var fpsCap);
-            valid &= TryParseDouble(
-                _shadowBias.Text,
-                $"{path}.shadowBias",
-                "Shadow bias",
-                issues,
-                out var shadowBias);
-            valid &= TryParseDouble(
-                _shadowDistance.Text,
-                $"{path}.shadowDistance",
-                "Shadow distance",
-                issues,
-                out var shadowDistance);
-            valid &= TryParseCascadeResolutions(
-                _shadowCascadeResolutions.Text,
-                $"{path}.shadowCascadeResolutions",
-                issues,
-                out var cascadeResolutions);
-            valid &= TryParseDouble(
-                _cloudsResolutionMultiplier.Text,
-                $"{path}.cloudsResolutionMultiplier",
-                "Clouds resolution multiplier",
-                issues,
-                out var cloudsResolutionMultiplier);
-            valid &= TryParseDouble(_distantShadowDistance.Text, $"{path}.distantShadowDistance", "Distant shadow distance", issues, out var distantShadowDistance);
-            valid &= TryParseInt(
-                _skyResolution.Text,
-                $"{path}.skyResolution",
-                "Sky resolution",
-                issues,
-                out var skyResolution);
-            valid &= TryParseInt(
-                _vegetationInstanceBudget.Text,
-                $"{path}.vegetationInstanceBudget",
-                "Vegetation instance budget",
-                issues,
-                out var vegetationInstanceBudget);
-            valid &= TryParseInt(
-                _lodBias.Text,
-                $"{path}.lodBias",
-                "LOD bias",
-                issues,
-                out var lodBias);
-            valid &= TryParseInt(
-                _maxGiProbeStatesPerSnapshot.Text,
-                $"{path}.maxGiProbeStatesPerSnapshot",
-                "Maximum GI probe states per snapshot",
-                issues,
-                out var maxGiProbeStatesPerSnapshot);
-            var runtimePath = $"{path}.runtimeGIProbes";
-            valid &= TryParseInt(_runtimeGIMaxActiveProbes.Text, $"{runtimePath}.maxActiveProbes", "Runtime GI probe capacity", issues, out var runtimeMaxActiveProbes);
-            valid &= TryParseDouble(_runtimeGISpacingMultiplier.Text, $"{runtimePath}.spacingMultiplier", "Runtime GI spacing multiplier", issues, out var runtimeSpacingMultiplier);
-            valid &= TryParseInt(_runtimeGIInitialSamples.Text, $"{runtimePath}.initialSamplesPerProbe", "Runtime GI initial samples", issues, out var runtimeInitialSamples);
-            valid &= TryParseInt(_runtimeGITargetSamples.Text, $"{runtimePath}.targetSamplesPerProbe", "Runtime GI target samples", issues, out var runtimeTargetSamples);
-            valid &= TryParseInt(_runtimeGIWorkerCount.Text, $"{runtimePath}.workerCount", "Runtime GI worker count", issues, out var runtimeWorkerCount);
-            valid &= TryParseDouble(_runtimeGICpuDutyFraction.Text, $"{runtimePath}.cpuDutyFraction", "Runtime GI CPU duty fraction", issues, out var runtimeCpuDuty);
-            valid &= TryParseDouble(_runtimeGICpuBudgetMilliseconds.Text, $"{runtimePath}.cpuBudgetMilliseconds", "Runtime GI CPU budget", issues, out var runtimeCpuBudget);
-            valid &= TryParseDouble(_runtimeGIMaxPublicationsPerSecond.Text, $"{runtimePath}.maxPublicationsPerSecond", "Runtime GI publication rate", issues, out var runtimePublicationRate);
-            valid &= TryParseDouble(_runtimeGIInitialPublicationCoverage.Text, $"{runtimePath}.initialPublicationCoverage", "Runtime GI initial coverage", issues, out var runtimeInitialCoverage);
-            valid &= TryParseInt(_runtimeGIMaxDirtyUploadBytesPerFrame.Text, $"{runtimePath}.maxDirtyUploadBytesPerFrame", "Runtime GI upload budget", issues, out var runtimeUploadBudget);
-
-            var msaaSamples = _msaaSamples.SelectedItem is int msaa
-                ? msaa
-                : 0;
-            var shadowQuality =
-                _shadowQuality.SelectedItem is PickerOption<GraphicsShadowQuality> shadow
-                    ? shadow.Value
-                    : (GraphicsShadowQuality)(-1);
-            var cascadeCount =
-                _shadowCascadeCount.SelectedItem is int count
-                    ? count
-                    : 0;
-            settings = new GraphicsQualityPresetSettings
-            {
-                ResolutionFactor = resolutionFactor,
-                FpsCap = fpsCap,
-                MsaaSamples = msaaSamples,
-                ShadowQuality = shadowQuality,
-                ShadowBias = shadowBias,
-                ShadowDistance = shadowDistance,
-                DistantShadowDistance = distantShadowDistance,
-                ShadowCascadeCount = cascadeCount,
-                ShadowCascadeResolutions = cascadeResolutions,
-                SupportSoftShadows = _supportSoftShadows.IsToggled,
-                CloudsResolutionMultiplier = cloudsResolutionMultiplier,
-                CloudsDithering = _cloudsDithering.IsToggled,
-                SkyResolution = skyResolution,
-                VegetationInstanceBudget = vegetationInstanceBudget,
-                LodBias = lodBias,
-                EnableGlobalIllumination = _enableGlobalIllumination.IsToggled,
-                MaxGiProbeStatesPerSnapshot = maxGiProbeStatesPerSnapshot,
-                RuntimeGIProbes = new RuntimeGIProbesQualitySettings
-                {
-                    Enabled = _runtimeGIEnabled.IsToggled,
-                    MaxActiveProbes = runtimeMaxActiveProbes,
-                    SpacingMultiplier = runtimeSpacingMultiplier,
-                    InitialSamplesPerProbe = runtimeInitialSamples,
-                    TargetSamplesPerProbe = runtimeTargetSamples,
-                    WorkerCount = runtimeWorkerCount,
-                    CpuDutyFraction = runtimeCpuDuty,
-                    CpuBudgetMilliseconds = runtimeCpuBudget,
-                    MaxPublicationsPerSecond = runtimePublicationRate,
-                    InitialPublicationCoverage = runtimeInitialCoverage,
-                    MaxDirtyUploadBytesPerFrame = runtimeUploadBudget
-                }
-            };
-            return valid;
-        }
-
         Entry CreateEntry(string text)
         {
             var entry = new Entry
@@ -1374,95 +1273,6 @@ public sealed class SettingsPanelView : ContentView
         }
 
 
-        static bool TryParseDouble(
-            string? text,
-            string path,
-            string displayName,
-            ICollection<GraphicsSettingsValidationIssue> issues,
-            out double value)
-        {
-            if (double.TryParse(
-                    text,
-                    NumberStyles.Float,
-                    CultureInfo.InvariantCulture,
-                    out value) &&
-                double.IsFinite(value))
-            {
-                return true;
-            }
-
-            issues.Add(new GraphicsSettingsValidationIssue(
-                path,
-                $"{displayName} must be a finite number using '.' as the decimal separator."));
-            value = 0;
-            return false;
-        }
-
-        static bool TryParseInt(
-            string? text,
-            string path,
-            string displayName,
-            ICollection<GraphicsSettingsValidationIssue> issues,
-            out int value)
-        {
-            if (int.TryParse(
-                    text,
-                    NumberStyles.Integer,
-                    CultureInfo.InvariantCulture,
-                    out value))
-            {
-                return true;
-            }
-
-            issues.Add(new GraphicsSettingsValidationIssue(
-                path,
-                $"{displayName} must be an integer."));
-            value = 0;
-            return false;
-        }
-
-        static bool TryParseCascadeResolutions(
-            string? text,
-            string path,
-            ICollection<GraphicsSettingsValidationIssue> issues,
-            out IReadOnlyList<int> values)
-        {
-            var parsed = new List<int>();
-            var parts = (text ?? string.Empty).Split(
-                ',',
-                StringSplitOptions.TrimEntries);
-            if (parts.Length == 0 || parts.Any(string.IsNullOrWhiteSpace))
-            {
-                issues.Add(new GraphicsSettingsValidationIssue(
-                    path,
-                    "Cascade resolutions must be a comma-separated list of integers."));
-                values = [];
-                return false;
-            }
-
-            foreach (var part in parts)
-            {
-                if (!int.TryParse(
-                        part,
-                        NumberStyles.Integer,
-                        CultureInfo.InvariantCulture,
-                        out var value))
-                {
-                    issues.Add(new GraphicsSettingsValidationIssue(
-                        path,
-                        $"Cascade resolution '{part}' is not an integer."));
-                    values = [];
-                    return false;
-                }
-                parsed.Add(value);
-            }
-
-            values = parsed;
-            return true;
-        }
-
-        static string FormatDouble(double value)
-            => value.ToString("0.####", CultureInfo.InvariantCulture);
     }
 
     sealed class SettingsEditorRow : INotifyPropertyChanged
