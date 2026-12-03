@@ -155,7 +155,10 @@ glslFragment: |
         break;
       }
     }
-    if(owner == uint(-1)) return;
+    if(owner == uint(-1))
+    {
+      return;
+    }
     const LightData sun = light.instance[owner];
     float linearDepth = texture(linearDepthSampler, fragTexcoord).r;
     float shadowFarPlane = min(frame.cameraZNearZFar.y, sun.shadowDistance);

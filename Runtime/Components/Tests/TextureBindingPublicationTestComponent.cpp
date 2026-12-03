@@ -419,7 +419,10 @@ namespace
 			CreateSnapshot(test.m_snapshot, test.m_scene);
 			test.m_depth = TRefPtr<DepthNode>::Make();
 			test.m_depth->SetString("Tag"_h, "Opaque");
-			if (i == 1u) test.m_depth->SetString("VirtualizeInstancePayloads"_h, "false");
+			if (i == 1u)
+			{
+				test.m_depth->SetString("VirtualizeInstancePayloads"_h, "false");
+			}
 			Prepare(*test.m_depth, test.m_snapshot);
 #if defined(__APPLE__)
 			auto* entry = FindEntry(test.m_depth->Cache(), state.m_requestedIndices);

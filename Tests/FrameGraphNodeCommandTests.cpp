@@ -552,6 +552,8 @@ namespace
 				const uint32_t draws = passes && test.bind ? 1u : 0u;
 				Require(commands.m_regions == std::vector<std::string>{ "Frame" } && !commands.m_inRenderPass,
 					"linear depth must close its render/debug regions on ready and skipped paths");
+				Require(graph->GetCurrentLinearDepth(depth) == (draws ? target : RHIRenderTargetPtr{}),
+					"contact shadows require linear depth recorded successfully for this view");
 				Require(commands.m_regionStarts == regionsBefore + passes && commands.m_renderPasses == passesBefore + passes &&
 					commands.m_draws == drawsBefore + draws && node->GetDrawCallStats().m_numBatches == draws,
 					"pending/missing inputs must emit no pass; binding refusal must emit no draw or stale statistics");
@@ -1138,7 +1140,10 @@ void main() {
 		const auto path = workspace / "Content" / "CustomMaskedDepth.shader";
 		YAML::Node shader;
 		shader["includes"].push_back("Shaders/Constants.glsl");
-		for (const char* define : { "SKINNING", "ALPHA_CUTOUT", "PACKED_SHADOW_CASTER", "DEPTH_ONLY" }) shader["defines"].push_back(define);
+		for (const char* define : { "SKINNING", "ALPHA_CUTOUT", "PACKED_SHADOW_CASTER", "DEPTH_ONLY" })
+		{
+			shader["defines"].push_back(define);
+		}
 		shader["glslCommon"] = R"glsl(
 #version 450
 layout(std430, set=3, binding=0) readonly buffer MaterialData { vec4 instance[]; } material;
@@ -1876,6 +1881,7 @@ frame:
 
 		RHITexturePtr GetCloudsTexture() const { return m_pCloudsTexture; }
 		ShaderSetPtr GetBlitShader() const { return m_pBlitShader; }
+		ShaderSetPtr GetStarsShader() const { return m_pStarsShader; }
 		std::array<Tasks::TaskPtr<TVector<uint8_t>>, 2> GetNoiseTasks() const { return { m_createNoiseLow, m_createNoiseHigh }; }
 		std::array<RHITexturePtr, 2> GetNoiseTextures() const { return { m_pCloudsNoiseLowTexture, m_pCloudsNoiseHighTexture }; }
 		void SetNoiseTextures(const std::array<RHITexturePtr, 2>& textures)
@@ -1898,6 +1904,61 @@ frame:
 			m_skyParams.m_cloudsCoverage = 0.0f;
 		}
 	};
+
+	void TestStarVisibility(const RHIMeshPtr& catalogue, const ShaderSetPtr& shader)
+	{
+		auto& driver = Renderer::GetDriver();
+		auto commands = Renderer::GetDriverCommands();
+		const RenderState state{ false, false, 0, false, ECullMode::Back, EBlendMode::Additive, EFillMode::Point, 0, false };
+		auto material = driver->CreateMaterial(catalogue->m_vertexDescription, EPrimitiveTopology::PointList, state, shader);
+		auto frame = driver->CreateShaderBindings();
+		auto sky = driver->CreateShaderBindings();
+		auto frameBuffer = driver->AddBufferToShaderBindings(frame, "frameData"_h, sizeof(UboFrameData), 0, EShaderBindingType::UniformBuffer);
+		auto lightBuffer = driver->AddBufferToShaderBindings(sky, "data"_h, sizeof(glm::vec4), 0, EShaderBindingType::UniformBuffer);
+		auto target = driver->CreateRenderTarget(glm::ivec2(Side), 1, EFormat::R32G32B32A32_SFLOAT);
+		const glm::vec3 eye{ 117, 45, 62 };
+		const glm::mat4 model(1);
+		for (uint32_t i = 0; i < 3; ++i)
+		{
+			const bool looksUp = i != 2;
+			const bool midnight = i != 1;
+			UboFrameData data{};
+			data.m_view = glm::lookAt(eye, eye + glm::vec3(0, looksUp ? 1 : -1, 0), glm::vec3(0, 0, -1));
+			data.m_projection = Math::PerspectiveRH(glm::radians(80.f), 1.f, 0.1f, 1000.f);
+			data.m_invProjection = glm::inverse(data.m_projection);
+			data.m_cameraPosition = glm::vec4(eye, 1);
+			data.m_viewportSize = glm::ivec2(2 * Side);
+			const glm::vec4 sunDirection(0, midnight ? 1 : -1, 0, 0);
+			auto upload = driver->CreateCommandList(false, ECommandListQueue::Graphics);
+			auto draw = driver->CreateCommandList(false, ECommandListQueue::Graphics);
+			commands->BeginCommandList(upload, true);
+			commands->BeginCommandList(draw, true);
+			commands->UpdateShaderBinding(upload, frameBuffer, &data, sizeof(data));
+			commands->UpdateShaderBinding(upload, lightBuffer, &sunDirection, sizeof(sunDirection));
+			ClearColor(draw, target, glm::vec4(0, 0, 0, 1));
+			commands->ImageMemoryBarrier(draw, target, EImageLayout::ColorAttachmentOptimal);
+			commands->BeginRenderPass(draw, { target }, nullptr, glm::vec4(0, 0, Side, Side), glm::ivec2(0), false, glm::vec4(0), 0, false);
+			commands->SetViewport(draw, 0, Side, Side, -float(Side), glm::vec2(0), glm::vec2(Side), 0, 1);
+			commands->BindMaterial(draw, material);
+			Require(commands->BindShaderBindings(draw, material, { frame, sky }), "the star draw must bind the frame and sky uniforms");
+			commands->BindVertexBuffer(draw, catalogue->m_vertexBuffer, catalogue->m_vertexBuffer->GetOffset());
+			commands->BindIndexBuffer(draw, catalogue->m_indexBuffer, catalogue->m_indexBuffer->GetOffset());
+			commands->PushConstants(draw, material, sizeof(model), &model);
+			commands->DrawIndexed(draw, uint32_t(catalogue->m_indexBuffer->GetSize() / sizeof(uint32_t)), 1u, 0u, 0u, 0u);
+			commands->EndRenderPass(draw);
+			auto pixels = ReadColor(draw, target);
+			CompleteCommands(upload, draw);
+			const auto values = static_cast<const glm::vec4*>(pixels->GetPointer());
+			float peak = 0.0f;
+			for (uint32_t pixel = 0; pixel < Side * Side; ++pixel)
+			{
+				Require(std::isfinite(values[pixel].r) && values[pixel].a == 1.0f, "stars must preserve the sky opacity");
+				peak = std::max(peak, values[pixel].r);
+			}
+			Require(midnight && looksUp ? peak > 1.0f : peak == 0.0f,
+				"the half-resolution star draw must light the night sky and vanish in daylight and below the horizon");
+		}
+	}
 
 	void TestSkyWithoutStars(const std::filesystem::path& workspace, VkResult uploadError = VK_SUCCESS)
 	{
@@ -1942,7 +2003,8 @@ frame:
 			Require(!node->LoadStars(), "failed or empty star assets must not allocate an RHI mesh");
 		}
 		restore();
-		Require(TRefPtr<SkyCommandProbe>::Make()->LoadStars(), "a new sky node must load a repaired catalogue");
+		auto repaired = TRefPtr<SkyCommandProbe>::Make();
+		Require(repaired->LoadStars(), "a new sky node must load a repaired catalogue");
 		RHIMeshPtr rejectedMesh;
 		if (uploadError != VK_SUCCESS)
 		{
@@ -2036,6 +2098,10 @@ frame:
 							const float value = glm::unpackHalf1x16(values[pixel * 4 + component]);
 							Require(std::isfinite(value) && value >= 0, "the starless sky must replace every cleared pixel with finite radiance");
 						}
+				}
+				if (uploadError == VK_SUCCESS)
+				{
+					TestStarVisibility(repaired->WaitForStars(), node->GetStarsShader());
 				}
 				SkyParameters captured;
 				Require(graph->GetSampler("g_skyCubemap"_h) && node->GetEnvironmentSkyParams(captured),
@@ -4772,7 +4838,10 @@ frame:
 					const auto center = centerAt(i);
 					const bool bInFrustum = std::abs(center.x - cameraX) < 10;
 					const bool bOccluded = frame != 2 && frame != 3 && frame != 4 && frame != 7 && center.x == -2;
-					if (reference || (bInFrustum && !bOccluded)) expected.Add(resolvedIndices[i]);
+					if (reference || (bInFrustum && !bOccluded))
+					{
+						expected.Add(resolvedIndices[i]);
+					}
 				}
 				const auto& indirect = *static_cast<const DrawIndexedIndirectData*>((customMaterial ? resources->m_customIndirectBuffer : resources->m_indirectBuffers[0])->GetPointer());
 				const auto* actual = static_cast<const uint32_t*>(indices->GetPointer());
