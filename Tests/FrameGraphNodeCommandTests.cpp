@@ -4820,7 +4820,7 @@ frame:
 					const auto binding = instanceData->GetOrAddShaderBinding("contactShadows"_h);
 					Require(binding->IsBind() && binding->GetLayout().m_binding == 6u,
 						"full custom-depth shaders need a valid contact shadow uniform");
-					const auto memory = **binding->m_vulkan.m_valueBinding->Get();
+					auto memory = **binding->m_vulkan.m_valueBinding->Get();
 					const auto* parameters = static_cast<const uint8_t*>(memory.m_deviceMemory->GetPointer()) + memory.m_offset;
 					float strength;
 					std::memcpy(&strength, parameters, sizeof(strength));
