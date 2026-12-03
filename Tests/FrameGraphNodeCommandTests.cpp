@@ -1138,7 +1138,7 @@ void main() {
 		const auto path = workspace / "Content" / "CustomMaskedDepth.shader";
 		YAML::Node shader;
 		shader["includes"].push_back("Shaders/Constants.glsl");
-		for (const char* define : { "SKINNING", "ALPHA_CUTOUT", "PACKED_SHADOW_CASTER" }) shader["defines"].push_back(define);
+		for (const char* define : { "SKINNING", "ALPHA_CUTOUT", "PACKED_SHADOW_CASTER", "DEPTH_ONLY" }) shader["defines"].push_back(define);
 		shader["glslCommon"] = R"glsl(
 #version 450
 layout(std430, set=3, binding=0) readonly buffer MaterialData { vec4 instance[]; } material;
@@ -1192,12 +1192,14 @@ void main() {
 		shader["glslFragment"] = R"glsl(
 layout(location=0) in vec2 uv;
 layout(location=1) flat in uint materialIndex;
+#ifndef DEPTH_ONLY
 layout(location=0) out vec4 color;
+#endif
 void main() {
 	if (uv.x < material.instance[materialIndex].y) discard;
 #ifdef PACKED_SHADOW_CASTER
 	color = vec4(gl_FragCoord.z);
-#else
+#elif !defined(DEPTH_ONLY)
 	color = vec4(1);
 #endif
 }
@@ -1215,6 +1217,11 @@ void main() {
 			if (skinned) defines.Add("SKINNING");
 			Require(compiler->LoadShader_Immediate(id, result[skinned], defines) && result[skinned]->IsReady(),
 				"the custom main/depth shader must compile");
+			auto depthDefines = defines;
+			depthDefines.Add("DEPTH_ONLY");
+			ShaderSetPtr depth;
+			Require(compiler->LoadShader_Immediate(id, depth, depthDefines) && depth->IsReady(),
+				"the custom depth-only variant must compile");
 			defines.Add("PACKED_SHADOW_CASTER");
 			ShaderSetPtr shadow;
 			Require(compiler->LoadShader_Immediate(id, shadow, defines) && shadow->IsReady(),
@@ -4586,7 +4593,8 @@ frame:
 	}
 
 	void TestDepthPrepassOcclusion(ShaderSetPtr sourceShader, ShaderSetPtr indexReadback,
-		const std::array<ShaderSetPtr, 4>& depthReadback, bool named, bool paged, bool oddPyramid)
+		const std::array<ShaderSetPtr, 4>& depthReadback, bool named, bool paged, bool oddPyramid,
+		ShaderSetPtr customShader = {})
 	{
 		constexpr uint32_t Count = Renderer::GPUCullingGroupSize + 3;
 		constexpr uint32_t Extent = 32;
@@ -4605,6 +4613,18 @@ frame:
 		};
 		auto opaque = makeMaterial("Opaque"_h);
 		auto masked = makeMaterial("Masked"_h);
+		RHIMaterialPtr customMaterial;
+		if (customShader)
+		{
+			const glm::vec4 settings(0, 0.5f, 0, 1);
+			auto buffer = driver->CreateBuffer(sizeof(settings), EBufferUsageBit::StorageBuffer_Bit, HostMemory);
+			std::memcpy(buffer->GetPointer(), &settings, sizeof(settings));
+			auto bindings = driver->CreateShaderBindings();
+			driver->AddBufferToShaderBindings(bindings, buffer, "material"_h, 0);
+			const RenderState state(true, true, 0, true, ECullMode::None, EBlendMode::None, EFillMode::Fill, "Masked"_h.GetHash(), true);
+			customMaterial = driver->CreateMaterial(mesh->m_vertexDescription, EPrimitiveTopology::TriangleList, state, customShader, bindings);
+			Require(customMaterial.IsValid(), "custom depth material must be ready");
+		}
 		auto seed = TRefPtr<DepthNode>::Make();
 		auto node = TRefPtr<DepthNode>::Make();
 		auto pyramidNode = TRefPtr<DepthHighZNode>::Make();
@@ -4665,8 +4685,16 @@ frame:
 				source.m_meshes.Add(mesh);
 				source.m_meshModelMatrices.Add(glm::scale(glm::translate(glm::mat4(1), position),
 					bOccluder ? glm::vec3(2, 4, 1) : glm::vec3(0.25f)));
-				source.m_overrideMaterials.Add(bOccluder ? opaque : masked);
+				source.m_overrideMaterials.Add(bOccluder ? opaque : (customMaterial ? customMaterial : masked));
 				source.m_renderQueueTags.Add((bOccluder ? "Opaque"_h : "Masked"_h).GetHash());
+			}
+			if (customMaterial && paged)
+			{
+				// Exercise both layouts in the same masked pass, including a visible compact draw.
+				source.m_meshes.Add(mesh);
+				source.m_meshModelMatrices.Add(glm::translate(glm::mat4(1), glm::vec3(2, 0, -3)));
+				source.m_overrideMaterials.Add(masked);
+				source.m_renderQueueTags.Add("Masked"_h.GetHash());
 			}
 			RHISceneInstanceRecord record;
 			record.m_producerKey = 1;
@@ -4682,6 +4710,7 @@ frame:
 			snapshot.ForEachSceneProxy(record.m_mobility, [&](const RHIVisibleSceneProxy& proxy) { snapshot.m_proxies.Add(proxy); });
 			snapshot.m_camera = TUniquePtr<CameraData>::Make();
 			snapshot.m_frameBindings = frameBindings;
+			snapshot.m_rhiLightsData = driver->CreateShaderBindings();
 			snapshot.m_submissionContext = context;
 			snapshot.m_frame = frame + 1;
 			snapshot.PrepareLods(data.m_view, data.m_projection);
@@ -4695,11 +4724,15 @@ frame:
 			}
 			RHIMaterial::EndSubmissionVersionCapture(submission);
 			auto resources = node->GetResources(snapshot);
-			if (seed->GetResources(snapshot)->m_packet.GetNumDrawInstances() != 1 ||
-				resources->m_packet.GetNumDrawInstances() != Count || resources->m_packet.GetGroups().Num() != 1)
-				throw std::runtime_error("Hi-Z fixture frame=" + std::to_string(frame) + " seed=" +
-					std::to_string(seed->GetResources(snapshot)->m_packet.GetNumDrawInstances()) + " masked=" +
-					std::to_string(resources->m_packet.GetNumDrawInstances()) + " groups=" + std::to_string(resources->m_packet.GetGroups().Num()));
+			const auto& groups = customMaterial ? resources->m_customPacket.GetGroups() : resources->m_packet.GetGroups();
+			const auto candidateCount = customMaterial ? resources->m_customPacket.GetNumDrawInstances() : resources->m_packet.GetNumDrawInstances();
+			Require(seed->GetResources(snapshot)->m_packet.GetNumDrawInstances() == 1 && candidateCount == Count &&
+				groups.Num() == 1, "Hi-Z fixture must prepare the occluder and all candidates");
+			if (customMaterial)
+			{
+				Require(groups[0].m_batch.m_material->GetSourceShader()->GetDefines().Contains("DEPTH_ONLY"),
+					"Hi-Z regression must draw the specialized custom depth shader");
+			}
 			std::array<RHIBufferPtr, 2> depths;
 			for (uint32_t reference = 0; reference < 2; ++reference)
 			{
@@ -4715,7 +4748,8 @@ frame:
 				seed->Process(graph, upload, draw, snapshot);
 				if (frame != 2) pyramidNode->Process(graph, upload, draw, snapshot);
 				node->Process(graph, upload, draw, snapshot);
-				const auto indexBinding = resources->m_perInstanceData->GetOrAddShaderBinding("indices"_h);
+				auto instanceData = customMaterial ? resources->m_customPerInstanceData : resources->m_perInstanceData;
+				const auto indexBinding = instanceData->GetOrAddShaderBinding("indices"_h);
 				const uint32_t first = indexBinding->GetStorageInstanceIndex() + (reference ? 0 : Count);
 				auto indices = driver->CreateBuffer(Count * sizeof(uint32_t), EBufferUsageBit::StorageBuffer_Bit, HostMemory);
 				auto outputBindings = driver->CreateShaderBindings();
@@ -4723,19 +4757,24 @@ frame:
 				commands->MemoryBarrier(draw, static_cast<EAccessFlags>(EAccessBit::ShaderWrite_Bit) | static_cast<EAccessFlags>(EAccessBit::TransferWrite_Bit),
 					static_cast<EAccessFlags>(EAccessBit::ShaderRead_Bit));
 				commands->Dispatch(draw, indexReadback->GetComputeShaderRHI(), Count, 1, 1,
-					{ resources->m_perInstanceData, outputBindings }, &first, sizeof(first));
+					{ instanceData, outputBindings }, &first, sizeof(first));
 				commands->MemoryBarrier(draw, static_cast<EAccessFlags>(EAccessBit::ShaderWrite_Bit), static_cast<EAccessFlags>(EAccessBit::HostRead_Bit));
 				depths[reference] = ReadDepth(draw, depth->GetTarget(), depthReadback);
 				CompleteCommands(upload, draw);
+				const auto& resolvedIndices = customMaterial ? resources->m_customPacket.m_resolvedInstanceIndices : resources->m_packet.m_resolvedInstanceIndices;
+				const auto centerAt = [&](uint32_t i) {
+					return customMaterial ? GetSingleMobilityInstance(resources->m_customPacket, record.m_mobility, i).model[3] :
+						GetSingleMobilityInstance(resources->m_packet, record.m_mobility, i).model[3];
+				};
 				TVector<uint32_t> expected;
 				for (uint32_t i = 0; i < Count; ++i)
 				{
-					const auto center = GetSingleMobilityInstance(resources->m_packet, record.m_mobility, i).model[3];
+					const auto center = centerAt(i);
 					const bool bInFrustum = std::abs(center.x - cameraX) < 10;
 					const bool bOccluded = frame != 2 && frame != 3 && frame != 4 && frame != 7 && center.x == -2;
-					if (reference || (bInFrustum && !bOccluded)) expected.Add(resources->m_packet.m_resolvedInstanceIndices[i]);
+					if (reference || (bInFrustum && !bOccluded)) expected.Add(resolvedIndices[i]);
 				}
-				const auto& indirect = *static_cast<const DrawIndexedIndirectData*>(resources->m_indirectBuffers[0]->GetPointer());
+				const auto& indirect = *static_cast<const DrawIndexedIndirectData*>((customMaterial ? resources->m_customIndirectBuffer : resources->m_indirectBuffers[0])->GetPointer());
 				const auto* actual = static_cast<const uint32_t*>(indices->GetPointer());
 				if (indirect.m_instanceCount != expected.Num())
 				{
@@ -4743,11 +4782,11 @@ frame:
 					const uint32_t actualCount = (std::min)(indirect.m_instanceCount, Count);
 					for (uint32_t i = 0; i < Count; ++i)
 					{
-						const uint32_t id = resources->m_packet.m_resolvedInstanceIndices[i];
+						const uint32_t id = resolvedIndices[i];
 						if (std::find(expected.begin(), expected.end(), id) != expected.end() &&
 							std::find(actual, actual + actualCount, id) == actual + actualCount)
 						{
-							const auto center = GetSingleMobilityInstance(resources->m_packet, record.m_mobility, i).model[3];
+							const auto center = centerAt(i);
 							missing += " " + std::to_string(i) + "(" + std::to_string(center.x) + "," +
 								std::to_string(center.z) + ")";
 						}
@@ -4773,7 +4812,7 @@ frame:
 			}
 			Require(bHasDepth, "occlusion readback must contain rasterized geometry");
 		}
-		std::cout << "Depth prepass Hi-Z named=" << named << " paged=" << paged << " oddPyramid=" << oddPyramid <<
+		std::cout << "Depth prepass Hi-Z custom=" << bool(customMaterial) << " named=" << named << " paged=" << paged << " oddPyramid=" << oddPyramid <<
 			": eight frames, exact GPU counts/IDs, moving occluder/camera, stale pyramid, replacement and unculled depth parity passed\n";
 	}
 
@@ -8725,6 +8764,10 @@ namespace Sailor::Tests
 			Require(compiler->LoadShader_Immediate(highZInfo->GetFileId(), highZShaders[permutation], defines) &&
 				highZShaders[permutation]->IsReady(), "depth pyramid shaders must be ready for the Hi-Z regression");
 		}
+		const auto customShader = WriteCustomDepthShader(workspace)[0];
+		ShaderSetPtr customCulling;
+		Require(compiler->LoadShader_Immediate(cullingInfo->GetFileId(), customCulling, { "OCCLUSION_CULLING" }) &&
+			customCulling->IsReady(), "full instance culling must be ready for the custom depth regression");
 		auto task = Tasks::CreateTaskWithResult<std::string>("Depth prepass Hi-Z regression"_h, [&]() -> std::string
 			{
 				try
@@ -8743,6 +8786,10 @@ namespace Sailor::Tests
 								TestDepthPrepassOcclusion(depthShader, indexReadback, depthReadback, named, paged, oddPyramid);
 							}
 						}
+					}
+					for (bool paged : { false, true })
+					{
+						TestDepthPrepassOcclusion(depthShader, indexReadback, depthReadback, false, paged, false, customShader);
 					}
 					return {};
 				}
