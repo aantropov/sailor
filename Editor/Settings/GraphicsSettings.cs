@@ -82,6 +82,7 @@ public sealed record GraphicsQualityPresetSettings
     public GraphicsShadowQuality ShadowQuality { get; init; }
     public double ShadowBias { get; init; }
     public double ShadowDistance { get; init; } = 200.0;
+    public double DistantShadowDistance { get; init; }
     public int ShadowCascadeCount { get; init; }
     public IReadOnlyList<int> ShadowCascadeResolutions { get; init; } = [];
     public bool SupportSoftShadows { get; init; }
@@ -470,6 +471,11 @@ public static class GraphicsSettingsValidator
             AddRangeIssue(issues, $"{path}.shadowDistance", "Shadow distance", "1 and 10000 meters");
         }
 
+        if (preset.DistantShadowDistance != 0 && (!double.IsFinite(preset.DistantShadowDistance) ||
+            preset.DistantShadowDistance <= preset.ShadowDistance || preset.DistantShadowDistance > 100000 || preset.ShadowCascadeCount < 2))
+        {
+            issues.Add(new GraphicsSettingsValidationIssue($"{path}.distantShadowDistance", "The distant cascade needs two or more cascades and a distance above shadowDistance, up to 100000 meters."));
+        }
         if (preset.ShadowCascadeResolutions is null ||
             preset.ShadowCascadeResolutions.Count != preset.ShadowCascadeCount)
         {
@@ -911,6 +917,8 @@ public static class GraphicsSettingsYamlCodec
             MsaaSamples = ReadInt(preset, "msaaSamples", $"{path}.msaaSamples", issues),
             ShadowQuality = ReadEnum<GraphicsShadowQuality>(preset, "shadowQuality", $"{path}.shadowQuality", issues),
             ShadowBias = ReadDouble(preset, "shadowBias", $"{path}.shadowBias", issues),
+            DistantShadowDistance = preset.Children.ContainsKey(new YamlScalarNode("distantShadowDistance"))
+                ? ReadDouble(preset, "distantShadowDistance", $"{path}.distantShadowDistance", issues) : 0,
             ShadowDistance = ReadDouble(preset, "shadowDistance", $"{path}.shadowDistance", issues),
             ShadowCascadeCount = ReadInt(preset, "shadowCascadeCount", $"{path}.shadowCascadeCount", issues),
             ShadowCascadeResolutions = ReadIntSequence(preset, "shadowCascadeResolutions", $"{path}.shadowCascadeResolutions", issues),
@@ -975,6 +983,10 @@ public static class GraphicsSettingsYamlCodec
         SetScalar(preset, "shadowQuality", settings.ShadowQuality);
         SetScalar(preset, "shadowBias", settings.ShadowBias);
         SetScalar(preset, "shadowDistance", settings.ShadowDistance);
+        if (settings.DistantShadowDistance != 0 || preset.Children.ContainsKey(new YamlScalarNode("distantShadowDistance")))
+        {
+            SetScalar(preset, "distantShadowDistance", settings.DistantShadowDistance);
+        }
         SetScalar(preset, "shadowCascadeCount", settings.ShadowCascadeCount);
         SetNode(
             preset,

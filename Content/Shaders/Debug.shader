@@ -116,25 +116,27 @@ glslFragment: |
   {
     outColor = texture(ldrSceneSampler, fragTexcoord);
     
+  #if defined(LIGHT_TILES) || defined(CASCADES)
+    const uint tileIndex = GetLightTileIndex(gl_FragCoord.xy, frame.viewportSize);
+    const bool hasLightTile = tileIndex < uint(lightsGrid.instance.length());
+    const uint offset = hasLightTile ? lightsGrid.instance[tileIndex].offset : 0u;
+    const uint listLength = uint(culledLights.indices.length());
+    const uint availableLights = offset < listLength ? listLength - offset : 0u;
+    const uint packedCount = hasLightTile ? lightsGrid.instance[tileIndex].num : 0u;
+    const bool overflow = (packedCount & LIGHT_TILE_OVERFLOW_BIT) != 0u;
+    const uint numLights = min(packedCount & LIGHT_TILE_COUNT_MASK,
+      overflow ? uint(light.instance.length()) : min(availableLights, uint(LIGHTS_PER_TILE)));
+  #endif
+
   #if defined(AO)
     const float ao = texture(g_aoSampler, fragTexcoord).r;
     outColor = vec4(vec3(ao), 1.0);
   #elif defined(LIGHT_TILES)
     outColor = vec4(texture(linearDepthSampler, fragTexcoord).r / 50000);
-  
-    const uint tileIndex = GetLightTileIndex(gl_FragCoord.xy, frame.viewportSize);
-    const uint gridLength = uint(lightsGrid.instance.length());
-    const bool hasLightTile = tileIndex < gridLength;
-    const uint offset = hasLightTile ? lightsGrid.instance[tileIndex].offset : 0;
-    const uint listLength = uint(culledLights.indices.length());
-    const uint availableLights = offset < listLength ? listLength - offset : 0;
-    const uint numLights = !hasLightTile ? 0u : min(
-        min(lightsGrid.instance[tileIndex].num & LIGHT_TILE_COUNT_MASK, uint(LIGHTS_PER_TILE)),
-        availableLights);
-    
-    for(int i = 0; i < numLights; i++)
+
+    for(uint i = 0u; i < numLights; ++i)
     {
-        uint index = culledLights.indices[offset + i];
+        uint index = overflow ? i : culledLights.indices[offset + i];
         if(index == uint(-1))
         {
             break;
@@ -142,21 +144,33 @@ glslFragment: |
         outColor.xyz += vec3(0.05,0.05,0.05);
     }
   #elif defined(CASCADES)
-    if(light.instance.length() == 0 || light.instance[0].activeCascadeCount == 0u) return;
+    uint owner = uint(-1);
+    for(uint i = 0u; i < numLights; ++i)
+    {
+      uint index = overflow ? i : culledLights.indices[offset + i];
+      if(index < uint(light.instance.length()) && light.instance[index].type == 0u &&
+        light.instance[index].shadowType != SHADOW_TYPE_NONE)
+      {
+        owner = index;
+        break;
+      }
+    }
+    if(owner == uint(-1)) return;
+    const LightData sun = light.instance[owner];
     float linearDepth = texture(linearDepthSampler, fragTexcoord).r;
-    float shadowFarPlane = min(frame.cameraZNearZFar.y, light.instance[0].shadowDistance);
-    const uint activeCascadeCount = clamp(light.instance[0].activeCascadeCount, 1u, uint(NUM_CSM_CASCADES));
+    float shadowFarPlane = min(frame.cameraZNearZFar.y, sun.shadowDistance);
+    float detailFraction = sun.shadowDetailDistance / max(shadowFarPlane, 0.0001);
+    const uint activeCascadeCount = clamp(sun.activeCascadeCount, 1u, uint(NUM_CSM_CASCADES));
     int layer = int(activeCascadeCount);
     for (int i = 0; i < int(activeCascadeCount); ++i)
     {
-        if (linearDepth < shadowFarPlane *
-          GetActiveShadowCascadeLevel(i, activeCascadeCount))
+        if (linearDepth < shadowFarPlane * GetActiveShadowCascadeLevel(i, activeCascadeCount, detailFraction))
         {
             layer = i;
             break;
         }
     }
-    
+
     vec3 dColor = vec3(1,0,0);
     if(layer == 0)
     {

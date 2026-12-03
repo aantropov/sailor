@@ -33,6 +33,7 @@ struct LightData
   vec3 worldPosition;
   float shadowDistance;
   vec3 direction;
+  float shadowDetailDistance;
   vec3 intensity;
   vec2 cutOff;
   vec3 bounds;
@@ -654,11 +655,16 @@ float CalculateLocalPcfShadow(
 }
 
 
-float GetActiveShadowCascadeLevel(int cascadeLayer, uint activeCascadeCount)
+float GetActiveShadowCascadeLevel(int cascadeLayer, uint activeCascadeCount, float detailFraction)
 {
   const uint safeCascadeCount = clamp(activeCascadeCount, 1u, uint(NUM_CSM_CASCADES));
-  const int levelIndex = NUM_CSM_CASCADES - int(safeCascadeCount) + cascadeLayer;
-  return ShadowCascadeLevels[clamp(levelIndex, 0, NUM_CSM_CASCADES - 1)];
+  const int layer = clamp(cascadeLayer, 0, int(safeCascadeCount) - 1);
+  const int levelIndex = NUM_CSM_CASCADES - int(safeCascadeCount) + layer;
+  if(layer + 1 < int(safeCascadeCount) && detailFraction > 0.0 && detailFraction < 1.0)
+  {
+    return detailFraction * ShadowCascadeLevels[levelIndex + 1];
+  }
+  return ShadowCascadeLevels[levelIndex];
 }
 
 int SelectCascade(
@@ -666,18 +672,19 @@ int SelectCascade(
   vec3 worldPosition,
   vec2 cameraZNearZFar,
   uint activeCascadeCount,
-  float shadowDistance)
+  float shadowDistance, float shadowDetailDistance)
 {
   vec4 fragPosViewSpace = view * vec4(worldPosition, 1.0);
   float depthValue = abs(fragPosViewSpace.z / fragPosViewSpace.w);
   float shadowFarPlane = min(cameraZNearZFar.y, shadowDistance);
+  float detailFraction = shadowDetailDistance / max(shadowFarPlane, 0.0001);
   const uint safeCascadeCount = clamp(activeCascadeCount, 1u, uint(NUM_CSM_CASCADES));
   
   int layer = int(safeCascadeCount);
   for (int i = 0; i < int(safeCascadeCount); ++i)
   {
       if (depthValue < shadowFarPlane *
-        GetActiveShadowCascadeLevel(i, safeCascadeCount))
+        GetActiveShadowCascadeLevel(i, safeCascadeCount, detailFraction))
       {
           layer = i;
           break;
@@ -693,7 +700,7 @@ float CalculateCascadeBlend(
   vec2 cameraZNearZFar,
   int cascadeLayer,
   uint activeCascadeCount,
-  float shadowDistance)
+  float shadowDistance, float shadowDetailDistance)
 {
   const uint safeCascadeCount = clamp(activeCascadeCount, 1u, uint(NUM_CSM_CASCADES));
   if(cascadeLayer < 0 || cascadeLayer >= int(safeCascadeCount) - 1)
@@ -704,12 +711,13 @@ float CalculateCascadeBlend(
   vec4 fragPosViewSpace = view * vec4(worldPosition, 1.0f);
   float depthValue = abs(fragPosViewSpace.z / fragPosViewSpace.w);
   float shadowFarPlane = min(cameraZNearZFar.y, shadowDistance);
+  float detailFraction = shadowDetailDistance / max(shadowFarPlane, 0.0001);
   float cascadeNear = cascadeLayer == 0 ?
     cameraZNearZFar.x :
     shadowFarPlane * GetActiveShadowCascadeLevel(
-      cascadeLayer - 1, safeCascadeCount);
+      cascadeLayer - 1, safeCascadeCount, detailFraction);
   float cascadeFar = shadowFarPlane * GetActiveShadowCascadeLevel(
-    cascadeLayer, safeCascadeCount);
+    cascadeLayer, safeCascadeCount, detailFraction);
   float blendStart = cascadeFar -
     (cascadeFar - cascadeNear) * ShadowCascadeBlendFraction;
   return smoothstep(blendStart, cascadeFar, depthValue);
@@ -721,7 +729,7 @@ float CalculateShadowDistanceFade(
   vec2 cameraZNearZFar,
   int cascadeLayer,
   uint activeCascadeCount,
-  float shadowDistance)
+  float shadowDistance, float shadowDetailDistance)
 {
   const uint safeCascadeCount = clamp(activeCascadeCount, 1u, uint(NUM_CSM_CASCADES));
   if(cascadeLayer != int(safeCascadeCount) - 1)
@@ -732,9 +740,10 @@ float CalculateShadowDistanceFade(
   const vec4 fragPosViewSpace = view * vec4(worldPosition, 1.0f);
   const float depthValue = abs(fragPosViewSpace.z / fragPosViewSpace.w);
   const float shadowFarPlane = min(cameraZNearZFar.y, shadowDistance);
+  float detailFraction = shadowDetailDistance / max(shadowFarPlane, 0.0001);
   const float cascadeNear = safeCascadeCount > 1u ?
     shadowFarPlane * GetActiveShadowCascadeLevel(
-      int(safeCascadeCount) - 2, safeCascadeCount) :
+      int(safeCascadeCount) - 2, safeCascadeCount, detailFraction) :
     cameraZNearZFar.x;
   const float fadeStart = shadowFarPlane -
     (shadowFarPlane - cascadeNear) * ShadowCascadeBlendFraction;
@@ -744,6 +753,23 @@ float CalculateShadowDistanceFade(
 float Linstep(float minVal, float maxVal, float val) 
 {
 	return clamp((val - minVal) / (maxVal - minVal), 0.0, 1.0);
+}
+
+float GetActiveShadowCascadeLevel(int layer, uint count)
+{
+  return GetActiveShadowCascadeLevel(layer, count, 0.0);
+}
+int SelectCascade(mat4 view, vec3 p, vec2 planes, uint count, float distance)
+{
+  return SelectCascade(view, p, planes, count, distance, 0.0);
+}
+float CalculateCascadeBlend(mat4 view, vec3 p, vec2 planes, int layer, uint count, float distance)
+{
+  return CalculateCascadeBlend(view, p, planes, layer, count, distance, 0.0);
+}
+float CalculateShadowDistanceFade(mat4 view, vec3 p, vec2 planes, int layer, uint count, float distance)
+{
+  return CalculateShadowDistanceFade(view, p, planes, layer, count, distance, 0.0);
 }
 
 float ReduceLightBleed(float p_max, float amount) 

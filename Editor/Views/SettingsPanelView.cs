@@ -939,6 +939,7 @@ public sealed class SettingsPanelView : ContentView
         readonly Picker _shadowQuality;
         readonly Entry _shadowBias;
         readonly Entry _shadowDistance;
+        readonly Entry _distantShadowDistance;
         readonly Picker _shadowCascadeCount;
         readonly Entry _shadowCascadeResolutions;
         readonly Switch _supportSoftShadows;
@@ -978,6 +979,7 @@ public sealed class SettingsPanelView : ContentView
                 ShadowQualityOptions.Single(x => x.Value == draft.ShadowQuality));
             _shadowBias = CreateEntry(draft.ShadowBias);
             _shadowDistance = CreateEntry(draft.ShadowDistance);
+            _distantShadowDistance = CreateEntry(draft.DistantShadowDistance);
             _shadowCascadeCount = CreatePicker(
                 new object[] { 1, 2, 3, 4 },
                 draft.ShadowCascadeCount);
@@ -1078,7 +1080,8 @@ public sealed class SettingsPanelView : ContentView
                     _runtimeGICpuBudgetMilliseconds.Text ?? string.Empty,
                     _runtimeGIMaxPublicationsPerSecond.Text ?? string.Empty,
                     _runtimeGIInitialPublicationCoverage.Text ?? string.Empty,
-                    _runtimeGIMaxDirtyUploadBytesPerFrame.Text ?? string.Empty));
+                    _runtimeGIMaxDirtyUploadBytesPerFrame.Text ?? string.Empty),
+                _distantShadowDistance.Text ?? string.Empty);
 
         public View CreateView(bool initiallyExpanded, bool isActive)
         {
@@ -1093,6 +1096,7 @@ public sealed class SettingsPanelView : ContentView
                     CreatePresetField("Shadow Quality Cap", "Global cap over authored light quality", _shadowQuality),
                     CreatePresetField("PCF Shadow Bias", "PCF caster and receiver bias, -16–16", _shadowBias),
                     CreatePresetField("Shadow Distance", "Directional shadow range in meters, 1–10000", _shadowDistance),
+                    CreatePresetField("Distant Shadow Distance", "Extend the last cascade to this distance in meters. Set to 0 to use the ordinary range.", _distantShadowDistance),
                     CreatePresetField("Shadow Cascade Count", "Active directional cascades, 1–4", _shadowCascadeCount),
                     CreatePresetField("Cascade Resolutions", "Comma-separated powers of two, one per active cascade", _shadowCascadeResolutions),
                     CreatePresetField("Soft Shadows", "Enable soft shadow filtering", _supportSoftShadows),
@@ -1224,6 +1228,7 @@ public sealed class SettingsPanelView : ContentView
                 "Clouds resolution multiplier",
                 issues,
                 out var cloudsResolutionMultiplier);
+            valid &= TryParseDouble(_distantShadowDistance.Text, $"{path}.distantShadowDistance", "Distant shadow distance", issues, out var distantShadowDistance);
             valid &= TryParseInt(
                 _skyResolution.Text,
                 $"{path}.skyResolution",
@@ -1279,6 +1284,7 @@ public sealed class SettingsPanelView : ContentView
                 ShadowQuality = shadowQuality,
                 ShadowBias = shadowBias,
                 ShadowDistance = shadowDistance,
+                DistantShadowDistance = distantShadowDistance,
                 ShadowCascadeCount = cascadeCount,
                 ShadowCascadeResolutions = cascadeResolutions,
                 SupportSoftShadows = _supportSoftShadows.IsToggled,
@@ -1366,6 +1372,7 @@ public sealed class SettingsPanelView : ContentView
             grid.Add(editor, 1, 0);
             return grid;
         }
+
 
         static bool TryParseDouble(
             string? text,

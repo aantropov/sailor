@@ -27,6 +27,7 @@ REFL_AUTO(
 	field(m_shadowQuality),
 	field(m_shadowBias),
 	field(m_shadowDistance),
+	field(m_distantShadowDistance, Sailor::Attributes::YamlOptional{}),
 	field(m_shadowCascadeCount),
 	field(m_bSupportSoftShadows, Sailor::Attributes::YamlName("supportSoftShadows")),
 	field(m_cloudsResolutionMultiplier),

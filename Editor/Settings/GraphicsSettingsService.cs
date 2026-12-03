@@ -936,6 +936,7 @@ static class GraphicsSettingsEquality
             left.ShadowQuality == right.ShadowQuality &&
             left.ShadowBias.Equals(right.ShadowBias) &&
             left.ShadowDistance.Equals(right.ShadowDistance) &&
+            left.DistantShadowDistance.Equals(right.DistantShadowDistance) &&
             left.ShadowCascadeCount == right.ShadowCascadeCount &&
             left.ShadowCascadeResolutions.SequenceEqual(
                 right.ShadowCascadeResolutions) &&

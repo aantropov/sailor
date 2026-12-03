@@ -44,6 +44,10 @@ namespace
 			profile.m_msaaSamples == 4u || profile.m_msaaSamples == 8u, "msaaSamples", "must be 1, 2, 4 or 8");
 		RequireSetting(profile.m_shadowBias >= -16.0f && profile.m_shadowBias <= 16.0f,
 			"shadowBias", "must be in the range [-16, 16]");
+		const float distant = profile.m_distantShadowDistance;
+		RequireSetting(distant == 0.0f || (profile.m_shadowCascadeCount >= 2u &&
+			distant > profile.m_shadowDistance && distant <= 100000.0f),
+			"distantShadowDistance", "requires at least two cascades and a distance above shadowDistance, up to 100000 m");
 		RequireSetting(profile.m_shadowDistance >= 1.0f && profile.m_shadowDistance <= 10000.0f,
 			"shadowDistance", "must be in the range [1, 10000]");
 		RequireSetting(profile.m_cloudsResolutionMultiplier >= 0.0625f && profile.m_cloudsResolutionMultiplier <= 2.0f,
@@ -204,6 +208,7 @@ YAML::Node YAML::convert<GraphicsQualityProfile>::encode(const GraphicsQualityPr
 
 bool YAML::convert<GraphicsQualityProfile>::decode(const Node& node, GraphicsQualityProfile& profile)
 {
+	profile.m_distantShadowDistance = 0.0f;
 	DeserializeReflected(node, profile);
 	RequireSetting(profile.m_shadowCascadeCount >= 1u && profile.m_shadowCascadeCount <= MaxShadowCascades,
 		"shadowCascadeCount", "must be in the range [1, 4]");

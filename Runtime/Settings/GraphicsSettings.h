@@ -101,6 +101,8 @@ namespace Sailor::Settings
 		ELightShadowQuality m_shadowQuality = ELightShadowQuality::Medium;
 		float m_shadowBias = 1.25f;
 		float m_shadowDistance = 200.0f;
+		// Optional last cascade beyond the ordinary cascade range.
+		float m_distantShadowDistance = 0.0f;
 		uint32_t m_shadowCascadeCount = 1u;
 		std::array<uint32_t, MaxShadowCascades> m_shadowCascadeResolutions
 		{
@@ -119,6 +121,7 @@ namespace Sailor::Settings
 		uint32_t m_maxGiProbeStatesPerSnapshot = 3u;
 		RuntimeGIProbesQualitySettings m_runtimeGIProbes{};
 
+		float GetShadowDistance() const noexcept;
 		bool IsShadowCascadeActive(uint32_t cascadeIndex) const noexcept;
 		uint32_t GetShadowCascadeResolution(uint32_t cascadeIndex) const noexcept;
 	};

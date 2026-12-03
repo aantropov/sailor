@@ -47,7 +47,8 @@ public sealed record GraphicsQualityPresetDraft(
     string LodBias,
     bool EnableGlobalIllumination,
     string MaxGiProbeStatesPerSnapshot,
-    RuntimeGIProbesQualityDraft RuntimeGIProbes)
+    RuntimeGIProbesQualityDraft RuntimeGIProbes,
+    string DistantShadowDistance = "0")
 {
     public static GraphicsQualityPresetDraft FromSettings(
         GraphicsQualityPresetSettings settings)
@@ -69,7 +70,8 @@ public sealed record GraphicsQualityPresetDraft(
             settings.EnableGlobalIllumination,
             settings.MaxGiProbeStatesPerSnapshot.ToString(
                 CultureInfo.InvariantCulture),
-            RuntimeGIProbesQualityDraft.FromSettings(settings.RuntimeGIProbes));
+            RuntimeGIProbesQualityDraft.FromSettings(settings.RuntimeGIProbes),
+            FormatDouble(settings.DistantShadowDistance));
 
     internal bool TryBuild(
         GraphicsQualityLevel quality,
@@ -113,6 +115,12 @@ public sealed record GraphicsQualityPresetDraft(
             "Shadow distance",
             issues,
             out var shadowDistance);
+        valid &= TryParseDouble(
+            DistantShadowDistance,
+            $"{path}.distantShadowDistance",
+            "Distant shadow distance",
+            issues,
+            out var distantShadowDistance);
         valid &= TryParseInt(
             SkyResolution,
             $"{path}.skyResolution",
@@ -157,6 +165,7 @@ public sealed record GraphicsQualityPresetDraft(
             ShadowQuality = ShadowQuality,
             ShadowBias = shadowBias,
             ShadowDistance = shadowDistance,
+            DistantShadowDistance = distantShadowDistance,
             ShadowCascadeCount = ShadowCascadeCount,
             ShadowCascadeResolutions = cascadeResolutions,
             SupportSoftShadows = SupportSoftShadows,

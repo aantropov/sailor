@@ -153,6 +153,10 @@ void LandscapeECS::PublishSceneVersion()
 				chunk.m_resource, chunk.m_buildRevision, worldMatrix, worldBounds, ownerMobility);
 			if (chunkHandle.IsValid())
 			{
+				if (chunk.m_resource->m_proxy.m_shadowCaster)
+				{
+					version->m_staticShadowCasterBounds.Extend(worldBounds);
+				}
 				hashSpatialEntry(chunkHandle, chunk.m_octreeCenter, chunk.m_octreeExtents, ownerMobility);
 			}
 			for (auto& vegetation : chunk.m_vegetationProxies)

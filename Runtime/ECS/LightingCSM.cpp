@@ -94,13 +94,22 @@ void LightingECS::PrepareCSMPasses(const RHI::RHISceneViewPtr& sceneView,
 	auto& csmSnapshots = flightResources.m_csmSnapshots;
 	const auto& graphicsProfile = App::GetActiveGraphicsSettings();
 
+	Math::AABB worldCasterBounds;
+	for (const auto& version : sceneView->m_sceneVersions)
+	{
+		if (version && version->m_staticShadowCasterBounds.IsValid())
+		{
+			worldCasterBounds.Extend(version->m_staticShadowCasterBounds);
+		}
+	}
+
 	ShadowPrepassNode::CalculateLightProjectionForCascades(directionalLight.m_lightMatrix,
 		cameraTransform.Matrix(),
 		cameraData.GetAspect(),
 		cameraData.GetFov(),
 		cameraData.GetZNear(),
 		cameraData.GetZFar(),
-		m_shadows.m_cascadeProjectionScratch);
+		m_shadows.m_cascadeProjectionScratch, worldCasterBounds);
 	const auto& lightCascadesMatrices = m_shadows.m_cascadeProjectionScratch;
 	const uint32_t numCascades =
 		static_cast<uint32_t>((std::min)(lightCascadesMatrices.Num(), static_cast<size_t>(NumCascades)));
@@ -160,10 +169,10 @@ void LightingECS::PrepareCSMPasses(const RHI::RHISceneViewPtr& sceneView,
 			cameraData.GetAspect(),
 			cameraData.GetFov(),
 			cameraData.GetZNear(),
-			(std::min)(cameraData.GetZFar(), App::GetActiveGraphicsSettings().m_shadowDistance),
+			(std::min)(cameraData.GetZFar(), App::GetActiveGraphicsSettings().GetShadowDistance()),
 			10.0f,
 			glm::ivec2(0),
-			ShadowCasterDepthExtension) *
+			ShadowCasterDepthExtension, worldCasterBounds) *
 		directionalLight.m_lightMatrix;
 	Math::Frustum broadFrustum;
 	broadFrustum.ExtractFrustumPlanes(broadLightMatrix);

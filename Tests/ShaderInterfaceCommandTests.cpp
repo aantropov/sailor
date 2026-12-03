@@ -133,7 +133,8 @@ namespace
 		FIELD(SkyParameters, m_scatteringIntensity, "scatteringIntensity"_h),
 		FIELD(SkyParameters, m_scatteringPhase, "scatteringPhase"_h),
 		FIELD(SkyParameters, m_sunShaftsIntensity, "sunShaftsIntensity"_h),
-		FIELD(SkyParameters, m_sunShaftsDistance, "sunShaftsDistance"_h)
+		FIELD(SkyParameters, m_sunShaftsDistance, "sunShaftsDistance"_h),
+		FIELD(SkyParameters, m_nightSkyLuminance, "nightSkyLuminance"_h)
 	};
 	const std::array LightFields{
 		FIELD(RHILightShaderData, m_type, "type"_h),
@@ -143,6 +144,7 @@ namespace
 		FIELD(RHILightShaderData, m_worldPosition, "worldPosition"_h),
 		FIELD(RHILightShaderData, m_shadowDistance, "shadowDistance"_h),
 		FIELD(RHILightShaderData, m_direction, "direction"_h),
+		FIELD(RHILightShaderData, m_shadowDetailDistance, "shadowDetailDistance"_h),
 		FIELD(RHILightShaderData, m_intensity, "intensity"_h),
 		FIELD(RHILightShaderData, m_cutOff, "cutOff"_h),
 		FIELD(RHILightShaderData, m_bounds, "bounds"_h)

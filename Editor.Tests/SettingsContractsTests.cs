@@ -140,7 +140,8 @@ public class SettingsContractsTests
     {
         var preset = GraphicsSettingsDefaults.Project.Graphics.Presets.Ultra with
         {
-            ShadowDistance = 600
+            ShadowDistance = 600,
+            DistantShadowDistance = 20000
         };
         var source = GraphicsSettingsDefaults.Project with
         {
@@ -156,6 +157,8 @@ public class SettingsContractsTests
         Assert.Empty(diagnostics);
         Assert.Equal(1, parsed.SettingsVersion);
         Assert.Equal(600, parsed.Graphics.Presets.Ultra.ShadowDistance);
+        Assert.Equal(20000, parsed.Graphics.Presets.Ultra.DistantShadowDistance);
+        Assert.Equal(0, parsed.Graphics.Presets.High.DistantShadowDistance);
         Assert.Equal(200, parsed.Graphics.Presets.High.ShadowDistance);
 
         var draft = GraphicsQualityPresetDraft.FromSettings(parsed.Graphics.Presets.Ultra);
@@ -163,6 +166,11 @@ public class SettingsContractsTests
         Assert.True(draft.TryBuild(GraphicsQualityLevel.Ultra, out var built, issues));
         Assert.Empty(issues);
         Assert.Equal(preset.ShadowDistance, built.ShadowDistance);
+        Assert.Equal(preset.DistantShadowDistance, built.DistantShadowDistance);
+
+        var edited = draft with { DistantShadowDistance = "3200" };
+        Assert.True(edited.TryBuild(GraphicsQualityLevel.Ultra, out built, issues));
+        Assert.Equal(3200, built.DistantShadowDistance);
     }
 
     [Theory]

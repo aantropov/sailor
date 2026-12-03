@@ -290,6 +290,7 @@ namespace Sailor::RHI
 
 	struct RHISpatialSceneVersion
 	{
+		Math::AABB m_staticShadowCasterBounds{};
 		TSharedPtr<const RHISceneSpatialIndex> m_dynamicOctree{};
 		TSharedPtr<const RHISceneSpatialIndex> m_stationaryOctree{};
 		TSharedPtr<const RHISceneSpatialIndex> m_staticOctree{};

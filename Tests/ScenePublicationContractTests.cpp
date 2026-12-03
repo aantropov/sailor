@@ -835,6 +835,18 @@ namespace
 			"the last shadow cascade must reach the configured shadow distance");
 		Require(Settings::GraphicsQualityProfile{}.m_shadowDistance == 200.0f,
 			"the default profile should preserve 200 meter CSM coverage");
+		constexpr float detailFraction = 0.0625f;
+		for (uint32_t count = 2u; count <= LightingECS::NumCascades; ++count)
+		{
+			for (uint32_t layer = 0u; layer + 1u < count; ++layer)
+			{
+				Require(LightingECS::GetShadowCascadeLevel(layer, count, detailFraction) ==
+					detailFraction * LightingECS::GetShadowCascadeLevel(layer, count - 1u),
+					"inner cascades must preserve the requested detail range");
+			}
+			Require(LightingECS::GetShadowCascadeLevel(count - 1u, count, detailFraction) == 1.0f,
+				"the distant cascade must reach the full shadow range");
+		}
 		Require(LightingECS::ShadowCascadeBlendFraction > 0.0f,
 			"adjacent CSM projections must overlap for seam-free transitions");
 

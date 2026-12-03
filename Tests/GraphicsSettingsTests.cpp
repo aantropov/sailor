@@ -27,7 +27,7 @@ namespace
 		const auto values = [](const GraphicsQualityProfile& p)
 		{
 			return std::tie(p.m_resolutionFactor, p.m_fpsCap, p.m_msaaSamples, p.m_shadowQuality,
-				p.m_shadowBias, p.m_shadowDistance, p.m_shadowCascadeCount, p.m_shadowCascadeResolutions,
+				p.m_shadowBias, p.m_shadowDistance, p.m_distantShadowDistance, p.m_shadowCascadeCount, p.m_shadowCascadeResolutions,
 				p.m_bSupportSoftShadows, p.m_cloudsResolutionMultiplier, p.m_bCloudsDithering,
 				p.m_skyResolution, p.m_vegetationInstanceBudget, p.m_lodBias, p.m_bEnableGlobalIllumination,
 				p.m_maxGiProbeStatesPerSnapshot, p.m_runtimeGIProbes);
@@ -241,6 +241,8 @@ graphics:
 			Case{ "shadowQuality", "Ultra" },
 			Case{ "shadowBias", "17" },
 			Case{ "shadowDistance", "0" },
+			Case{ "distantShadowDistance", "150" },
+			Case{ "distantShadowDistance", "-1" },
 			Case{ "shadowCascadeCount", "5" },
 			Case{ "shadowCascadeResolutions", "[1024]" },
 			Case{ "cloudsResolutionMultiplier", "0.01" },
@@ -381,6 +383,14 @@ graphics:
 	void TestReflectedSerialization()
 	{
 		const GraphicsSettings defaults;
+		auto extended = defaults.GetProfile(EGraphicsQuality::High);
+		extended.m_distantShadowDistance = 20000.f;
+		YAML::Node saved;
+		Sailor::Serialize(saved, "profile", extended);
+		GraphicsQualityProfile loaded;
+		Require(Sailor::Deserialize(saved, "profile", loaded) && loaded.GetShadowDistance() == 20000.f,
+			"extended shadow range must survive serialization");
+		CheckProfile(loaded, extended);
 		for (const auto quality : magic_enum::enum_values<EGraphicsQuality>())
 		{
 			const auto& expected = defaults.GetProfile(quality);

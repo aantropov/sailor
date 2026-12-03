@@ -225,7 +225,7 @@ float CalculateCascadedDirectionalShadow(
     worldPosition,
     frame.cameraZNearZFar,
     activeCascadeCount,
-    lightData.shadowDistance);
+    lightData.shadowDistance, lightData.shadowDetailDistance);
   if(cascadeLayer >= int(activeCascadeCount))
   {
     return 1.0;
@@ -250,7 +250,7 @@ float CalculateCascadedDirectionalShadow(
     frame.cameraZNearZFar,
     cascadeLayer,
     activeCascadeCount,
-    lightData.shadowDistance);
+    lightData.shadowDistance, lightData.shadowDetailDistance);
   if(cascadeBlend > 0.0)
   {
     const int nextCascadeLayer = cascadeLayer + 1;
@@ -276,7 +276,7 @@ float CalculateCascadedDirectionalShadow(
     frame.cameraZNearZFar,
     cascadeLayer,
     activeCascadeCount,
-    lightData.shadowDistance);
+    lightData.shadowDistance, lightData.shadowDetailDistance);
   return mix(shadow, 1.0, shadowDistanceFade);
 }
 
