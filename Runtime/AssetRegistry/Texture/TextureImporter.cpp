@@ -758,7 +758,7 @@ bool TextureImporter::ImportTexture(const CpuDecodeRequest& request, ByteCode& d
 		return false;
 	}
 	SAILOR_PROFILE_FUNCTION();
-	const bool bDecodeAsFloat = request.m_bDecodeAsFloat;
+	ByteCode rawBuffer;
 
 	if (request.m_glbTextureIndex != -1)
 	{
@@ -772,7 +772,6 @@ bool TextureImporter::ImportTexture(const CpuDecodeRequest& request, ByteCode& d
 			return false;
 		}
 
-		ByteCode rawBuffer;
 		std::string extractionDiagnostic;
 		const bool bExtracted = bIsGlb ?
 			ExtractTextureFromGLB(
@@ -791,37 +790,7 @@ bool TextureImporter::ImportTexture(const CpuDecodeRequest& request, ByteCode& d
 				"glTF extraction failed";
 		}
 
-		if (bExtracted && !rawBuffer.IsEmpty() &&
-			rawBuffer.Num() <= static_cast<size_t>((std::numeric_limits<int>::max)()))
-		{
-			int32_t texChannels = 0;
-			const std::string filepath = request.m_filepath;
-
-			if (bDecodeAsFloat)
-			{
-				if (float* pPixels = stbi_loadf_from_memory(&rawBuffer[0], (uint32_t)rawBuffer.Num(), &width, &height, &texChannels, STBI_rgb_alpha))
-				{
-					const uint32_t imageSize = (uint32_t)width * height * sizeof(float) * 4;
-					decodedData.Resize(imageSize);
-					memcpy(decodedData.GetData(), pPixels, imageSize);
-
-					mipLevels = request.m_bGenerateMips ? static_cast<uint32_t>(std::floor(std::log2(std::max(width, height)))) + 1 : 1;
-					stbi_image_free(pPixels);
-					return true;
-				}
-			}
-			else if (stbi_uc* pPixels = stbi_load_from_memory(&rawBuffer[0], (uint32_t)rawBuffer.Num(), &width, &height, &texChannels, STBI_rgb_alpha))
-			{
-				const uint32_t imageSize = (uint32_t)width * height * 4;
-				decodedData.Resize(imageSize);
-				memcpy(decodedData.GetData(), pPixels, imageSize);
-
-				mipLevels = request.m_bGenerateMips ? static_cast<uint32_t>(std::floor(std::log2(std::max(width, height)))) + 1 : 1;
-				stbi_image_free(pPixels);
-				return true;
-			}
-		}
-		else
+		if (!bExtracted)
 		{
 			SAILOR_LOG_ERROR(
 				"Cannot extract texture %d from model source '%s' for asset %s: %s",
@@ -829,45 +798,59 @@ bool TextureImporter::ImportTexture(const CpuDecodeRequest& request, ByteCode& d
 				request.m_filepath.c_str(),
 				request.m_fileId.ToString().c_str(),
 				extractionDiagnostic.c_str());
+			return false;
 		}
-
+	}
+	else if (!FileSystem::ReadBinary(Workspace::PathFromUtf8(request.m_filepath), rawBuffer))
+	{
 		return false;
 	}
-	else
+
+	if (rawBuffer.IsEmpty() || rawBuffer.Num() > static_cast<size_t>((std::numeric_limits<int>::max)()))
 	{
-		int32_t texChannels = 0;
-		ByteCode rawBuffer;
-		if (!FileSystem::ReadBinary(Workspace::PathFromUtf8(request.m_filepath), rawBuffer) ||
-			rawBuffer.IsEmpty() || rawBuffer.Num() > static_cast<size_t>((std::numeric_limits<int>::max)()))
+		return false;
+	}
+
+	const auto* bytes = rawBuffer.GetData();
+	const int size = static_cast<int>(rawBuffer.Num());
+	int channels = 0;
+	if (request.m_bDecodeAsFloat && stbi_is_16_bit_from_memory(bytes, size) &&
+		stbi_info_from_memory(bytes, size, &width, &height, &channels) && channels == STBI_grey)
+	{
+		// A linear height field must keep the low byte. stb's LDR-to-float
+		// conversion otherwise reads eight bits and applies a color gamma.
+		auto* samples = stbi_load_16_from_memory(bytes, size, &width, &height, &channels, STBI_grey);
+		if (!samples)
 		{
 			return false;
 		}
-
-		if (bDecodeAsFloat)
+		const size_t pixelCount = static_cast<size_t>(width) * height;
+		decodedData.Resize(pixelCount * 4u * sizeof(float));
+		for (size_t index = 0; index < pixelCount; ++index)
 		{
-			if (float* pPixels = stbi_loadf_from_memory(rawBuffer.GetData(), static_cast<int>(rawBuffer.Num()), &width, &height, &texChannels, STBI_rgb_alpha))
-			{
-				const uint32_t imageSize = (uint32_t)width * height * sizeof(float) * 4;
-				decodedData.Resize(imageSize);
-				memcpy(decodedData.GetData(), pPixels, imageSize);
-
-				mipLevels = request.m_bGenerateMips ? static_cast<uint32_t>(std::floor(std::log2(std::max(width, height)))) + 1 : 1;
-				stbi_image_free(pPixels);
-				return true;
-			}
+			const float value = static_cast<float>(samples[index]) / 65535.0f;
+			const float rgba[] = { value, value, value, 1.0f };
+			memcpy(decodedData.GetData() + index * sizeof(rgba), rgba, sizeof(rgba));
 		}
-		else if (stbi_uc* pPixels = stbi_load_from_memory(rawBuffer.GetData(), static_cast<int>(rawBuffer.Num()), &width, &height, &texChannels, STBI_rgb_alpha))
-		{
-			const uint32_t imageSize = (uint32_t)width * height * 4;
-			decodedData.Resize(imageSize);
-			memcpy(decodedData.GetData(), pPixels, imageSize);
-
-			mipLevels = request.m_bGenerateMips ? static_cast<uint32_t>(std::floor(std::log2(std::max(width, height)))) + 1 : 1;
-			stbi_image_free(pPixels);
-			return true;
-		}
+		stbi_image_free(samples);
 	}
-	return false;
+	else
+	{
+		void* pixels = request.m_bDecodeAsFloat ?
+			static_cast<void*>(stbi_loadf_from_memory(bytes, size, &width, &height, &channels, STBI_rgb_alpha)) :
+			static_cast<void*>(stbi_load_from_memory(bytes, size, &width, &height, &channels, STBI_rgb_alpha));
+		if (!pixels)
+		{
+			return false;
+		}
+		const size_t bytesPerPixel = 4u * (request.m_bDecodeAsFloat ? sizeof(float) : sizeof(stbi_uc));
+		const size_t byteCount = static_cast<size_t>(width) * height * bytesPerPixel;
+		decodedData.Resize(byteCount);
+		memcpy(decodedData.GetData(), pixels, byteCount);
+		stbi_image_free(pixels);
+	}
+	mipLevels = request.m_bGenerateMips ? static_cast<uint32_t>(std::floor(std::log2(std::max(width, height)))) + 1 : 1;
+	return true;
 }
 
 bool TextureImporter::DecodeTextureCpu(FileId uid, ByteCode& decodedData,

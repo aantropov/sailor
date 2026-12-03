@@ -49,6 +49,45 @@ namespace
 	using Tests::TextureFixture;
 	using Tests::DecodeProbe;
 
+	void TestLinearHeightPrecision(const std::filesystem::path& workspace)
+	{
+		const auto path = workspace / "Content" / "LinearHeightPrecision.png";
+		// A two-pixel 16-bit grayscale PNG: samples 32768 and 32769.
+		const uint8_t png[] = {
+			0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+			0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01,
+			0x10, 0x00, 0x00, 0x00, 0x00, 0x81, 0xd9, 0xfc, 0x15, 0x00, 0x00, 0x00,
+			0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x6c, 0x60, 0x60, 0x60,
+			0x04, 0x00, 0x02, 0x0b, 0x00, 0x83, 0x87, 0x7a, 0xe0, 0x55, 0x00, 0x00,
+			0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+		};
+		{
+			std::ofstream out(path, std::ios::binary);
+			out.write(reinterpret_cast<const char*>(png), sizeof(png));
+		}
+		TextureAssetInfo asset;
+		auto metadata = asset.Serialize();
+		const auto id = FileId::CreateNewFileId();
+		metadata["fileId"] = id;
+		metadata["filename"] = path.filename().string();
+		metadata["format"] = "R32G32B32A32_SFLOAT";
+		{
+			std::ofstream out(path.string() + ".asset");
+			out << metadata;
+		}
+		Require(App::GetSubmodule<AssetRegistry>()->GetOrLoadFile(path.string()) == id, "heightmap registration");
+		const auto load = App::GetSubmodule<TextureImporter>()->LoadCpuTexture(id);
+		Require(static_cast<bool>(load), "heightmap load must return a task");
+		load->Wait();
+		const auto& snapshot = load->GetResult();
+		Require(snapshot.m_pixels && snapshot.m_width == 2 && snapshot.m_height == 1 &&
+			snapshot.m_pixels->Num() == 8 * sizeof(float), "heightmap decoded extent");
+		float rgba[8];
+		memcpy(rgba, snapshot.m_pixels->GetData(), sizeof(rgba));
+		Require(rgba[0] == 32768.0f / 65535.0f && rgba[4] == 32769.0f / 65535.0f &&
+			rgba[3] == 1.0f && rgba[7] == 1.0f, "16-bit heightmap lost precision or applied color gamma");
+	}
+
 	void TestCpuOnlyCache(const std::filesystem::path& workspace)
 	{
 		TextureFixture fixture(workspace, "CpuOnlyCache");
@@ -1025,6 +1064,7 @@ namespace Sailor::Tests
 			}
 		}
 		run("Pending CPU request", [&]() { TestPendingCpuRequest(workspace); });
+		run("Linear height precision", [&]() { TestLinearHeightPrecision(workspace); });
 		run("CPU-only cache", [&]() { TestCpuOnlyCache(workspace); });
 		run("CPU source changed during decode", [&]() { TestCpuOnlySourceChangesDuringDecode(workspace); });
 		run("Reload ordering", [&]() { TestReloadOrdering(workspace, false); });
