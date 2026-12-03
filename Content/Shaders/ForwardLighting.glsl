@@ -365,11 +365,12 @@ float TraceDirectionalContactShadow(vec3 worldPosition, vec3 directionToLight)
       break;
     }
     float sampleDepth = textureLod(g_contactShadowDepth, uv, 0.0).r;
-    float separation = -(receiver.z + travel * viewRay.z) - sampleDepth - bias;
-    if(separation > 0.0 && separation < thickness)
+    float separation = -(receiver.z + travel * viewRay.z) - sampleDepth;
+    if(separation > bias && separation < thickness)
     {
-      float hit = smoothstep(0.0, 0.1 * thickness, separation) *
-        (1.0 - smoothstep(0.5 * thickness, thickness, separation));
+      float depthFraction = (separation - bias) / (thickness - bias);
+      float hit = smoothstep(0.0, 0.1, depthFraction) *
+        (1.0 - smoothstep(0.5, 1.0, depthFraction));
       occlusion = max(occlusion, hit * (1.0 - smoothstep(0.5, 1.0, travel)));
     }
   }

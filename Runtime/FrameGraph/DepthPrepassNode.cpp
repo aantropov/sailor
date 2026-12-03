@@ -899,9 +899,14 @@ void DepthPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListP
 			resources->m_sizeCustomPerInstanceData < sizeof(CustomPerInstanceData) * customCount ||
 			resources->m_sizeCustomInstanceIndices < sizeof(uint32_t) * customIndexCapacity))
 	{
-		resources->m_customPerInstanceData = driver->CreateShaderBindings();
-		driver->AddSsboToShaderBindings(resources->m_customPerInstanceData, "data"_h, sizeof(CustomPerInstanceData), customCount, 0u);
-		driver->AddSsboToShaderBindings(resources->m_customPerInstanceData, "indices"_h, sizeof(uint32_t), customIndexCapacity, 1u);
+		auto bindings = driver->CreateShaderBindings();
+		if (!driver->AddSsboToShaderBindings(bindings, "data"_h, sizeof(CustomPerInstanceData), customCount, 0u) ||
+			!driver->AddSsboToShaderBindings(bindings, "indices"_h, sizeof(uint32_t), customIndexCapacity, 1u) ||
+			!frameGraph->BindDisabledContactShadows(bindings))
+		{
+			return;
+		}
+		resources->m_customPerInstanceData = std::move(bindings);
 		resources->m_sizeCustomPerInstanceData = sizeof(CustomPerInstanceData) * customCount;
 		resources->m_sizeCustomInstanceIndices = sizeof(uint32_t) * customIndexCapacity;
 	}

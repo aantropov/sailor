@@ -47,6 +47,9 @@ namespace Sailor::RHI
 		SAILOR_API RHI::RHISurfacePtr GetSurface(StringHash name) const;
 		SAILOR_API glm::ivec2 GetSceneRenderExtent();
 
+		// Full material shaders may also run in a depth-only or light-space pass.
+		SAILOR_API bool BindDisabledContactShadows(RHIShaderBindingSetPtr& bindings);
+
 		// Linear depth is valid only for the depth attachment and view that produced it.
 		void SetCurrentLinearDepth(RHITexturePtr source, RHITexturePtr linearDepth)
 		{
@@ -134,6 +137,7 @@ namespace Sailor::RHI
 		TVector<RHI::RHITexturePtr> m_currentDepthPyramids;
 		RHITexturePtr m_linearDepthSource;
 		RHITexturePtr m_currentLinearDepth;
+		RHIBufferPtr m_disabledContactShadows;
 
 		RHI::RHIMeshPtr m_postEffectPlane;
 

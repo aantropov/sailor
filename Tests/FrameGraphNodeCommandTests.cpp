@@ -4815,6 +4815,17 @@ frame:
 				if (frame != 2) pyramidNode->Process(graph, upload, draw, snapshot);
 				node->Process(graph, upload, draw, snapshot);
 				auto instanceData = customMaterial ? resources->m_customPerInstanceData : resources->m_perInstanceData;
+				if (customMaterial)
+				{
+					const auto binding = instanceData->GetOrAddShaderBinding("contactShadows"_h);
+					Require(binding->IsBind() && binding->GetLayout().m_binding == 6u,
+						"full custom-depth shaders need a valid contact shadow uniform");
+					const auto memory = **binding->m_vulkan.m_valueBinding->Get();
+					const auto* parameters = static_cast<const uint8_t*>(memory.m_deviceMemory->GetPointer()) + memory.m_offset;
+					float strength;
+					std::memcpy(&strength, parameters, sizeof(strength));
+					Require(strength == 0.0f, "depth passes must disable screen-space contact traces");
+				}
 				const auto indexBinding = instanceData->GetOrAddShaderBinding("indices"_h);
 				const uint32_t first = indexBinding->GetStorageInstanceIndex() + (reference ? 0 : Count);
 				auto indices = driver->CreateBuffer(Count * sizeof(uint32_t), EBufferUsageBit::StorageBuffer_Bit, HostMemory);
