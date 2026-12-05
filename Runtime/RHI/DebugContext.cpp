@@ -161,7 +161,8 @@ void DebugContext::DrawFrustum(const Math::Frustum& frustum, const glm::vec4 col
 void DebugContext::DrawLightCascades(const glm::mat4& lightView, const glm::mat4& cameraWorld, float aspect, float fovY, float zNear, float zFar, float duration)
 {
 	const auto& graphicsProfile = App::GetActiveGraphicsSettings();
-	const float shadowFarPlane = (std::min)(zFar, graphicsProfile.m_shadowDistance);
+	const float shadowFarPlane = (std::min)(zFar, graphicsProfile.GetShadowDistance());
+	const float detailFraction = graphicsProfile.m_distantShadowDistance > 0 ? graphicsProfile.m_shadowDistance / shadowFarPlane : 0.0f;
 	const uint32_t activeCascadeCount = (std::clamp)(
 		graphicsProfile.m_shadowCascadeCount,
 		1u,
@@ -175,14 +176,14 @@ void DebugContext::DrawLightCascades(const glm::mat4& lightView, const glm::mat4
 		if (i > 0)
 		{
 			const float previousSplit = shadowFarPlane *
-				LightingECS::GetShadowCascadeLevel(i - 1u, activeCascadeCount);
+				LightingECS::GetShadowCascadeLevel(i - 1u, activeCascadeCount, detailFraction);
 			const float previousNear = i > 1 ? shadowFarPlane *
-				LightingECS::GetShadowCascadeLevel(i - 2u, activeCascadeCount) : zNear;
+				LightingECS::GetShadowCascadeLevel(i - 2u, activeCascadeCount, detailFraction) : zNear;
 			cascadeNear = (std::max)(zNear,
 				previousSplit - (previousSplit - previousNear) * LightingECS::ShadowCascadeBlendFraction);
 		}
 		const float cascadeFar = shadowFarPlane *
-			LightingECS::GetShadowCascadeLevel(i, activeCascadeCount);
+			LightingECS::GetShadowCascadeLevel(i, activeCascadeCount, detailFraction);
 		cameraFrustum.ExtractFrustumPlanes(cameraWorld, aspect, fovY, cascadeNear, cascadeFar);
 		cascades.Emplace(std::move(cameraFrustum));
 	}

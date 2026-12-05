@@ -11,6 +11,8 @@
 #include "RHI/MotionHistory.h"
 #include "RHI/PreparedDrawCache.h"
 
+#include <optional>
+
 namespace Sailor::RHI
 {
 	class RHIMaterialPreparationCache;
@@ -21,6 +23,18 @@ namespace Sailor::Framegraph
 	class RenderSceneNode : public TFrameGraphNode<RenderSceneNode>
 	{
 	public:
+
+		struct alignas(16) ContactShadowParameters
+		{
+			float m_strength = 0.0f;
+			float m_distance = 0.0f;
+			float m_rayLength = 0.0f;
+			uint32_t m_steps = 0u;
+			float m_thickness = 0.0f;
+			float m_bias = 0.0f;
+
+			bool operator==(const ContactShadowParameters&) const = default;
+		};
 
 		class PerInstanceData
 		{
@@ -85,6 +99,7 @@ namespace Sailor::Framegraph
 			void InvalidateSubmission() override
 			{
 				ResetForSubmission();
+				m_contactShadows.reset();
 				m_packet.InvalidateUploadedState();
 				m_preparedDrawCache.Invalidate();
 			}
@@ -94,6 +109,7 @@ namespace Sailor::Framegraph
 			bool m_bPacketComplete = true;
 			TVector<OrderedDrawItem> m_orderedDrawItems;
 			TVector<RHI::RHIBufferPtr> m_indirectBuffers;
+			std::optional<ContactShadowParameters> m_contactShadows;
 			RHI::RHIShaderBindingSetPtr m_perInstanceData{};
 			size_t m_sizePerInstanceData = 0u;
 			size_t m_sizeInstanceIndices = 0u;

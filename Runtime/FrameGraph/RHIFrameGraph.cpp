@@ -11,6 +11,7 @@
 #include "RHI/Cubemap.h"
 #include "RHI/CommandList.h"
 #include "FrameGraph/LocalReflection.h"
+#include "FrameGraph/RenderSceneNode.h"
 #include "AssetRegistry/Texture/TextureImporter.h"
 #include "Settings/GraphicsSettings.h"
 #include "Tasks/Tasks.h"
@@ -394,9 +395,29 @@ void RHIFrameGraph::PublishGlobalIlluminationRenderStats(const RHIGlobalIllumina
 	m_globalIlluminationStatsLock.Unlock();
 }
 
+bool RHIFrameGraph::BindDisabledContactShadows(RHIShaderBindingSetPtr& bindings)
+{
+	auto& driver = Renderer::GetDriver();
+	if (!m_disabledContactShadows)
+	{
+		const size_t size = sizeof(RenderSceneNode::ContactShadowParameters);
+		auto neutral = driver->CreateBuffer(size, EBufferUsageBit::UniformBuffer_Bit,
+			EMemoryPropertyBit::HostVisible | EMemoryPropertyBit::HostCoherent);
+		if (!neutral || !neutral->GetPointer())
+		{
+			return false;
+		}
+		memset(neutral->GetPointer(), 0, size);
+		m_disabledContactShadows = std::move(neutral);
+	}
+	return driver->AddBufferToShaderBindings(bindings, m_disabledContactShadows, "contactShadows"_h, 6u).IsValid();
+}
+
 void RHIFrameGraph::Clear()
 {
 	PublishGlobalIlluminationRenderStats({});
+	m_disabledContactShadows.Clear();
+	SetCurrentLinearDepth({}, {});
 	ResetCurrentDepthPyramids();
 	m_samplers.Clear();
 	m_graph.Clear();
@@ -816,6 +837,7 @@ bool RHIFrameGraph::Process(RHI::RHISceneViewPtr rhiSceneView,
 		}
 		auto& snapshot = rhiSceneView->m_snapshots[i];
 		SAILOR_PROFILE_SCOPE("Process snapshot");
+		SetCurrentLinearDepth({}, {});
 		ResetCurrentDepthPyramids();
 
 		auto cmdList = renderer->GetDriver()->CreateCommandList(false, RHI::ECommandListQueue::Graphics);

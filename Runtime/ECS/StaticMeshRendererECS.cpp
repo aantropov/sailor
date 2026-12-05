@@ -231,6 +231,30 @@ void StaticMeshRendererECS::PublishSceneVersion(uint8_t spatialChangeMask)
 			m_shadowCastersRevision,
 			m_spatialRevision);
 
+		// Static meshes can form a skyline well outside the camera frustum.
+		// Retain their bounds across updates to dynamic and stationary instances.
+		if (m_publishedSceneVersion && m_publishedSceneVersion->m_sceneVersion &&
+			m_publishedSceneVersion->m_sceneVersion->m_staticRevision == version->m_sceneVersion->m_staticRevision)
+		{
+			version->m_staticShadowCasterBounds = m_publishedSceneVersion->m_staticShadowCasterBounds;
+		}
+		else if (version->m_sceneVersion->m_staticHandles)
+		{
+			for (const auto handle : *version->m_sceneVersion->m_staticHandles)
+			{
+				const RHI::RHISceneInstanceRecord* record = nullptr;
+				if (!version->m_sceneVersion->Resolve(handle, record) || (record->m_renderFlags & 1u) == 0u)
+				{
+					continue;
+				}
+				const auto* resource = dynamic_cast<const RHI::RHISceneProxyResource*>(record->m_topology.GetRawPtr());
+				if (resource && resource->m_proxy.m_shadowCaster)
+				{
+					version->m_staticShadowCasterBounds.Extend(record->m_worldBounds);
+				}
+			}
+		}
+
 		const bool bRebuildStatic = !m_publishedSceneVersion ||
 			(spatialChangeMask & StaticSpatialChange) != 0u;
 		const bool bRebuildStationary = !m_publishedSceneVersion ||

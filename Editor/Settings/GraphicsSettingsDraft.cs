@@ -30,6 +30,14 @@ public sealed record RuntimeGIProbesQualityDraft(
             settings.MaxDirtyUploadBytesPerFrame.ToString(CultureInfo.InvariantCulture));
 }
 
+public sealed record ContactShadowDraft(
+    string Strength,
+    string Distance,
+    string RayLength,
+    string Steps,
+    string Thickness,
+    string Bias);
+
 public sealed record GraphicsQualityPresetDraft(
     string ResolutionFactor,
     string FpsCap,
@@ -46,8 +54,10 @@ public sealed record GraphicsQualityPresetDraft(
     string VegetationInstanceBudget,
     string LodBias,
     bool EnableGlobalIllumination,
+    ContactShadowDraft ContactShadows,
     string MaxGiProbeStatesPerSnapshot,
-    RuntimeGIProbesQualityDraft RuntimeGIProbes)
+    RuntimeGIProbesQualityDraft RuntimeGIProbes,
+    string DistantShadowDistance = "0")
 {
     public static GraphicsQualityPresetDraft FromSettings(
         GraphicsQualityPresetSettings settings)
@@ -67,9 +77,17 @@ public sealed record GraphicsQualityPresetDraft(
             settings.VegetationInstanceBudget.ToString(CultureInfo.InvariantCulture),
             settings.LodBias.ToString(CultureInfo.InvariantCulture),
             settings.EnableGlobalIllumination,
+            new ContactShadowDraft(
+                settings.ContactShadows.Strength.ToString("R", CultureInfo.InvariantCulture),
+                settings.ContactShadows.Distance.ToString("R", CultureInfo.InvariantCulture),
+                settings.ContactShadows.RayLength.ToString("R", CultureInfo.InvariantCulture),
+                settings.ContactShadows.Steps.ToString(CultureInfo.InvariantCulture),
+                settings.ContactShadows.Thickness.ToString("R", CultureInfo.InvariantCulture),
+                settings.ContactShadows.Bias.ToString("R", CultureInfo.InvariantCulture)),
             settings.MaxGiProbeStatesPerSnapshot.ToString(
                 CultureInfo.InvariantCulture),
-            RuntimeGIProbesQualityDraft.FromSettings(settings.RuntimeGIProbes));
+            RuntimeGIProbesQualityDraft.FromSettings(settings.RuntimeGIProbes),
+            FormatDouble(settings.DistantShadowDistance));
 
     internal bool TryBuild(
         GraphicsQualityLevel quality,
@@ -113,6 +131,12 @@ public sealed record GraphicsQualityPresetDraft(
             "Shadow distance",
             issues,
             out var shadowDistance);
+        valid &= TryParseDouble(
+            DistantShadowDistance,
+            $"{path}.distantShadowDistance",
+            "Distant shadow distance",
+            issues,
+            out var distantShadowDistance);
         valid &= TryParseInt(
             SkyResolution,
             $"{path}.skyResolution",
@@ -137,6 +161,13 @@ public sealed record GraphicsQualityPresetDraft(
             "Maximum GI probe states per snapshot",
             issues,
             out var maxGiProbeStatesPerSnapshot);
+        var contactPath = $"{path}.contactShadows";
+        valid &= TryParseDouble(ContactShadows.Strength, $"{contactPath}.strength", "Contact shadow strength", issues, out var contactStrength);
+        valid &= TryParseDouble(ContactShadows.Distance, $"{contactPath}.distance", "Contact shadow distance", issues, out var contactDistance);
+        valid &= TryParseDouble(ContactShadows.RayLength, $"{contactPath}.rayLength", "Contact ray length", issues, out var contactRayLength);
+        valid &= TryParseInt(ContactShadows.Steps, $"{contactPath}.steps", "Contact trace steps", issues, out var contactSteps);
+        valid &= TryParseDouble(ContactShadows.Thickness, $"{contactPath}.thickness", "Contact thickness", issues, out var contactThickness);
+        valid &= TryParseDouble(ContactShadows.Bias, $"{contactPath}.bias", "Contact trace bias", issues, out var contactBias);
         var runtimePath = $"{path}.runtimeGIProbes";
         valid &= TryParseInt(RuntimeGIProbes.MaxActiveProbes, $"{runtimePath}.maxActiveProbes", "Runtime GI probe capacity", issues, out var runtimeMaxActiveProbes);
         valid &= TryParseDouble(RuntimeGIProbes.SpacingMultiplier, $"{runtimePath}.spacingMultiplier", "Runtime GI spacing multiplier", issues, out var runtimeSpacingMultiplier);
@@ -157,6 +188,7 @@ public sealed record GraphicsQualityPresetDraft(
             ShadowQuality = ShadowQuality,
             ShadowBias = shadowBias,
             ShadowDistance = shadowDistance,
+            DistantShadowDistance = distantShadowDistance,
             ShadowCascadeCount = ShadowCascadeCount,
             ShadowCascadeResolutions = cascadeResolutions,
             SupportSoftShadows = SupportSoftShadows,
@@ -166,6 +198,15 @@ public sealed record GraphicsQualityPresetDraft(
             VegetationInstanceBudget = vegetationInstanceBudget,
             LodBias = lodBias,
             EnableGlobalIllumination = EnableGlobalIllumination,
+            ContactShadows = new ContactShadowSettings
+            {
+                Strength = contactStrength,
+                Distance = contactDistance,
+                RayLength = contactRayLength,
+                Steps = contactSteps,
+                Thickness = contactThickness,
+                Bias = contactBias
+            },
             MaxGiProbeStatesPerSnapshot = maxGiProbeStatesPerSnapshot,
             RuntimeGIProbes = new RuntimeGIProbesQualitySettings
             {

@@ -49,7 +49,7 @@ glm::vec3 Frustum::CalculateCenter() const
 	return center / (float)m_corners.Num();
 }
 
-glm::mat4 Frustum::CalculateOrthoMatrixByView(const glm::mat4& view, float zMult, glm::ivec2 shadowMapResolution, float zSourceExtension) const
+glm::mat4 Frustum::CalculateOrthoMatrixByView(const glm::mat4& view, float zMult, glm::ivec2 shadowMapResolution, float zSourceExtension, const AABB& worldCasterBounds) const
 {
 	float minX = std::numeric_limits<float>::max();
 	float maxX = std::numeric_limits<float>::lowest();
@@ -118,6 +118,40 @@ glm::mat4 Frustum::CalculateOrthoMatrixByView(const glm::mat4& view, float zMult
 	// Casters behind the camera can still project into the receiver slice, so
 	// reserve a world-space range on that side without expanding cascade XY.
 	maxZ += zPadding + (std::max)(zSourceExtension, 0.0f);
+
+	// A ridge outside the camera view can shadow receivers along the light ray.
+	// Fit only the source-side plane so the receiver texel footprint stays stable.
+	if (worldCasterBounds.IsValid())
+	{
+		auto bounds = worldCasterBounds;
+		bounds.Apply(view);
+		if (bounds.m_max.x >= minX && bounds.m_min.x <= maxX &&
+			bounds.m_max.y >= minY && bounds.m_min.y <= maxY && bounds.m_max.z > maxZ)
+		{
+			// Limit depth to the portion of the world bounds that can project into
+			// this cascade. A wide, low mountain range otherwise wastes near-map precision.
+			const glm::mat4 lightToWorld = glm::inverse(view);
+			const glm::vec2 center((minX + maxX) * 0.5f, (minY + maxY) * 0.5f);
+			const glm::vec2 extents((maxX - minX) * 0.5f, (maxY - minY) * 0.5f);
+			const glm::vec3 base = lightToWorld * glm::vec4(center, 0.0f, 1.0f);
+			const glm::vec3 span = glm::abs(glm::vec3(lightToWorld[0])) * extents.x +
+				glm::abs(glm::vec3(lightToWorld[1])) * extents.y;
+			float sourceZ = bounds.m_max.z;
+			for (int axis = 0; axis < 3; ++axis)
+			{
+				const float direction = lightToWorld[2][axis];
+				if (direction > 1e-6f)
+				{
+					sourceZ = (std::min)(sourceZ, (worldCasterBounds.m_max[axis] - base[axis] + span[axis]) / direction);
+				}
+				else if (direction < -1e-6f)
+				{
+					sourceZ = (std::min)(sourceZ, (worldCasterBounds.m_min[axis] - base[axis] - span[axis]) / direction);
+				}
+			}
+			maxZ = (std::max)(maxZ, sourceZ);
+		}
+	}
 
 	const float zFar = -minZ;
 	const float zNear = -maxZ;

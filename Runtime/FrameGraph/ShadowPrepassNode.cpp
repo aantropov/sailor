@@ -989,7 +989,8 @@ void ShadowPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 						"indices"_h,
 						sizeof(uint32_t),
 						numInstanceIndices,
-						1u))
+						1u) &&
+					frameGraph->BindDisabledContactShadows(candidateBindings))
 				{
 					viewResources.m_perInstanceData = candidateBindings;
 					viewResources.m_sizePerInstanceData = sizeof(PerInstanceData) * numInstances;
@@ -1298,13 +1299,13 @@ void ShadowPrepassNode::Clear()
 	m_pagedArenaCache.Clear();
 }
 
-glm::mat4 ShadowPrepassNode::CalculateLightProjectionMatrix(const glm::mat4& lightView, const glm::mat4& cameraWorld, float aspect, float fovY, float zNear, float zFar, float zMult, glm::ivec2 shadowMapResolution, float zSourceExtension)
+glm::mat4 ShadowPrepassNode::CalculateLightProjectionMatrix(const glm::mat4& lightView, const glm::mat4& cameraWorld, float aspect, float fovY, float zNear, float zFar, float zMult, glm::ivec2 shadowMapResolution, float zSourceExtension, const Math::AABB& worldCasterBounds)
 {
 	SAILOR_PROFILE_FUNCTION();
 
 	Math::Frustum cameraFrustum{};
 	cameraFrustum.ExtractFrustumPlanes(cameraWorld, aspect, fovY, zNear, zFar);
-	return cameraFrustum.CalculateOrthoMatrixByView(lightView, zMult, shadowMapResolution, zSourceExtension);
+	return cameraFrustum.CalculateOrthoMatrixByView(lightView, zMult, shadowMapResolution, zSourceExtension, worldCasterBounds);
 }
 
 void ShadowPrepassNode::CalculateLightProjectionForCascades(
@@ -1314,11 +1315,13 @@ void ShadowPrepassNode::CalculateLightProjectionForCascades(
 	float fovY,
 	float cameraNearPlane,
 	float cameraFarPlane,
-	TVector<glm::mat4>& outMatrices)
+	TVector<glm::mat4>& outMatrices,
+	const Math::AABB& worldCasterBounds)
 {
 	SAILOR_PROFILE_FUNCTION();
 	const auto& graphicsProfile = App::GetActiveGraphicsSettings();
-	const float shadowFarPlane = (std::min)(cameraFarPlane, graphicsProfile.m_shadowDistance);
+	const float shadowFarPlane = (std::min)(cameraFarPlane, graphicsProfile.GetShadowDistance());
+	const float detailFraction = graphicsProfile.m_distantShadowDistance > 0 ? graphicsProfile.m_shadowDistance / shadowFarPlane : 0.0f;
 	const uint32_t activeCascadeCount = (std::clamp)(
 		graphicsProfile.m_shadowCascadeCount,
 		1u,
@@ -1328,15 +1331,15 @@ void ShadowPrepassNode::CalculateLightProjectionForCascades(
 	for (uint32_t i = 0; i < activeCascadeCount; ++i)
 	{
 		const float cascadeFar = shadowFarPlane *
-			LightingECS::GetShadowCascadeLevel(i, activeCascadeCount);
+			LightingECS::GetShadowCascadeLevel(i, activeCascadeCount, detailFraction);
 		float cascadeNear = cameraNearPlane;
 		if (i > 0)
 		{
 			const float previousSplit = shadowFarPlane *
-				LightingECS::GetShadowCascadeLevel(i - 1u, activeCascadeCount);
+				LightingECS::GetShadowCascadeLevel(i - 1u, activeCascadeCount, detailFraction);
 			const float previousNear = i > 1 ?
 				shadowFarPlane * LightingECS::GetShadowCascadeLevel(
-					i - 2u, activeCascadeCount) : cameraNearPlane;
+					i - 2u, activeCascadeCount, detailFraction) : cameraNearPlane;
 			const float overlap = (previousSplit - previousNear) * LightingECS::ShadowCascadeBlendFraction;
 			cascadeNear = (std::max)(cameraNearPlane, previousSplit - overlap);
 		}
@@ -1346,6 +1349,6 @@ void ShadowPrepassNode::CalculateLightProjectionForCascades(
 			cascadeFar,
 			10.0f,
 			glm::ivec2(graphicsProfile.GetShadowCascadeResolution(i)),
-			LightingECS::ShadowCasterDepthExtension));
+			LightingECS::ShadowCasterDepthExtension, worldCasterBounds));
 	}
 }

@@ -88,6 +88,7 @@ namespace Sailor
 			size_t m_sizeCustomPerInstanceData = 0u;
 			size_t m_sizeCustomInstanceIndices = 0u;
 			RHI::RHIBufferPtr m_customIndirectBuffer{};
+			RHI::RHIShaderBindingSetPtr m_customCullingIndirectBinding{};
 			TVector<RHI::RHIShaderBindingSetPtr> m_cullingDispatchBindings{};
 			TVector<PerInstanceData> m_arenaRangeInstances{};
 			TVector<uint64_t> m_arenaRangeStableKeys{};
@@ -132,8 +133,18 @@ namespace Sailor
 			const RHI::RHIMaterialPtr& source,
 			RHI::RHIVertexDescriptionPtr vertex,
 			bool bSkinned);
+		struct CustomDepthPipeline
+		{
+			RHI::RHIMaterialPtr m_pipeline;
+			RHI::RHIMaterialVersionPtr m_sourceVersion;
+			uint64_t m_lastUsedFrame = 0;
+		};
+		TMap<RHI::RHIMaterialPtr, CustomDepthPipeline> m_customDepthPipelines;
+		bool SelectCustomDepthPipeline(RHI::RHIBatch& batch, uint64_t frame);
+		void EvictCustomDepthPipelines(uint64_t frame);
 		// Culling
 		ShaderSetPtr m_pComputeMeshCullingShader{};
+		ShaderSetPtr m_customMeshCullingShader{};
 		Framegraph::TextureBindingCache m_textureBindingCache;
 		RHI::TPackedDrawPagedArenaCache<PerInstanceData> m_pagedArenaCache;
 		RHI::TPackedDrawPagedArenaCache<CustomPerInstanceData> m_customPagedArenaCache;

@@ -2320,7 +2320,8 @@ RHI::RHIMaterialPtr VulkanGraphicsDriver::CreateMaterial(const RHI::RHIVertexDes
 		this->CollectOptionalVariableDescriptorCount(vulkanShaders, shaderBindingSets);
 
 
-	RHI::RHIMaterialPtr res = RHI::RHIMaterialPtr::Make(renderState, vertex, fragment, vertexDescription, topology);
+	RHI::RHIMaterialPtr res = RHI::RHIMaterialPtr::Make(renderState, vertex, fragment, vertexDescription, topology,
+		renderState.IsRequiredCustomDepthShader() ? shader : ShaderSetPtr{});
 
 	const GraphicsPipelineLayoutKey layoutKey{
 		{ vulkanShaders[0], vulkanShaders[1], vertex->m_vulkan.m_shader, fragment->m_vulkan.m_shader },

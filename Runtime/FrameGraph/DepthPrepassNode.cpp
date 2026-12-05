@@ -111,6 +111,68 @@ RHI::RHIMaterialPtr DepthPrepassNode::GetOrAddDepthMaterial(
 	return material;
 }
 
+bool DepthPrepassNode::SelectCustomDepthPipeline(RHIBatch& batch, uint64_t frame)
+{
+	const auto& sourceShader = batch.m_material->GetSourceShader();
+	if (!sourceShader)
+	{
+		return true;
+	}
+
+	auto& entry = m_customDepthPipelines[batch.m_material];
+	entry.m_lastUsedFrame = frame;
+	if (!entry.m_pipeline || entry.m_sourceVersion != batch.m_materialVersion)
+	{
+		auto compiler = App::GetSubmodule<ShaderCompiler>();
+		const auto asset = compiler->LoadShaderAsset(sourceShader->GetFileId());
+		if (asset && asset->GetSupportedDefines().Contains("DEPTH_ONLY"))
+		{
+			auto defines = sourceShader->GetDefines();
+			if (!defines.Contains("DEPTH_ONLY"))
+			{
+				defines.Add("DEPTH_ONLY");
+			}
+			ShaderSetPtr shader;
+			compiler->LoadShader(sourceShader->GetFileId(), shader, defines);
+			if (!shader || !shader->IsReady())
+			{
+				return false;
+			}
+			entry.m_pipeline = RHI::Renderer::GetDriver()->CreateMaterial(
+				batch.m_material->GetVertexDescription(), batch.m_material->GetTopology(),
+				batch.m_material->GetRenderState(), shader, batch.GetMaterialBindings());
+			if (!entry.m_pipeline)
+			{
+				return false;
+			}
+		}
+		else
+		{
+			entry.m_pipeline = batch.m_material;
+		}
+		entry.m_sourceVersion = batch.m_materialVersion;
+	}
+	// The source version owns the material SSBO and its instance index for this submission.
+	batch.m_material = entry.m_pipeline;
+	return true;
+}
+
+void DepthPrepassNode::EvictCustomDepthPipelines(uint64_t frame)
+{
+	TVector<RHIMaterialPtr> expired;
+	for (const auto& entry : m_customDepthPipelines)
+	{
+		if (frame > entry.Second()->m_lastUsedFrame && frame - entry.Second()->m_lastUsedFrame > 5u)
+		{
+			expired.Add(entry.First());
+		}
+	}
+	for (const auto& material : expired)
+	{
+		m_customDepthPipelines.Remove(material);
+	}
+}
+
 RHI::ESortingOrder DepthPrepassNode::GetSortingOrder() const
 {
 	const std::string& sortOrder = GetString("Sorting"_h);
@@ -169,6 +231,7 @@ Tasks::TaskPtr<void, void> DepthPrepassNode::Prepare(RHI::RHIFrameGraphPtr frame
 				BuildStableArenas(sceneViewSnapshot, *submissionResources, preparedMaterials, QueueTagHash);
 			}
 			Framegraph::Details::EvictTextureBindingCache(m_textureBindingCache, sceneViewSnapshot.m_frame);
+			EvictCustomDepthPipelines(sceneViewSnapshot.m_frame);
 			m_pagedArenaCache.Evict(sceneViewSnapshot.m_frame);
 			m_customPagedArenaCache.Evict(sceneViewSnapshot.m_frame);
 			BuildVisiblePacket(sceneViewSnapshot, *submissionResources, preparedMaterials, QueueTagHash, bVirtualizeInstancePayloads);
@@ -538,6 +601,11 @@ void DepthPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 				continue;
 			}
 			RHIBatch batch = preparedMaterials.MakeBatch(preparedDepthMaterial, mesh);
+			if (bRequiredCustomDepth && !SelectCustomDepthPipeline(batch, sceneView.m_frame))
+			{
+				resources.m_bAreMaterialsReady = false;
+				continue;
+			}
 
 			if (bRequiredCustomDepth || bMaskedQueue)
 			{
@@ -660,6 +728,11 @@ void DepthPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 				}
 
 				RHIBatch batchTemplate = preparedMaterials.MakeBatch(depthMaterial, sourceMesh);
+				if (bRequiredCustomDepth && !SelectCustomDepthPipeline(batchTemplate, sceneView.m_frame))
+				{
+					resources.m_bAreMaterialsReady = false;
+					continue;
+				}
 				const auto materialData = GetDepthMaterialData(sourceMaterial->GetRenderState(),
 					bRequiredCustomDepth ? preparedMaterials.Get(depthMaterial).m_materialInstance : 0u,
 					meshIndex < group.m_baseColorSamplers.Num() ? group.m_baseColorSamplers[meshIndex] : 0u,
@@ -801,8 +874,7 @@ void DepthPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListP
 	TryGetString("GPUCulling"_h, gpuCullingSetting);
 	const uint32_t compactCount = resources->m_packet.GetNumStorageInstances();
 	const uint32_t compactIndexCount = resources->m_packet.GetNumDrawInstances();
-	const bool bGpuCullingRequested =
-		compactIndexCount > 0u && gpuCullingSetting == "true";
+	const bool bGpuCullingRequested = gpuCullingSetting == "true";
 	std::string_view occlusionCullingSetting;
 	TryGetString("OcclusionCulling"_h, occlusionCullingSetting);
 	const size_t compactIndexCapacity =
@@ -821,16 +893,22 @@ void DepthPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListP
 
 	const uint32_t customCount = resources->m_customPacket.GetNumStorageInstances();
 	const uint32_t customIndexCount = resources->m_customPacket.GetNumDrawInstances();
+	const size_t customIndexCapacity = static_cast<size_t>(customIndexCount) * (bGpuCullingRequested ? 2u : 1u);
 	if (customCount > 0u && customIndexCount > 0u &&
 		(!resources->m_customPerInstanceData ||
 			resources->m_sizeCustomPerInstanceData < sizeof(CustomPerInstanceData) * customCount ||
-			resources->m_sizeCustomInstanceIndices < sizeof(uint32_t) * customIndexCount))
+			resources->m_sizeCustomInstanceIndices < sizeof(uint32_t) * customIndexCapacity))
 	{
-		resources->m_customPerInstanceData = driver->CreateShaderBindings();
-		driver->AddSsboToShaderBindings(resources->m_customPerInstanceData, "data"_h, sizeof(CustomPerInstanceData), customCount, 0u);
-		driver->AddSsboToShaderBindings(resources->m_customPerInstanceData, "indices"_h, sizeof(uint32_t), customIndexCount, 1u);
+		auto bindings = driver->CreateShaderBindings();
+		if (!driver->AddSsboToShaderBindings(bindings, "data"_h, sizeof(CustomPerInstanceData), customCount, 0u) ||
+			!driver->AddSsboToShaderBindings(bindings, "indices"_h, sizeof(uint32_t), customIndexCapacity, 1u) ||
+			!frameGraph->BindDisabledContactShadows(bindings))
+		{
+			return;
+		}
+		resources->m_customPerInstanceData = std::move(bindings);
 		resources->m_sizeCustomPerInstanceData = sizeof(CustomPerInstanceData) * customCount;
-		resources->m_sizeCustomInstanceIndices = sizeof(uint32_t) * customIndexCount;
+		resources->m_sizeCustomInstanceIndices = sizeof(uint32_t) * customIndexCapacity;
 	}
 
 	if (resources->m_indirectBuffers.IsEmpty())
@@ -843,46 +921,46 @@ void DepthPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListP
 		resources->m_cullingIndirectBufferBinding[0] = driver->CreateShaderBindings();
 	}
 
-	bool bGpuCullingEnabled = bGpuCullingRequested;
-	if (bGpuCullingEnabled && !m_pComputeMeshCullingShader)
-	{
-		if (auto shaderInfo = App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr("Shaders/ComputeMeshCulling.shader"))
-		{
-			App::GetSubmodule<ShaderCompiler>()->LoadShader(
-				shaderInfo->GetFileId(),
-				m_pComputeMeshCullingShader,
-				{ "DEPTH_INSTANCE_LAYOUT", "OCCLUSION_CULLING" });
-		}
-	}
-
-	RHIShaderPtr cullingShader;
 	RHITexturePtr depthHighZ;
-	if (bGpuCullingEnabled && m_pComputeMeshCullingShader && m_pComputeMeshCullingShader->IsReady())
+	RHIShaderPtr cullingShader;
+	RHIShaderPtr customCullingShader;
+	if (bGpuCullingRequested)
 	{
 		depthHighZ = GetResolvedAttachment("depthHighZ"_h, frameGraph.GetRawPtr());
-		if (depthHighZ &&
-			(!resources->m_computeMeshCullingBindings ||
-				resources->m_cullingDepthHighZ != depthHighZ))
+	}
+	if (depthHighZ)
+	{
+		auto resolveShader = [](ShaderSetPtr& shader, const TVector<std::string>& defines)
+		{
+			if (!shader)
+			{
+				if (auto info = App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr("Shaders/ComputeMeshCulling.shader"))
+				{
+					App::GetSubmodule<ShaderCompiler>()->LoadShader(info->GetFileId(), shader, defines);
+				}
+			}
+			return shader && shader->IsReady() ? shader->GetComputeShaderRHI() : RHIShaderPtr{};
+		};
+		if (compactIndexCount)
+		{
+			static const TVector<std::string> defines{ "DEPTH_INSTANCE_LAYOUT", "OCCLUSION_CULLING" };
+			cullingShader = resolveShader(m_pComputeMeshCullingShader, defines);
+		}
+		if (customIndexCount)
+		{
+			static const TVector<std::string> defines{ "OCCLUSION_CULLING" };
+			customCullingShader = resolveShader(m_customMeshCullingShader, defines);
+			if (!resources->m_customCullingIndirectBinding)
+			{
+				resources->m_customCullingIndirectBinding = driver->CreateShaderBindings();
+			}
+		}
+		if (!resources->m_computeMeshCullingBindings || resources->m_cullingDepthHighZ != depthHighZ)
 		{
 			resources->m_computeMeshCullingBindings = driver->CreateShaderBindings();
-			driver->AddSamplerToShaderBindings(
-				resources->m_computeMeshCullingBindings,
-				"depthHighZ"_h,
-				depthHighZ,
-				0u);
+			driver->AddSamplerToShaderBindings(resources->m_computeMeshCullingBindings, "depthHighZ"_h, depthHighZ, 0u);
 			resources->m_cullingDepthHighZ = depthHighZ;
 		}
-		if (!depthHighZ)
-		{
-			bGpuCullingEnabled = false;
-		}
-#ifdef _DEBUG
-		cullingShader = bGpuCullingEnabled ?
-			m_pComputeMeshCullingShader->GetComputeShaderRHI() : RHIShaderPtr{};
-#else
-		cullingShader = bGpuCullingEnabled ?
-			m_pComputeMeshCullingShader->GetComputeShaderRHI() : RHIShaderPtr{};
-#endif
 	}
 
 	const auto viewport = glm::ivec4(
@@ -938,100 +1016,55 @@ void DepthPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListP
 	commands->ImageMemoryBarrier(commandList, depthAttachment, depthLayout);
 	if (depthResolve) commands->ImageMemoryBarrier(commandList, depthResolve, depthLayout);
 	static const TVector<RHI::RHITexturePtr> NoColorAttachments;
-	bool bRenderPassStarted = false;
-	const auto beginRenderPass = [&]()
-		{
-			bRenderPassStarted = commands->BeginRenderPass(
-				commandList,
-				NoColorAttachments,
-				NoColorAttachments,
-				depthAttachment,
-				depthResolve,
-				glm::vec4(0, 0, depthAttachment->GetExtent().x, depthAttachment->GetExtent().y),
-				glm::ivec2(0, 0),
-				clearDepth == "true",
-				glm::vec4(0.0f),
-				0.0f,
-				true,
-				true);
-			return bRenderPassStarted;
-		};
-
-	if (compactIndexCount > 0u)
+	const bool useCurrentPyramid = (cullingShader || customCullingShader) && occlusionCullingSetting == "true" &&
+		frameGraph->HasCurrentDepthPyramid(depthHighZ);
+	if (useCurrentPyramid)
 	{
-		auto& cullingBindings = resources->m_cullingDispatchBindings;
-		cullingBindings.Clear(false);
-		if (cullingShader)
-		{
-			cullingBindings = {
-				resources->m_computeMeshCullingBindings,
-				resources->m_perInstanceData,
-				resources->m_cullingIndirectBufferBinding[0],
-				sceneView.m_frameBindings };
-		}
-		const bool bCurrentDepthOcclusionEnabled =
-			occlusionCullingSetting == "true" && cullingShader &&
-			frameGraph->HasCurrentDepthPyramid(depthHighZ);
-		if (bCurrentDepthOcclusionEnabled)
-		{
-			// The preceding depth producer and Hi-Z run on the graphics list.
-			// Cull here too, before beginning the next depth render pass.
-			commands->ImageMemoryBarrierForComputeSampling(commandList, depthHighZ);
-			m_drawCallStats += RHIRecordPackedDrawPacketWithCurrentDepthOcclusion(
-				resources->m_packet,
-				commandList,
-				transferCommandList,
-				collectCompactBindings,
-				resources->m_perInstanceData,
-				resources->m_indirectBuffers[0],
-				viewport,
-				scissors,
-				glm::vec2(0.0f, 1.0f),
-				cullingShader,
-				&resources->m_cullingIndirectBufferBinding[0],
-				cullingBindings,
-				beginRenderPass);
-		}
-		else if (beginRenderPass())
-		{
-			m_drawCallStats += RHIRecordPackedDrawPacket(
-				resources->m_packet,
-				commandList,
-				transferCommandList,
-				collectCompactBindings,
-				resources->m_perInstanceData,
-				resources->m_indirectBuffers[0],
-				viewport,
-				scissors,
-				glm::vec2(0.0f, 1.0f),
-				cullingShader,
-				&resources->m_cullingIndirectBufferBinding[0],
-				cullingBindings);
-		}
-	}
-	else
-	{
-		beginRenderPass();
-	}
-	if (bRenderPassStarted && customCount > 0u)
-	{
-		m_drawCallStats += RHIRecordPackedDrawPacket(
-			resources->m_customPacket,
-			commandList,
-			transferCommandList,
-			collectCustomBindings,
-			resources->m_customPerInstanceData,
-			resources->m_customIndirectBuffer,
-			viewport,
-			scissors);
+		commands->ImageMemoryBarrierForComputeSampling(commandList, depthHighZ);
 	}
 
-	if (bRenderPassStarted) commands->EndRenderPass(commandList);
+	// Both dispatches must finish before opening the shared depth render pass.
+	auto preparePacket = [&](auto& packet, const RHIShaderBindingSetPtr& instances, RHIBufferPtr& indirect,
+		RHIShaderBindingSetPtr& indirectBinding, const RHIShaderPtr& shader)
+	{
+		auto& sets = resources->m_cullingDispatchBindings;
+		sets.Clear(false);
+		if (shader)
+		{
+			sets = { resources->m_computeMeshCullingBindings, instances, indirectBinding, sceneView.m_frameBindings };
+		}
+		auto cullingList = useCurrentPyramid ? commandList : transferCommandList;
+		return RHIPreparePackedDrawPacket(packet, transferCommandList, instances, indirect,
+			shader, &indirectBinding, sets, cullingList, useCurrentPyramid, cullingList == commandList);
+	};
+	const bool drawCompact = preparePacket(resources->m_packet, resources->m_perInstanceData,
+		resources->m_indirectBuffers[0], resources->m_cullingIndirectBufferBinding[0], cullingShader);
+	const bool drawCustom = preparePacket(resources->m_customPacket, resources->m_customPerInstanceData,
+		resources->m_customIndirectBuffer, resources->m_customCullingIndirectBinding, customCullingShader);
+
+	if ((drawCompact || drawCustom) && commands->BeginRenderPass(commandList, NoColorAttachments, NoColorAttachments,
+		depthAttachment, depthResolve, glm::vec4(0, 0, depthAttachment->GetExtent().x, depthAttachment->GetExtent().y),
+		glm::ivec2(0, 0), clearDepth == "true", glm::vec4(0.0f), 0.0f, true, true))
+	{
+		const glm::vec2 depthRange(0.0f, 1.0f);
+		if (drawCompact)
+		{
+			m_drawCallStats += RHIDrawPackedDrawPacket(resources->m_packet, commandList, collectCompactBindings,
+				resources->m_indirectBuffers[0], viewport, scissors, depthRange);
+		}
+		if (drawCustom)
+		{
+			m_drawCallStats += RHIDrawPackedDrawPacket(resources->m_customPacket, commandList, collectCustomBindings,
+				resources->m_customIndirectBuffer, viewport, scissors, depthRange);
+		}
+		commands->EndRenderPass(commandList);
+	}
 	commands->EndDebugRegion(commandList);
 }
 
 void DepthPrepassNode::Clear()
 {
+	m_customDepthPipelines.Clear();
 	m_textureBindingCache.Clear();
 	m_pagedArenaCache.Clear();
 	m_customPagedArenaCache.Clear();

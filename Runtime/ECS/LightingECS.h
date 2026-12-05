@@ -156,12 +156,16 @@ namespace Sailor
 		static constexpr glm::ivec2 ShadowCascadeBlur[NumCascades] = { glm::vec2(2, 2), glm::vec2(1, 1), glm::vec2(1, 1), glm::vec2(1, 1) };
 		static constexpr float GetShadowCascadeLevel(
 			uint32_t cascadeIndex,
-			uint32_t activeCascadeCount)
+			uint32_t activeCascadeCount, float detailFraction = 0.0f)
 		{
 			const uint32_t safeCount = activeCascadeCount < 1u ? 1u :
 				(activeCascadeCount > NumCascades ? NumCascades : activeCascadeCount);
 			const uint32_t safeIndex = cascadeIndex < safeCount ?
 				cascadeIndex : safeCount - 1u;
+			if (safeIndex + 1u < safeCount && detailFraction > 0.0f && detailFraction < 1.0f)
+			{
+				return detailFraction * ShadowCascadeLevels[NumCascades - safeCount + safeIndex + 1u];
+			}
 			return ShadowCascadeLevels[NumCascades - safeCount + safeIndex];
 		}
 

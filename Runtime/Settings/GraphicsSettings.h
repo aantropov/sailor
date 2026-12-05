@@ -93,6 +93,16 @@ namespace Sailor::Settings
 		uint32_t m_height = 1u;
 	};
 
+	struct ContactShadowSettings final
+	{
+		float m_strength = 0.0f;
+		float m_distance = 15.0f;
+		float m_rayLength = 0.72f;
+		uint32_t m_steps = 12u;
+		float m_thickness = 0.18f;
+		float m_bias = 0.012f;
+	};
+
 	struct SAILOR_SHARED_API GraphicsQualityProfile final
 	{
 		float m_resolutionFactor = 1.0f;
@@ -101,6 +111,8 @@ namespace Sailor::Settings
 		ELightShadowQuality m_shadowQuality = ELightShadowQuality::Medium;
 		float m_shadowBias = 1.25f;
 		float m_shadowDistance = 200.0f;
+		// Optional last cascade beyond the ordinary cascade range.
+		float m_distantShadowDistance = 0.0f;
 		uint32_t m_shadowCascadeCount = 1u;
 		std::array<uint32_t, MaxShadowCascades> m_shadowCascadeResolutions
 		{
@@ -109,6 +121,7 @@ namespace Sailor::Settings
 			0u,
 			0u
 		};
+		ContactShadowSettings m_contactShadows{};
 		bool m_bSupportSoftShadows = false;
 		float m_cloudsResolutionMultiplier = 0.5f;
 		bool m_bCloudsDithering = false;
@@ -119,6 +132,7 @@ namespace Sailor::Settings
 		uint32_t m_maxGiProbeStatesPerSnapshot = 3u;
 		RuntimeGIProbesQualitySettings m_runtimeGIProbes{};
 
+		float GetShadowDistance() const noexcept;
 		bool IsShadowCascadeActive(uint32_t cascadeIndex) const noexcept;
 		uint32_t GetShadowCascadeResolution(uint32_t cascadeIndex) const noexcept;
 	};

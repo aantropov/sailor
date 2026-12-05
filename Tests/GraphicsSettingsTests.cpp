@@ -27,7 +27,7 @@ namespace
 		const auto values = [](const GraphicsQualityProfile& p)
 		{
 			return std::tie(p.m_resolutionFactor, p.m_fpsCap, p.m_msaaSamples, p.m_shadowQuality,
-				p.m_shadowBias, p.m_shadowDistance, p.m_shadowCascadeCount, p.m_shadowCascadeResolutions,
+				p.m_shadowBias, p.m_shadowDistance, p.m_distantShadowDistance, p.m_shadowCascadeCount, p.m_shadowCascadeResolutions,
 				p.m_bSupportSoftShadows, p.m_cloudsResolutionMultiplier, p.m_bCloudsDithering,
 				p.m_skyResolution, p.m_vegetationInstanceBudget, p.m_lodBias, p.m_bEnableGlobalIllumination,
 				p.m_maxGiProbeStatesPerSnapshot, p.m_runtimeGIProbes);
@@ -183,6 +183,31 @@ graphics:
 		std::cout << "GraphicsSettings five complete built-in presets passed\n";
 	}
 
+	void TestContactShadows()
+	{
+		auto document = ProjectDocument();
+		auto high = document["graphics"]["presets"]["High"];
+		high["contactShadows"] = YAML::Load("{strength: 0.8, rayLength: 0.9, steps: 24}");
+		auto parsed = ParseProjectGraphicsSettings(YAML::Dump(document));
+		Require(parsed.IsLoaded(), parsed.m_diagnostic);
+		const auto& contact = parsed.m_settings.GetProfile(EGraphicsQuality::High).m_contactShadows;
+		Require(contact.m_strength == 0.8f && contact.m_rayLength == 0.9f && contact.m_steps == 24u &&
+			contact.m_distance == 15.0f && contact.m_thickness == 0.18f && contact.m_bias == 0.012f,
+			"a partial contact shadow block must preserve defaults for omitted trace parameters");
+		Require(parsed.m_settings.GetProfile(EGraphicsQuality::Low).m_contactShadows.m_strength == 0.0f,
+			"unconfigured quality presets must disable contact shadow tracing");
+
+		for (const auto& invalid : { "{steps: 0}", "{steps: 65}", "{rayLength: 0}", "{distance: .nan}",
+			"{bias: 0.2, thickness: 0.1}", "{strength: 2}" })
+		{
+			high["contactShadows"] = YAML::Load(invalid);
+			parsed = ParseProjectGraphicsSettings(YAML::Dump(document));
+			Require(parsed.m_status == EGraphicsSettingsLoadStatus::Invalid &&
+				parsed.m_diagnostic.find("contactShadows.") != std::string::npos,
+				"invalid contact shadow settings must identify the trace parameter");
+		}
+	}
+
 	void TestFramesInFlight()
 	{
 		for (uint32_t frames : { 1u, 2u, 3u, 4u })
@@ -241,6 +266,8 @@ graphics:
 			Case{ "shadowQuality", "Ultra" },
 			Case{ "shadowBias", "17" },
 			Case{ "shadowDistance", "0" },
+			Case{ "distantShadowDistance", "150" },
+			Case{ "distantShadowDistance", "-1" },
 			Case{ "shadowCascadeCount", "5" },
 			Case{ "shadowCascadeResolutions", "[1024]" },
 			Case{ "cloudsResolutionMultiplier", "0.01" },
@@ -381,6 +408,14 @@ graphics:
 	void TestReflectedSerialization()
 	{
 		const GraphicsSettings defaults;
+		auto extended = defaults.GetProfile(EGraphicsQuality::High);
+		extended.m_distantShadowDistance = 20000.f;
+		YAML::Node saved;
+		Sailor::Serialize(saved, "profile", extended);
+		GraphicsQualityProfile loaded;
+		Require(Sailor::Deserialize(saved, "profile", loaded) && loaded.GetShadowDistance() == 20000.f,
+			"extended shadow range must survive serialization");
+		CheckProfile(loaded, extended);
 		for (const auto quality : magic_enum::enum_values<EGraphicsQuality>())
 		{
 			const auto& expected = defaults.GetProfile(quality);
@@ -524,6 +559,7 @@ int main(int argc, char** argv)
 	{
 		TestPresets();
 		TestFramesInFlight();
+		TestContactShadows();
 		TestBorrowedSourceNames();
 		TestReflectedSerialization();
 		TestProfileDiagnostics();

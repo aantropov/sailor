@@ -1066,6 +1066,16 @@ void RenderSceneNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 	RHI::RHITexturePtr sampledSceneDepth = GetSampledAttachment("sceneDepth"_h, frameGraph.GetRawPtr());
 	RHI::RHITexturePtr globalIlluminationProbeCellIndicesTexture =
 		GetResolvedAttachment("globalIlluminationProbeCellIndicesSampler"_h, frameGraph.GetRawPtr());
+	const auto& contactSettings = frameGraph->GetCameraQualityProfile().m_contactShadows;
+	RHITexturePtr contactDepth;
+	if (contactSettings.m_strength > 0.0f)
+	{
+		contactDepth = frameGraph->GetCurrentLinearDepth(depthResolve ? depthResolve : depthAttachment);
+		if (contactDepth)
+		{
+			commands->ImageMemoryBarrier(commandList, contactDepth, RHI::EImageLayout::ShaderReadOnlyOptimal);
+		}
+	}
 	if (transmissionFramebuffer)
 	{
 		commands->ImageMemoryBarrier(commandList, transmissionFramebuffer, RHI::EImageLayout::ShaderReadOnlyOptimal);
@@ -1109,6 +1119,7 @@ void RenderSceneNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 			sizeof(uint32_t),
 			numAllocatedInstanceIndices,
 			1u);
+		resources->m_contactShadows.reset();
 		resources->m_sizePerInstanceData = sizeof(PerInstanceData) * numInstances;
 		resources->m_sizeInstanceIndices =
 			sizeof(uint32_t) * numAllocatedInstanceIndices;
@@ -1123,9 +1134,29 @@ void RenderSceneNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 	};
 	if (!bindPassTexture("g_transmissionFramebufferSampler"_h, transmissionFramebuffer, 2u) ||
 		!bindPassTexture("g_sceneDepthSampler"_h, sampledSceneDepth, 3u) ||
-		!bindPassTexture("g_globalIlluminationProbeCellIndicesSampler"_h, globalIlluminationProbeCellIndicesTexture, 4u))
+		!bindPassTexture("g_globalIlluminationProbeCellIndicesSampler"_h, globalIlluminationProbeCellIndicesTexture, 4u) ||
+		!bindPassTexture("g_contactShadowDepth"_h, contactDepth, 5u))
 	{
 		return;
+	}
+
+	const ContactShadowParameters contact{ contactDepth ? contactSettings.m_strength : 0.0f,
+		contactSettings.m_distance, contactSettings.m_rayLength, contactSettings.m_steps,
+		contactSettings.m_thickness, contactSettings.m_bias };
+	if (resources->m_contactShadows != contact)
+	{
+		auto binding = resources->m_perInstanceData->GetOrAddShaderBinding("contactShadows"_h);
+		if (!binding->IsBind())
+		{
+			binding = driver->AddBufferToShaderBindings(resources->m_perInstanceData, "contactShadows"_h,
+				sizeof(ContactShadowParameters), 6u, EShaderBindingType::UniformBuffer);
+			if (!binding)
+			{
+				return;
+			}
+		}
+		commands->UpdateShaderBinding(transferCommandList, binding, &contact, sizeof(contact));
+		resources->m_contactShadows = contact;
 	}
 
 	if (resources->m_indirectBuffers.IsEmpty())

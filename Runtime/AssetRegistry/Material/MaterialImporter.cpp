@@ -35,6 +35,7 @@ namespace
 	TVector<std::string> ResolveForwardDefines(const MaterialAsset& material)
 	{
 		auto defines = material.GetShaderDefines();
+		defines.RemoveFirst("DEPTH_ONLY"); // Selected by the camera depth pass.
 		auto shader = App::GetSubmodule<ShaderCompiler>()->LoadShaderAsset(material.GetShader());
 		const auto tag = material.GetRenderState().GetTag();
 		const bool forward = tag == "Opaque"_h.GetHash() || tag == "Masked"_h.GetHash() || tag == "Transparent"_h.GetHash();

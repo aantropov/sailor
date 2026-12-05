@@ -46,8 +46,9 @@ SkyNode::StarsMeshData SkyNode::ParseStarsMesh(const std::string& temperatures,
 		BrighStarCatalogue_Entry entry;
 		std::memcpy(&entry, starCatalogueData.GetData() + sizeof(header) + i * sizeof(entry), sizeof(entry));
 		vertices[i].m_position = Utils::ConvertToEuclidean((float)entry.m_SRA0, (float)entry.m_SDEC0, 1.0f);
-		vertices[i].m_position /= (entry.m_mag / 100.0f) + 0.4f;
-		vertices[i].m_position *= 5000.0f;
+		// Every five visual magnitudes correspond to a factor of 100 in flux.
+		const float magnitude = entry.m_mag * 0.01f;
+		const float relativeFlux = std::pow(10.0f, -0.4f * (magnitude - 2.0f));
 
 		// BSC5 also contains blanks and nonnumeric spectral suffixes.
 		vec3 color(1.0f);
@@ -57,7 +58,7 @@ SkyNode::StarsMeshData SkyNode::ParseStarsMesh(const std::string& temperatures,
 				s_minRgbTemperature, s_maxRgbTemperature);
 			color = rgbTemperatures[(temperature - s_minRgbTemperature) / s_rgbTemperatureStep];
 		}
-		vertices[i].m_color = vec4(pow(color.x, 1 / 2.2f), pow(color.y, 1 / 2.2f), pow(color.z, 1 / 2.2f), 1.0f);
+		vertices[i].m_color = vec4(pow(color.x, 1 / 2.2f), pow(color.y, 1 / 2.2f), pow(color.z, 1 / 2.2f), relativeFlux);
 		indices[i] = i;
 	}
 	return { std::move(vertices), std::move(indices) };
@@ -86,7 +87,7 @@ Tasks::TaskPtr<RHI::RHIMeshPtr, SkyNode::StarsMeshData> SkyNode::CreateStarsMesh
 				auto& driver = RHI::Renderer::GetDriver();
 				RHI::RHIMeshPtr mesh = driver->CreateMesh();
 				mesh->m_vertexDescription = driver->GetOrAddVertexDescription<RHI::VertexP3C4>();
-				mesh->m_bounds = Math::AABB(vec3(0), vec3(1000, 1000, 1000));
+				mesh->m_bounds = Math::AABB(vec3(0), vec3(1));
 				driver->UpdateMesh(mesh, data.m_first.GetData(), sizeof(VertexP3C4) * data.m_first.Num(),
 					data.m_second.GetData(), sizeof(uint32_t) * data.m_second.Num());
 				return mesh;
@@ -804,7 +805,7 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 	commands->BeginDebugRegion(commandList, "Stars & Clouds"_h, DebugContext::Color_CmdGraphics);
 	{
 		PushConstants pushConstants{};
-		pushConstants.m_starsModelView = glm::translate(glm::mat4(1), glm::vec3(sceneView.m_cameraTransform.m_position)) * m_starsModelView;
+		pushConstants.m_starsModelView = m_starsModelView;
 
 		commands->ImageMemoryBarrier(commandList, target, EImageLayout::ColorAttachmentOptimal);
 		commands->ImageMemoryBarrier(commandList, m_pCloudsTexture, EImageLayout::ShaderReadOnlyOptimal);

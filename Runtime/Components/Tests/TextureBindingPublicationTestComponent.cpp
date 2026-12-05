@@ -306,12 +306,14 @@ struct Sailor::TextureBindingPublicationState
 	std::array<uint32_t, 2> m_indices{};
 	ShaderSetPtr m_shader;
 	std::array<ShaderSetPtr, 2> m_passShaders;
+	ShaderSetPtr m_standard;
+	ShaderSetPtr m_standardDepth;
 	Samplers m_sourceA, m_sourceB;
 	TextureImporter::TextureSamplerSlotSnapshot m_unrelatedA;
 	TVector<uint32_t> m_requested;
 	TVector<uint32_t> m_requestedIndices;
 	std::array<PreparationCase, 4> m_cases;
-	std::array<PreparationCase, 2> m_customCases;
+	std::array<PreparationCase, 3> m_customCases;
 };
 
 namespace
@@ -403,14 +405,24 @@ namespace
 				!test.m_snapshot.m_shadowMapsToUpdate[0].m_payloadCompletionToken->IsSuccessful())
 				return std::format("warm case {} did not prepare actual main/depth/shadow instances", i);
 		}
+		auto standardMaterial = driver->CreateMaterial(driver->GetOrAddVertexDescription<VertexP3N3T3B3UV2C4I4W4>(),
+			EPrimitiveTopology::TriangleList, custom, state.m_standard);
+		if (!standardMaterial)
+		{
+			return "could not create the standard custom-depth fixture material";
+		}
 		for (uint32_t i = 0u; i < state.m_customCases.size(); ++i)
 		{
 			auto& test = state.m_customCases[i];
-			test.m_scene = CreateScene(mesh, customMaterial, state.m_requested, state.m_indices[0], true, true);
+			const auto& sourceMaterial = i == 0u ? customMaterial : standardMaterial;
+			test.m_scene = CreateScene(mesh, sourceMaterial, state.m_requested, state.m_indices[0], true, true);
 			CreateSnapshot(test.m_snapshot, test.m_scene);
 			test.m_depth = TRefPtr<DepthNode>::Make();
 			test.m_depth->SetString("Tag"_h, "Opaque");
-			if (i) test.m_depth->SetString("VirtualizeInstancePayloads"_h, "false");
+			if (i == 1u)
+			{
+				test.m_depth->SetString("VirtualizeInstancePayloads"_h, "false");
+			}
 			Prepare(*test.m_depth, test.m_snapshot);
 #if defined(__APPLE__)
 			auto* entry = FindEntry(test.m_depth->Cache(), state.m_requestedIndices);
@@ -424,6 +436,16 @@ namespace
 #endif
 			if (!PacketUses(test.m_depth->Resources(test.m_snapshot)->m_customPacket, bindings, 3u))
 				return "required custom depth did not prepare its ordinary and instanced stream";
+			const auto& expected = i == 0u ? state.m_shader : state.m_standardDepth;
+			for (const auto& group : test.m_depth->Resources(test.m_snapshot)->m_customPacket.GetGroups())
+			{
+				const auto fragment = group.m_batch.m_material->GetFragmentShader();
+				if ((fragment != expected->GetFragmentShaderRHI() && fragment != expected->GetDebugFragmentShaderRHI()) ||
+					group.m_batch.m_materialVersion != sourceMaterial->GetVersionForSubmission(test.m_snapshot.m_submissionContext->GetSubmissionId()))
+				{
+					return "custom depth must select the advertised permutation and retain the source material version";
+				}
+			}
 		}
 		return {};
 	}
@@ -656,6 +678,14 @@ namespace
 		auto shaderInfo = registry->GetAssetInfoPtr("Tests/Shaders/TextureBindingPublication.shader");
 		if (!shaderInfo) return "fixture shader metadata is missing";
 		App::GetSubmodule<ShaderCompiler>()->LoadShader(shaderInfo->GetFileId(), state.m_shader);
+		auto standardInfo = registry->GetAssetInfoPtr("Shaders/Standard_glTF.shader");
+		if (!standardInfo)
+		{
+			return "standard shader metadata is missing";
+		}
+		auto compiler = App::GetSubmodule<ShaderCompiler>();
+		compiler->LoadShader(standardInfo->GetFileId(), state.m_standard, { "ALPHA_CUTOUT" });
+		compiler->LoadShader(standardInfo->GetFileId(), state.m_standardDepth, { "ALPHA_CUTOUT", "DEPTH_ONLY" });
 		const std::array passShaderPaths{ "Shaders/DepthOnly.shader", "Shaders/ShadowCaster.shader" };
 		for (uint32_t i = 0u; i < passShaderPaths.size(); ++i)
 		{
@@ -691,7 +721,11 @@ void TextureBindingPublicationTestComponent::Tick(float)
 	using Phase = TextureBindingPublicationState::Phase;
 	if (state.m_phase == Phase::Loading)
 	{
-		if (!state.m_shader || !state.m_shader->IsReady()) return;
+		if (!state.m_shader || !state.m_shader->IsReady() || !state.m_standard || !state.m_standard->IsReady() ||
+			!state.m_standardDepth || !state.m_standardDepth->IsReady())
+		{
+			return;
+		}
 		// Prepare may defer a pass while its shader loads; publication checks require ready passes.
 		for (const auto& shader : state.m_passShaders)
 		{

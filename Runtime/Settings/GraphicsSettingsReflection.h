@@ -20,13 +20,25 @@ REFL_AUTO(
 )
 
 REFL_AUTO(
+	type(Sailor::Settings::ContactShadowSettings),
+	field(m_strength, Sailor::Attributes::YamlOptional{}),
+	field(m_distance, Sailor::Attributes::YamlOptional{}),
+	field(m_rayLength, Sailor::Attributes::YamlOptional{}),
+	field(m_steps, Sailor::Attributes::YamlOptional{}),
+	field(m_thickness, Sailor::Attributes::YamlOptional{}),
+	field(m_bias, Sailor::Attributes::YamlOptional{})
+)
+
+REFL_AUTO(
 	type(Sailor::Settings::GraphicsQualityProfile),
+	field(m_contactShadows, Sailor::Attributes::YamlOptional{}),
 	field(m_resolutionFactor),
 	field(m_fpsCap),
 	field(m_msaaSamples),
 	field(m_shadowQuality),
 	field(m_shadowBias),
 	field(m_shadowDistance),
+	field(m_distantShadowDistance, Sailor::Attributes::YamlOptional{}),
 	field(m_shadowCascadeCount),
 	field(m_bSupportSoftShadows, Sailor::Attributes::YamlName("supportSoftShadows")),
 	field(m_cloudsResolutionMultiplier),

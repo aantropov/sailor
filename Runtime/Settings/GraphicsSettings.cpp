@@ -136,6 +136,11 @@ Sailor::Settings::GraphicsSettings::GraphicsSettings()
 	veryLow.m_runtimeGIProbes.m_maxPublicationsPerSecond = 2.0f;
 }
 
+float Sailor::Settings::GraphicsQualityProfile::GetShadowDistance() const noexcept
+{
+	return (std::max)(m_shadowDistance, m_distantShadowDistance);
+}
+
 bool Sailor::Settings::GraphicsQualityProfile::IsShadowCascadeActive(
 	uint32_t cascadeIndex) const noexcept
 {

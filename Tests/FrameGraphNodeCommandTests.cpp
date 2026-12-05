@@ -552,6 +552,8 @@ namespace
 				const uint32_t draws = passes && test.bind ? 1u : 0u;
 				Require(commands.m_regions == std::vector<std::string>{ "Frame" } && !commands.m_inRenderPass,
 					"linear depth must close its render/debug regions on ready and skipped paths");
+				Require(graph->GetCurrentLinearDepth(depth) == (draws ? target : RHIRenderTargetPtr{}),
+					"contact shadows require linear depth recorded successfully for this view");
 				Require(commands.m_regionStarts == regionsBefore + passes && commands.m_renderPasses == passesBefore + passes &&
 					commands.m_draws == drawsBefore + draws && node->GetDrawCallStats().m_numBatches == draws,
 					"pending/missing inputs must emit no pass; binding refusal must emit no draw or stale statistics");
@@ -1138,7 +1140,10 @@ void main() {
 		const auto path = workspace / "Content" / "CustomMaskedDepth.shader";
 		YAML::Node shader;
 		shader["includes"].push_back("Shaders/Constants.glsl");
-		for (const char* define : { "SKINNING", "ALPHA_CUTOUT", "PACKED_SHADOW_CASTER" }) shader["defines"].push_back(define);
+		for (const char* define : { "SKINNING", "ALPHA_CUTOUT", "PACKED_SHADOW_CASTER", "DEPTH_ONLY" })
+		{
+			shader["defines"].push_back(define);
+		}
 		shader["glslCommon"] = R"glsl(
 #version 450
 layout(std430, set=3, binding=0) readonly buffer MaterialData { vec4 instance[]; } material;
@@ -1192,12 +1197,14 @@ void main() {
 		shader["glslFragment"] = R"glsl(
 layout(location=0) in vec2 uv;
 layout(location=1) flat in uint materialIndex;
+#ifndef DEPTH_ONLY
 layout(location=0) out vec4 color;
+#endif
 void main() {
 	if (uv.x < material.instance[materialIndex].y) discard;
 #ifdef PACKED_SHADOW_CASTER
 	color = vec4(gl_FragCoord.z);
-#else
+#elif !defined(DEPTH_ONLY)
 	color = vec4(1);
 #endif
 }
@@ -1215,6 +1222,11 @@ void main() {
 			if (skinned) defines.Add("SKINNING");
 			Require(compiler->LoadShader_Immediate(id, result[skinned], defines) && result[skinned]->IsReady(),
 				"the custom main/depth shader must compile");
+			auto depthDefines = defines;
+			depthDefines.Add("DEPTH_ONLY");
+			ShaderSetPtr depth;
+			Require(compiler->LoadShader_Immediate(id, depth, depthDefines) && depth->IsReady(),
+				"the custom depth-only variant must compile");
 			defines.Add("PACKED_SHADOW_CASTER");
 			ShaderSetPtr shadow;
 			Require(compiler->LoadShader_Immediate(id, shadow, defines) && shadow->IsReady(),
@@ -1869,6 +1881,7 @@ frame:
 
 		RHITexturePtr GetCloudsTexture() const { return m_pCloudsTexture; }
 		ShaderSetPtr GetBlitShader() const { return m_pBlitShader; }
+		ShaderSetPtr GetStarsShader() const { return m_pStarsShader; }
 		std::array<Tasks::TaskPtr<TVector<uint8_t>>, 2> GetNoiseTasks() const { return { m_createNoiseLow, m_createNoiseHigh }; }
 		std::array<RHITexturePtr, 2> GetNoiseTextures() const { return { m_pCloudsNoiseLowTexture, m_pCloudsNoiseHighTexture }; }
 		void SetNoiseTextures(const std::array<RHITexturePtr, 2>& textures)
@@ -1891,6 +1904,61 @@ frame:
 			m_skyParams.m_cloudsCoverage = 0.0f;
 		}
 	};
+
+	void TestStarVisibility(const RHIMeshPtr& catalogue, const ShaderSetPtr& shader)
+	{
+		auto& driver = Renderer::GetDriver();
+		auto commands = Renderer::GetDriverCommands();
+		const RenderState state{ false, false, 0, false, ECullMode::Back, EBlendMode::Additive, EFillMode::Point, 0, false };
+		auto material = driver->CreateMaterial(catalogue->m_vertexDescription, EPrimitiveTopology::PointList, state, shader);
+		auto frame = driver->CreateShaderBindings();
+		auto sky = driver->CreateShaderBindings();
+		auto frameBuffer = driver->AddBufferToShaderBindings(frame, "frameData"_h, sizeof(UboFrameData), 0, EShaderBindingType::UniformBuffer);
+		auto lightBuffer = driver->AddBufferToShaderBindings(sky, "data"_h, sizeof(glm::vec4), 0, EShaderBindingType::UniformBuffer);
+		auto target = driver->CreateRenderTarget(glm::ivec2(Side), 1, EFormat::R32G32B32A32_SFLOAT);
+		const glm::vec3 eye{ 117, 45, 62 };
+		const glm::mat4 model(1);
+		for (uint32_t i = 0; i < 3; ++i)
+		{
+			const bool looksUp = i != 2;
+			const bool midnight = i != 1;
+			UboFrameData data{};
+			data.m_view = glm::lookAt(eye, eye + glm::vec3(0, looksUp ? 1 : -1, 0), glm::vec3(0, 0, -1));
+			data.m_projection = Math::PerspectiveRH(glm::radians(80.f), 1.f, 0.1f, 1000.f);
+			data.m_invProjection = glm::inverse(data.m_projection);
+			data.m_cameraPosition = glm::vec4(eye, 1);
+			data.m_viewportSize = glm::ivec2(2 * Side);
+			const glm::vec4 sunDirection(0, midnight ? 1 : -1, 0, 0);
+			auto upload = driver->CreateCommandList(false, ECommandListQueue::Graphics);
+			auto draw = driver->CreateCommandList(false, ECommandListQueue::Graphics);
+			commands->BeginCommandList(upload, true);
+			commands->BeginCommandList(draw, true);
+			commands->UpdateShaderBinding(upload, frameBuffer, &data, sizeof(data));
+			commands->UpdateShaderBinding(upload, lightBuffer, &sunDirection, sizeof(sunDirection));
+			ClearColor(draw, target, glm::vec4(0, 0, 0, 1));
+			commands->ImageMemoryBarrier(draw, target, EImageLayout::ColorAttachmentOptimal);
+			commands->BeginRenderPass(draw, { target }, nullptr, glm::vec4(0, 0, Side, Side), glm::ivec2(0), false, glm::vec4(0), 0, false);
+			commands->SetViewport(draw, 0, Side, Side, -float(Side), glm::vec2(0), glm::vec2(Side), 0, 1);
+			commands->BindMaterial(draw, material);
+			Require(commands->BindShaderBindings(draw, material, { frame, sky }), "the star draw must bind the frame and sky uniforms");
+			commands->BindVertexBuffer(draw, catalogue->m_vertexBuffer, catalogue->m_vertexBuffer->GetOffset());
+			commands->BindIndexBuffer(draw, catalogue->m_indexBuffer, catalogue->m_indexBuffer->GetOffset());
+			commands->PushConstants(draw, material, sizeof(model), &model);
+			commands->DrawIndexed(draw, uint32_t(catalogue->m_indexBuffer->GetSize() / sizeof(uint32_t)), 1u, 0u, 0u, 0u);
+			commands->EndRenderPass(draw);
+			auto pixels = ReadColor(draw, target);
+			CompleteCommands(upload, draw);
+			const auto values = static_cast<const glm::vec4*>(pixels->GetPointer());
+			float peak = 0.0f;
+			for (uint32_t pixel = 0; pixel < Side * Side; ++pixel)
+			{
+				Require(std::isfinite(values[pixel].r) && values[pixel].a == 1.0f, "stars must preserve the sky opacity");
+				peak = std::max(peak, values[pixel].r);
+			}
+			Require(midnight && looksUp ? peak > 1.0f : peak == 0.0f,
+				"the half-resolution star draw must light the night sky and vanish in daylight and below the horizon");
+		}
+	}
 
 	void TestSkyWithoutStars(const std::filesystem::path& workspace, VkResult uploadError = VK_SUCCESS)
 	{
@@ -1935,7 +2003,8 @@ frame:
 			Require(!node->LoadStars(), "failed or empty star assets must not allocate an RHI mesh");
 		}
 		restore();
-		Require(TRefPtr<SkyCommandProbe>::Make()->LoadStars(), "a new sky node must load a repaired catalogue");
+		auto repaired = TRefPtr<SkyCommandProbe>::Make();
+		Require(repaired->LoadStars(), "a new sky node must load a repaired catalogue");
 		RHIMeshPtr rejectedMesh;
 		if (uploadError != VK_SUCCESS)
 		{
@@ -2029,6 +2098,10 @@ frame:
 							const float value = glm::unpackHalf1x16(values[pixel * 4 + component]);
 							Require(std::isfinite(value) && value >= 0, "the starless sky must replace every cleared pixel with finite radiance");
 						}
+				}
+				if (uploadError == VK_SUCCESS)
+				{
+					TestStarVisibility(repaired->WaitForStars(), node->GetStarsShader());
 				}
 				SkyParameters captured;
 				Require(graph->GetSampler("g_skyCubemap"_h) && node->GetEnvironmentSkyParams(captured),
@@ -4586,7 +4659,8 @@ frame:
 	}
 
 	void TestDepthPrepassOcclusion(ShaderSetPtr sourceShader, ShaderSetPtr indexReadback,
-		const std::array<ShaderSetPtr, 4>& depthReadback, bool named, bool paged, bool oddPyramid)
+		const std::array<ShaderSetPtr, 4>& depthReadback, bool named, bool paged, bool oddPyramid,
+		ShaderSetPtr customShader = {})
 	{
 		constexpr uint32_t Count = Renderer::GPUCullingGroupSize + 3;
 		constexpr uint32_t Extent = 32;
@@ -4605,6 +4679,18 @@ frame:
 		};
 		auto opaque = makeMaterial("Opaque"_h);
 		auto masked = makeMaterial("Masked"_h);
+		RHIMaterialPtr customMaterial;
+		if (customShader)
+		{
+			const glm::vec4 settings(0, 0.5f, 0, 1);
+			auto buffer = driver->CreateBuffer(sizeof(settings), EBufferUsageBit::StorageBuffer_Bit, HostMemory);
+			std::memcpy(buffer->GetPointer(), &settings, sizeof(settings));
+			auto bindings = driver->CreateShaderBindings();
+			driver->AddBufferToShaderBindings(bindings, buffer, "material"_h, 0);
+			const RenderState state(true, true, 0, true, ECullMode::None, EBlendMode::None, EFillMode::Fill, "Masked"_h.GetHash(), true);
+			customMaterial = driver->CreateMaterial(mesh->m_vertexDescription, EPrimitiveTopology::TriangleList, state, customShader, bindings);
+			Require(customMaterial.IsValid(), "custom depth material must be ready");
+		}
 		auto seed = TRefPtr<DepthNode>::Make();
 		auto node = TRefPtr<DepthNode>::Make();
 		auto pyramidNode = TRefPtr<DepthHighZNode>::Make();
@@ -4665,8 +4751,16 @@ frame:
 				source.m_meshes.Add(mesh);
 				source.m_meshModelMatrices.Add(glm::scale(glm::translate(glm::mat4(1), position),
 					bOccluder ? glm::vec3(2, 4, 1) : glm::vec3(0.25f)));
-				source.m_overrideMaterials.Add(bOccluder ? opaque : masked);
+				source.m_overrideMaterials.Add(bOccluder ? opaque : (customMaterial ? customMaterial : masked));
 				source.m_renderQueueTags.Add((bOccluder ? "Opaque"_h : "Masked"_h).GetHash());
+			}
+			if (customMaterial && paged)
+			{
+				// Exercise both layouts in the same masked pass, including a visible compact draw.
+				source.m_meshes.Add(mesh);
+				source.m_meshModelMatrices.Add(glm::translate(glm::mat4(1), glm::vec3(2, 0, -3)));
+				source.m_overrideMaterials.Add(masked);
+				source.m_renderQueueTags.Add("Masked"_h.GetHash());
 			}
 			RHISceneInstanceRecord record;
 			record.m_producerKey = 1;
@@ -4682,6 +4776,7 @@ frame:
 			snapshot.ForEachSceneProxy(record.m_mobility, [&](const RHIVisibleSceneProxy& proxy) { snapshot.m_proxies.Add(proxy); });
 			snapshot.m_camera = TUniquePtr<CameraData>::Make();
 			snapshot.m_frameBindings = frameBindings;
+			snapshot.m_rhiLightsData = driver->CreateShaderBindings();
 			snapshot.m_submissionContext = context;
 			snapshot.m_frame = frame + 1;
 			snapshot.PrepareLods(data.m_view, data.m_projection);
@@ -4695,11 +4790,15 @@ frame:
 			}
 			RHIMaterial::EndSubmissionVersionCapture(submission);
 			auto resources = node->GetResources(snapshot);
-			if (seed->GetResources(snapshot)->m_packet.GetNumDrawInstances() != 1 ||
-				resources->m_packet.GetNumDrawInstances() != Count || resources->m_packet.GetGroups().Num() != 1)
-				throw std::runtime_error("Hi-Z fixture frame=" + std::to_string(frame) + " seed=" +
-					std::to_string(seed->GetResources(snapshot)->m_packet.GetNumDrawInstances()) + " masked=" +
-					std::to_string(resources->m_packet.GetNumDrawInstances()) + " groups=" + std::to_string(resources->m_packet.GetGroups().Num()));
+			const auto& groups = customMaterial ? resources->m_customPacket.GetGroups() : resources->m_packet.GetGroups();
+			const auto candidateCount = customMaterial ? resources->m_customPacket.GetNumDrawInstances() : resources->m_packet.GetNumDrawInstances();
+			Require(seed->GetResources(snapshot)->m_packet.GetNumDrawInstances() == 1 && candidateCount == Count &&
+				groups.Num() == 1, "Hi-Z fixture must prepare the occluder and all candidates");
+			if (customMaterial)
+			{
+				Require(groups[0].m_batch.m_material->GetSourceShader()->GetDefines().Contains("DEPTH_ONLY"),
+					"Hi-Z regression must draw the specialized custom depth shader");
+			}
 			std::array<RHIBufferPtr, 2> depths;
 			for (uint32_t reference = 0; reference < 2; ++reference)
 			{
@@ -4715,7 +4814,19 @@ frame:
 				seed->Process(graph, upload, draw, snapshot);
 				if (frame != 2) pyramidNode->Process(graph, upload, draw, snapshot);
 				node->Process(graph, upload, draw, snapshot);
-				const auto indexBinding = resources->m_perInstanceData->GetOrAddShaderBinding("indices"_h);
+				auto instanceData = customMaterial ? resources->m_customPerInstanceData : resources->m_perInstanceData;
+				if (customMaterial)
+				{
+					const auto binding = instanceData->GetOrAddShaderBinding("contactShadows"_h);
+					Require(binding->IsBind() && binding->GetLayout().m_binding == 6u,
+						"full custom-depth shaders need a valid contact shadow uniform");
+					auto memory = **binding->m_vulkan.m_valueBinding->Get();
+					const auto* parameters = static_cast<const uint8_t*>(memory.m_deviceMemory->GetPointer()) + memory.m_offset;
+					float strength;
+					std::memcpy(&strength, parameters, sizeof(strength));
+					Require(strength == 0.0f, "depth passes must disable screen-space contact traces");
+				}
+				const auto indexBinding = instanceData->GetOrAddShaderBinding("indices"_h);
 				const uint32_t first = indexBinding->GetStorageInstanceIndex() + (reference ? 0 : Count);
 				auto indices = driver->CreateBuffer(Count * sizeof(uint32_t), EBufferUsageBit::StorageBuffer_Bit, HostMemory);
 				auto outputBindings = driver->CreateShaderBindings();
@@ -4723,19 +4834,27 @@ frame:
 				commands->MemoryBarrier(draw, static_cast<EAccessFlags>(EAccessBit::ShaderWrite_Bit) | static_cast<EAccessFlags>(EAccessBit::TransferWrite_Bit),
 					static_cast<EAccessFlags>(EAccessBit::ShaderRead_Bit));
 				commands->Dispatch(draw, indexReadback->GetComputeShaderRHI(), Count, 1, 1,
-					{ resources->m_perInstanceData, outputBindings }, &first, sizeof(first));
+					{ instanceData, outputBindings }, &first, sizeof(first));
 				commands->MemoryBarrier(draw, static_cast<EAccessFlags>(EAccessBit::ShaderWrite_Bit), static_cast<EAccessFlags>(EAccessBit::HostRead_Bit));
 				depths[reference] = ReadDepth(draw, depth->GetTarget(), depthReadback);
 				CompleteCommands(upload, draw);
+				const auto& resolvedIndices = customMaterial ? resources->m_customPacket.m_resolvedInstanceIndices : resources->m_packet.m_resolvedInstanceIndices;
+				const auto centerAt = [&](uint32_t i) {
+					return customMaterial ? GetSingleMobilityInstance(resources->m_customPacket, record.m_mobility, i).model[3] :
+						GetSingleMobilityInstance(resources->m_packet, record.m_mobility, i).model[3];
+				};
 				TVector<uint32_t> expected;
 				for (uint32_t i = 0; i < Count; ++i)
 				{
-					const auto center = GetSingleMobilityInstance(resources->m_packet, record.m_mobility, i).model[3];
+					const auto center = centerAt(i);
 					const bool bInFrustum = std::abs(center.x - cameraX) < 10;
 					const bool bOccluded = frame != 2 && frame != 3 && frame != 4 && frame != 7 && center.x == -2;
-					if (reference || (bInFrustum && !bOccluded)) expected.Add(resources->m_packet.m_resolvedInstanceIndices[i]);
+					if (reference || (bInFrustum && !bOccluded))
+					{
+						expected.Add(resolvedIndices[i]);
+					}
 				}
-				const auto& indirect = *static_cast<const DrawIndexedIndirectData*>(resources->m_indirectBuffers[0]->GetPointer());
+				const auto& indirect = *static_cast<const DrawIndexedIndirectData*>((customMaterial ? resources->m_customIndirectBuffer : resources->m_indirectBuffers[0])->GetPointer());
 				const auto* actual = static_cast<const uint32_t*>(indices->GetPointer());
 				if (indirect.m_instanceCount != expected.Num())
 				{
@@ -4743,11 +4862,11 @@ frame:
 					const uint32_t actualCount = (std::min)(indirect.m_instanceCount, Count);
 					for (uint32_t i = 0; i < Count; ++i)
 					{
-						const uint32_t id = resources->m_packet.m_resolvedInstanceIndices[i];
+						const uint32_t id = resolvedIndices[i];
 						if (std::find(expected.begin(), expected.end(), id) != expected.end() &&
 							std::find(actual, actual + actualCount, id) == actual + actualCount)
 						{
-							const auto center = GetSingleMobilityInstance(resources->m_packet, record.m_mobility, i).model[3];
+							const auto center = centerAt(i);
 							missing += " " + std::to_string(i) + "(" + std::to_string(center.x) + "," +
 								std::to_string(center.z) + ")";
 						}
@@ -4773,7 +4892,7 @@ frame:
 			}
 			Require(bHasDepth, "occlusion readback must contain rasterized geometry");
 		}
-		std::cout << "Depth prepass Hi-Z named=" << named << " paged=" << paged << " oddPyramid=" << oddPyramid <<
+		std::cout << "Depth prepass Hi-Z custom=" << bool(customMaterial) << " named=" << named << " paged=" << paged << " oddPyramid=" << oddPyramid <<
 			": eight frames, exact GPU counts/IDs, moving occluder/camera, stale pyramid, replacement and unculled depth parity passed\n";
 	}
 
@@ -8725,6 +8844,10 @@ namespace Sailor::Tests
 			Require(compiler->LoadShader_Immediate(highZInfo->GetFileId(), highZShaders[permutation], defines) &&
 				highZShaders[permutation]->IsReady(), "depth pyramid shaders must be ready for the Hi-Z regression");
 		}
+		const auto customShader = WriteCustomDepthShader(workspace)[0];
+		ShaderSetPtr customCulling;
+		Require(compiler->LoadShader_Immediate(cullingInfo->GetFileId(), customCulling, { "OCCLUSION_CULLING" }) &&
+			customCulling->IsReady(), "full instance culling must be ready for the custom depth regression");
 		auto task = Tasks::CreateTaskWithResult<std::string>("Depth prepass Hi-Z regression"_h, [&]() -> std::string
 			{
 				try
@@ -8743,6 +8866,10 @@ namespace Sailor::Tests
 								TestDepthPrepassOcclusion(depthShader, indexReadback, depthReadback, named, paged, oddPyramid);
 							}
 						}
+					}
+					for (bool paged : { false, true })
+					{
+						TestDepthPrepassOcclusion(depthShader, indexReadback, depthReadback, false, paged, false, customShader);
 					}
 					return {};
 				}

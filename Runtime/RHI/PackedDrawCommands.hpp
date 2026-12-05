@@ -411,6 +411,48 @@ namespace Sailor::RHI
 		return stats;
 	}
 
+	template<typename TPerInstanceData>
+	bool RHIPreparePackedDrawPacket(
+		TPackedDrawPacket<TPerInstanceData>& packet,
+		RHICommandListPtr transferCmdList,
+		RHIShaderBindingSetPtr instanceBindings,
+		RHIBufferPtr& indirectCommandBuffer,
+		RHIShaderPtr computeCullingShader,
+		RHIShaderBindingSetPtr* indirectCommandBufferBinding,
+		const TVector<RHIShaderBindingSetPtr>& cullingDispatchBindings,
+		RHICommandListPtr cullingCommandList,
+		bool bEnableOcclusion,
+		bool bDrawOnSameList)
+	{
+		SAILOR_PROFILE_FUNCTION();
+		const uint32_t numInstances = packet.GetNumDrawInstances();
+		if (numInstances == 0u || packet.GetNumStorageInstances() == 0u ||
+			packet.GetGroups().IsEmpty() || !instanceBindings)
+		{
+			return false;
+		}
+
+		RHIUploadPackedDrawPacket(packet, transferCmdList, instanceBindings,
+			indirectCommandBuffer, computeCullingShader.IsValid(), indirectCommandBufferBinding);
+		if (computeCullingShader)
+		{
+			auto commands = App::GetSubmodule<RHI::Renderer>()->GetDriverCommands();
+			GpuCullingPushConstants constants;
+			constants.m_numBatches = static_cast<uint32_t>(packet.GetGroups().Num());
+			constants.m_numInstances = numInstances;
+			constants.m_firstCandidateInstance = packet.m_uploadedFirstIndexInstance;
+			constants.m_firstInstanceIndex = constants.m_firstCandidateInstance + numInstances;
+			constants.m_firstStorageInstance = packet.m_uploadedFirstStorageInstance;
+			constants.m_bEnableOcclusion = bEnableOcclusion ? 1u : 0u;
+			commands->BeginDebugRegion(cullingCommandList, "GPU Culling"_h, DebugContext::Color_CmdCompute);
+			RecordGpuCullingDispatches(*commands, cullingCommandList, computeCullingShader,
+				cullingDispatchBindings, constants, Renderer::GPUCullingGroupSize,
+				bDrawOnSameList);
+			commands->EndDebugRegion(cullingCommandList);
+		}
+		return true;
+	}
+
 	template<typename TPerInstanceData, typename TShaderBindingsCallback, typename TBeforeDrawCallback>
 	DrawCallStats RHIRecordPackedDrawPacketImpl(
 		TPackedDrawPacket<TPerInstanceData>& packet,
@@ -429,37 +471,13 @@ namespace Sailor::RHI
 		bool bEnableOcclusion,
 		TBeforeDrawCallback&& beforeDraw)
 	{
-		SAILOR_PROFILE_FUNCTION();
-		const uint32_t numInstances = packet.GetNumDrawInstances();
-		if (numInstances == 0u || packet.GetNumStorageInstances() == 0u ||
-			packet.GetGroups().IsEmpty() || !instanceBindings)
+		if (!cullingCommandList)
 		{
-			return {};
+			cullingCommandList = transferCmdList;
 		}
-
-		RHIUploadPackedDrawPacket(packet, transferCmdList, instanceBindings,
-			indirectCommandBuffer, computeCullingShader.IsValid(), indirectCommandBufferBinding);
-		if (computeCullingShader)
-		{
-			auto commands = App::GetSubmodule<RHI::Renderer>()->GetDriverCommands();
-			if (!cullingCommandList)
-			{
-				cullingCommandList = transferCmdList;
-			}
-			GpuCullingPushConstants constants;
-			constants.m_numBatches = static_cast<uint32_t>(packet.GetGroups().Num());
-			constants.m_numInstances = numInstances;
-			constants.m_firstCandidateInstance = packet.m_uploadedFirstIndexInstance;
-			constants.m_firstInstanceIndex = constants.m_firstCandidateInstance + numInstances;
-			constants.m_firstStorageInstance = packet.m_uploadedFirstStorageInstance;
-			constants.m_bEnableOcclusion = bEnableOcclusion ? 1u : 0u;
-			commands->BeginDebugRegion(cullingCommandList, "GPU Culling"_h, DebugContext::Color_CmdCompute);
-			RecordGpuCullingDispatches(*commands, cullingCommandList, computeCullingShader,
-				cullingDispatchBindings, constants, Renderer::GPUCullingGroupSize,
-				cullingCommandList == graphicsCmdList);
-			commands->EndDebugRegion(cullingCommandList);
-		}
-		if (!beforeDraw())
+		if (!RHIPreparePackedDrawPacket(packet, transferCmdList, instanceBindings, indirectCommandBuffer,
+			computeCullingShader, indirectCommandBufferBinding, cullingDispatchBindings,
+			cullingCommandList, bEnableOcclusion, cullingCommandList == graphicsCmdList) || !beforeDraw())
 		{
 			return {};
 		}

@@ -532,6 +532,40 @@ namespace
 			casterDepth >= -0.0001f &&
 			casterDepth <= 1.0001f,
 			"shadow projection must include casters behind the camera toward the light source");
+
+		const Math::AABB ridge(glm::vec3(0, 0, 1300), glm::vec3(15, 40, 50));
+		const glm::mat4 terrainProjection = cameraSlice.CalculateOrthoMatrixByView(
+			glm::mat4(1.0f), 10.0f, glm::ivec2(4096), 200.0f, ridge);
+		Require(ProjectDepth(shadowProjection, ridge.GetCenter()) > 1.0f &&
+			Math::Frustum(terrainProjection).OverlapsAABB(ridge) &&
+			ProjectDepth(terrainProjection, ridge.m_max) <= 1.0001f,
+			"a remote ridge toward the sun must survive CPU culling and GPU clipping");
+		Require(terrainProjection[0] == shadowProjection[0] && terrainProjection[1] == shadowProjection[1] &&
+			glm::vec2(terrainProjection[3]) == glm::vec2(shadowProjection[3]),
+			"extending source depth must preserve the snapped shadow texels");
+		const Math::AABB beside(glm::vec3(2000, 0, 1300), ridge.GetExtents());
+		Require(cameraSlice.CalculateOrthoMatrixByView(glm::mat4(1.0f), 10.0f, glm::ivec2(4096),
+			200.0f, beside) == shadowProjection, "off-axis terrain must not reduce depth precision");
+	}
+
+	void TestDirectionalShadowDepthFitsCasterHeight()
+	{
+		Math::Frustum slice;
+		const glm::vec3 origin(1250.0f, 0.0f, -420.0f);
+		slice.ExtractFrustumPlanes(glm::translate(glm::mat4(1), origin), 1.0f, 60.0f, 1.0f, 10.0f);
+		const glm::vec3 toSun = glm::normalize(glm::vec3(0.8f, 0.2f, 0.5f));
+		const glm::vec3 receiver = slice.CalculateCenter();
+		const glm::mat4 view = glm::lookAt(receiver + toSun * 2000.0f, receiver, glm::vec3(0, 1, 0));
+		const Math::AABB hills(origin, glm::vec3(12000.0f, 150.0f, 12000.0f));
+		const glm::mat4 matrix = slice.CalculateOrthoMatrixByView(
+			view, 1.0f, glm::ivec2(2048), 0.0f, hills) * view;
+
+		const glm::vec3 crest = receiver + toSun * ((hills.m_max.y - receiver.y) / toSun.y);
+		const float crestDepth = ProjectDepth(matrix, crest);
+		Require(crestDepth >= 0.0f && crestDepth <= 1.0001f,
+			"translated slanted light must retain a ridge on the receiver-to-sun ray");
+		Require(ProjectDepth(matrix, crest + 250.0f * toSun) > 1.0f,
+			"empty sky above a wide low mesh must not consume shadow-map depth precision");
 	}
 
 	void TestLodPolicyResolvesCoverageAndAvailableMeshes()
@@ -665,6 +699,7 @@ int main()
 		{ "FrustumCenterIsTheAverageOfItsCorners", TestFrustumCenterIsTheAverageOfItsCorners },
 		{ "ReverseZFrustumCornersUseZeroToOneDepth", TestReverseZFrustumCornersUseZeroToOneDepth },
 		{ "ShadowProjectionIncludesCastersTowardLightSource", TestShadowProjectionIncludesCastersTowardLightSource },
+		{ "DirectionalShadowDepthFitsCasterHeight", TestDirectionalShadowDepthFitsCasterHeight },
 		{ "LodPolicyResolvesCoverageAndAvailableMeshes", TestLodPolicyResolvesCoverageAndAvailableMeshes },
 		{ "LodPolicyResolvesCameraDistance", TestLodPolicyResolvesCameraDistance },
 		{ "StabilizedShadowProjectionKeepsReceiverGuardBand", TestStabilizedShadowProjectionKeepsReceiverGuardBand },

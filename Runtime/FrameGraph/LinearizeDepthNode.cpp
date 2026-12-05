@@ -15,6 +15,7 @@ void LinearizeDepthNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandLis
 {
 	SAILOR_PROFILE_FUNCTION();
 	ResetDrawCallStats();
+	frameGraph->SetCurrentLinearDepth({}, {});
 
 	auto& driver = App::GetSubmodule<RHI::Renderer>()->GetDriver();
 	auto commands = App::GetSubmodule<RHI::Renderer>()->GetDriverCommands();
@@ -86,6 +87,7 @@ void LinearizeDepthNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandLis
 
 		commands->DrawIndexed(commandList, 6, 1, firstIndex, vertexOffset, 0);
 		RecordDrawCallStats(1);
+		frameGraph->SetCurrentLinearDepth(depthAttachment, target);
 	}
 	commands->EndRenderPass(commandList);
 
