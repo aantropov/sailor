@@ -1232,6 +1232,36 @@ namespace
 		world.Clear();
 	}
 
+	void TestCloudsDimOnlyTheLinkedDirectLight()
+	{
+		SkyTestWorld world;
+		auto sky = world.Instantiate("Cloud sky")->AddComponent<SkyComponent>();
+		auto light = world.Instantiate("Linked sun")->AddComponent<LightComponent>();
+		sky->SetDirectionalLight(light);
+		sky->SetSunAngle(22.0f);
+		sky->SetCloudsCoverage(1.57f);
+		sky->SetCloudsDensity(0.88f);
+		const auto expected = Raytracing::CalculateDirectSunIlluminance(sky->GetSkyParameters());
+
+		sky->Tick(0.0f);
+		Require(!sky->GetCloudsDimSun() && IsNear(light->GetIntensity(), expected),
+			"cloud dimming must be opt-in for existing skies");
+
+		const auto atmosphere = sky->GetSkyParameters();
+		sky->SetCloudsDimSun(true);
+		sky->EditorTick(0.0f);
+		Require(IsNear(light->GetIntensity(), expected * 0.004f),
+			"an overcast sky must attenuate its linked direct light");
+		Require(sky->GetSkyParameters() == atmosphere,
+			"direct-light attenuation must preserve the atmosphere parameters");
+
+		sky->SetCloudsCoverage(0.25f);
+		sky->Tick(0.0f);
+		Require(IsNear(light->GetIntensity(), expected),
+			"clear weather must restore the unattenuated direct light");
+		world.Clear();
+	}
+
 	void TestSelectedSkyControlsLinkedSun()
 	{
 		SkyTestWorld world;
@@ -1582,6 +1612,7 @@ int main()
 		{ "GroundEnvironmentUsesTheSameSkyAndSun", TestGroundEnvironmentUsesTheSameSkyAndSun },
 		{ "SkyNodeRenderState", TestSkyNodeRenderState },
 		{ "SelectedSkyControlsLinkedSun", TestSelectedSkyControlsLinkedSun },
+		{ "CloudsDimOnlyTheLinkedDirectLight", TestCloudsDimOnlyTheLinkedDirectLight },
 		{ "StarCatalogueEpochs", TestStarCatalogueEpochs },
 		{ "StarMagnitudeChangesOnlyFlux", TestStarMagnitudeChangesOnlyFlux },
 		{ "StarCatalogueColorsAndIndependentParses", TestStarCatalogueColorsAndIndependentParses },

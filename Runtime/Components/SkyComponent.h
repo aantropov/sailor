@@ -94,6 +94,10 @@ namespace Sailor
 		SAILOR_API const glm::vec3& GetGroundAlbedo() const { return m_groundAlbedo; }
 		SAILOR_API void SetGroundAlbedo(const glm::vec3& value);
 
+		SAILOR_API bool GetCloudsDimSun() const { return m_bCloudsDimSun; }
+		SAILOR_API void SetCloudsDimSun(bool value) { m_bCloudsDimSun = value; }
+		SAILOR_API float GetDirectSunTransmission() const;
+
 		SAILOR_API const SkyParameters& GetSkyParameters() const { return m_skyParams; }
 
 	protected:
@@ -109,6 +113,7 @@ namespace Sailor
 		float m_sunAngleDegrees = 60.0f;
 		float m_sunAzimuthDegrees = 191.30993f;
 		float m_giIndirectIntensity = 1.0f;
+		bool m_bCloudsDimSun = false;
 	};
 }
 
@@ -127,6 +132,9 @@ REFL_AUTO(
 
 	func(GetCloudsCoverage, property("cloudsCoverage"), Range(0.0, 2.0)),
 	func(SetCloudsCoverage, property("cloudsCoverage")),
+
+	func(GetCloudsDimSun, property("cloudsDimSun")),
+	func(SetCloudsDimSun, property("cloudsDimSun")),
 
 	func(GetCloudLightSamples, property("cloudLightSamples"), Range(2.0, 4.0)),
 	func(SetCloudLightSamples, property("cloudLightSamples")),

@@ -67,6 +67,18 @@ void SkyComponent::EditorTick(float)
 	Apply();
 }
 
+float SkyComponent::GetDirectSunTransmission() const
+{
+	if (!m_bCloudsDimSun)
+	{
+		return 1.0f;
+	}
+
+	const float cover = glm::smoothstep(0.72f, 1.46f, GetCloudsCoverage());
+	const float thickness = glm::smoothstep(0.28f, 0.88f, GetCloudsDensity());
+	return glm::mix(1.0f, 0.004f, cover * thickness);
+}
+
 void SkyComponent::Apply()
 {
 	UpdateLightDirection();
@@ -137,7 +149,7 @@ void SkyComponent::Apply()
 
 	m_directionalLight->SetLightType(ELightType::Directional);
 	m_directionalLight->SetIntensity(
-		Raytracing::CalculateDirectSunIlluminance(m_skyParams));
+		Raytracing::CalculateDirectSunIlluminance(m_skyParams) * GetDirectSunTransmission());
 }
 
 void SkyComponent::UpdateLightDirection()

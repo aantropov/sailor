@@ -218,14 +218,29 @@ void LightingECS::Tick(float deltaTime)
 	const uint32_t cascadeCount = (std::clamp)(graphicsProfile.m_shadowCascadeCount, 1u, NumCascades);
 	const float shadowDistance = graphicsProfile.GetShadowDistance();
 	const float detailDistance = graphicsProfile.m_distantShadowDistance > 0.0f ? graphicsProfile.m_shadowDistance : 0.0f;
+	const LightData* unshadowedSkyLight = nullptr;
+	if (const auto sky = GetSky(); sky && sky->GetCloudsDimSun())
+	{
+		const auto& sun = sky->GetDirectionalLight();
+		if (sun)
+		{
+			const auto illuminance = sun->GetIntensity();
+			const float peak = glm::max(illuminance.x, glm::max(illuminance.y, illuminance.z));
+			if (sky->GetDirectSunTransmission() <= 0.005f || peak <= 10.0f)
+			{
+				const LightComponent* light = sun.GetRawPtr();
+				unshadowedSkyLight = &light->GetData();
+			}
+		}
+	}
 	for (size_t index = 0; index < numGpuLightSlots; ++index)
 	{
 		auto& data = m_components[index];
 		if (data.m_bIsActive && data.m_owner && ContributesToRealtimeLighting(data.m_globalIlluminationMode))
 		{
 			numLights = static_cast<uint32_t>(index) + 1u;
-			if (directionalShadowLight == InvalidShadowMapIndex && data.m_type == ELightType::Directional &&
-				data.m_shadowType != RHI::EShadowType::None)
+			if (directionalShadowLight == InvalidShadowMapIndex && &data != unshadowedSkyLight &&
+				data.m_type == ELightType::Directional && data.m_shadowType != RHI::EShadowType::None)
 			{
 				directionalShadowLight = static_cast<uint32_t>(index);
 			}
