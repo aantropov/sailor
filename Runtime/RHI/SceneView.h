@@ -150,6 +150,9 @@ namespace Sailor::RHI
 		size_t m_depthRevision = 0u;
 		size_t m_shadowRevision = 0u;
 		bool m_bHasLods = false;
+		bool m_bHasVolatileShadowDepth = false;
+		bool m_bShadowDependsOnCamera = false;
+		bool m_bShadowNeedsExactCamera = false;
 	};
 
 	using RHISceneProxyResourcePtr = TRefPtr<const RHISceneProxyResource>;
@@ -312,6 +315,8 @@ namespace Sailor::RHI
 	};
 	using RHIPathTracerScenePtr = TSharedPtr<const RHIPathTracerScene>;
 
+	enum class EShadowCasterLayer : uint8_t { All, Cached, Overlay };
+
 	struct RHIUpdateShadowMapCommand
 	{
 		uint32_t m_lighMatrixIndex{};
@@ -320,6 +325,11 @@ namespace Sailor::RHI
 		glm::ivec4 m_renderArea{}; // [x, y, width, height], zero means the full target
 		RHI::RHIRenderTargetPtr m_shadowMap{};
 		RHISubmissionCompletionTokenPtr m_payloadCompletionToken{};
+		RHIRenderTargetPtr m_cachedDepthAttachment{};
+		RHIRenderTargetPtr m_shadowBaseColor{};
+		RHIRenderTargetPtr m_shadowBaseDepth{};
+		RHISubmissionCompletionTokenPtr m_shadowBasePayload{};
+		bool m_bUnfiltered = false;
 		glm::mat4 m_lightMatrix{};
 		TVector<uint32_t> m_internalCommandsList{};
 		TVector<RHIVisibleShadowCaster> m_meshList{};
@@ -477,7 +487,7 @@ namespace Sailor::RHI
 			const Math::Frustum& frustum) const;
 		SAILOR_API void TraceShadowCasters(
 			const Math::Frustum& frustum,
-			TVector<RHIVisibleShadowCaster>& outVisibleCasters) const;
+			TVector<RHIVisibleShadowCaster>& outVisibleCasters, EShadowCasterLayer layer = EShadowCasterLayer::All) const;
 		SAILOR_API void PrepareSnapshots();
 		SAILOR_API void RestoreCameraCount(uint32_t count);
 		SAILOR_API void PrepareDebugDrawCommandLists(

@@ -1,4 +1,5 @@
 #pragma once
+#include <span>
 #include "Core/Defines.h"
 #include "Core/SpinLock.h"
 #include "Memory/RefPtr.hpp"
@@ -74,6 +75,16 @@ namespace Sailor
 			float cameraFarPlane,
 			TVector<glm::mat4>& outMatrices,
 			const Math::AABB& worldCasterBounds = {});
+		SAILOR_API static void CalculateLightProjectionForCascades(
+			const glm::mat4& lightView,
+			const glm::mat4& cameraWorld,
+			float aspect,
+			float fovY,
+			float cameraNearPlane,
+			float cameraFarPlane,
+			TVector<glm::mat4>& outMatrices,
+			const Math::AABB& worldCasterBounds,
+			std::span<const glm::mat4> retainedProjections);
 		SAILOR_API static glm::mat4 CalculateLightProjectionMatrix(const glm::mat4& lightView, const glm::mat4& cameraWorld, float aspect, float fovY, float zNear, float zFar, float zMult, glm::ivec2 shadowMapResolution = glm::ivec2(0), float zSourceExtension = 0.0f, const Math::AABB& worldCasterBounds = {});
 
 	protected:

@@ -624,6 +624,16 @@ namespace
 		const Math::Frustum shadowFrustum(glm::mat4(1.0f));
 		Require(!nonShadowChange->HasShadowChangesIntersecting(*first, shadowFrustum),
 			"a changed COW page must not invalidate a shadow view when only non-casters changed");
+		auto otherScene = RHIScenePtr::Make();
+		auto otherCaster = MakeRecord(20ull, EMobilityType::Static, 0.5f);
+		otherCaster.m_renderFlags = 1u;
+		otherScene->AddInstance(otherCaster);
+		otherScene->AddInstance(MakeRecord(21ull, EMobilityType::Static));
+		auto otherVersion = otherScene->PublishVersion();
+		Require(otherVersion->m_staticRevision == first->m_staticRevision &&
+			otherVersion->m_stationaryRevision == first->m_stationaryRevision &&
+			otherVersion->HasShadowChangesIntersecting(*first, shadowFrustum, true),
+			"matching revisions from different scenes must still compare cached shadow casters");
 
 		auto movedCaster = MakeRecord(20ull, EMobilityType::Static, 0.25f);
 		movedCaster.m_renderFlags = 1u;
@@ -639,6 +649,66 @@ namespace
 			*nonShadowChange,
 			shadowFrustum),
 			"a caster change intersecting the light frustum must invalidate that shadow view");
+
+		movedCaster.m_mobility = EMobilityType::Dynamic;
+		scene->UpdateInstance(caster, movedCaster, ToMask(ESceneChangeBit::Mobility));
+		auto dynamicLayer = scene->PublishVersion();
+		Require(dynamicLayer->HasShadowChangesIntersecting(*shadowChange, shadowFrustum, true),
+			"moving a caster onto the overlay must remove it from the cached layer");
+		movedCaster.m_worldMatrix[3].x += 0.2f;
+		scene->UpdateInstance(caster, movedCaster, ToMask(ESceneChangeBit::Transform));
+		auto movedOverlay = scene->PublishVersion();
+		Require(movedOverlay->HasShadowChangesIntersecting(*dynamicLayer, shadowFrustum) &&
+			!movedOverlay->HasShadowChangesIntersecting(*dynamicLayer, shadowFrustum, true),
+			"moving a dynamic caster must preserve the cached layer");
+
+		movedCaster.m_mobility = EMobilityType::Stationary;
+		movedCaster.m_skeletonOffset = 0u;
+		scene->UpdateInstance(caster, movedCaster, ToMask(ESceneChangeBit::Mobility));
+		auto animatedOverlay = scene->PublishVersion();
+		Require(animatedOverlay->m_nondynamicShadowOverlayHandles->Contains(caster) &&
+			!animatedOverlay->HasShadowChangesIntersecting(*movedOverlay, shadowFrustum, true),
+			"animated stationary casters must remain on the overlay");
+		movedCaster.m_skeletonOffset = (std::numeric_limits<uint32_t>::max)();
+		scene->UpdateInstance(caster, movedCaster, ToMask(ESceneChangeBit::ShadowState));
+		auto backInCache = scene->PublishVersion();
+		Require(backInCache->m_nondynamicShadowOverlayHandles->IsEmpty() &&
+			backInCache->HasShadowChangesIntersecting(*animatedOverlay, shadowFrustum, true),
+			"a caster returning to the static layer must invalidate the affected cache");
+		movedCaster.m_worldMatrix[3].x += 0.1f;
+		scene->UpdateInstance(caster, movedCaster, ToMask(ESceneChangeBit::Transform));
+		auto movedStationary = scene->PublishVersion();
+		Require(movedStationary->m_staticRevision == backInCache->m_staticRevision &&
+			movedStationary->HasShadowChangesIntersecting(*backInCache, shadowFrustum, true),
+			"editing a stationary caster must invalidate the affected cache without static edits");
+
+		auto outsideCaster = MakeRecord(22ull, EMobilityType::Dynamic, 12.0f);
+		outsideCaster.m_renderFlags = 1u;
+		const auto outside = scene->AddInstance(outsideCaster);
+		auto beforeOutsideMotion = scene->PublishVersion();
+
+		outsideCaster.m_worldMatrix[3].x += 2.0f;
+		outsideCaster.m_worldBounds = Math::AABB(glm::vec3(14.0f), glm::vec3(1.0f));
+		const auto motion = ToMask(ESceneChangeBit::Transform) | ToMask(ESceneChangeBit::Bounds);
+		Require(scene->UpdateInstance(outside, outsideCaster, motion),
+			"moving a caster outside the light frustum must publish a new record");
+		auto afterOutsideMotion = scene->PublishVersion();
+		Require(!afterOutsideMotion->HasShadowChangesIntersecting(*beforeOutsideMotion, shadowFrustum),
+			"motion entirely outside a cached local shadow frustum must preserve the map");
+
+		auto insideCaster = MakeRecord(22ull, EMobilityType::Dynamic);
+		insideCaster.m_renderFlags = 1u;
+		Require(scene->UpdateInstance(outside, insideCaster, motion),
+			"a dynamic caster must be able to enter the light frustum");
+		auto enteredLight = scene->PublishVersion();
+		Require(enteredLight->HasShadowChangesIntersecting(*afterOutsideMotion, shadowFrustum),
+			"entering a local light frustum must invalidate the cached map");
+
+		Require(scene->UpdateInstance(outside, outsideCaster, motion),
+			"a dynamic caster must be able to leave the light frustum");
+		auto leftLight = scene->PublishVersion();
+		Require(leftLight->HasShadowChangesIntersecting(*enteredLight, shadowFrustum),
+			"leaving a local light frustum must invalidate the map to remove the old shadow");
 	}
 
 	void TestReflectionProbeAssignmentPublication()

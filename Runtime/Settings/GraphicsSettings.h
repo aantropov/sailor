@@ -30,7 +30,7 @@ namespace Sailor::Settings
 	inline constexpr uint32_t ProjectGraphicsSettingsVersion = 1u;
 	inline constexpr uint32_t EditorGraphicsSettingsVersion = 1u;
 	inline constexpr uint32_t NumGraphicsQualityPresets = 5u;
-	inline constexpr uint32_t MaxShadowCascades = 4u;
+	inline constexpr uint32_t MaxShadowCascades = 5u;
 
 	enum class EGraphicsQuality : uint8_t
 	{

@@ -669,14 +669,24 @@ bool VulkanCommandBuffer::BlitImage(VulkanImageViewPtr src, VulkanImageViewPtr d
 				srcRegion.extent.height,
 				1u };
 
+			VkImageCopy stencilCopy = copy;
+			uint32_t regionCount = 1u;
+			if (copy.srcSubresource.aspectMask == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))
+			{
+				// A copy region addresses one aspect, even when the layouts are coupled.
+				copy.srcSubresource.aspectMask = copy.dstSubresource.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+				stencilCopy.srcSubresource.aspectMask = stencilCopy.dstSubresource.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
+				regionCount = 2u;
+			}
+			const VkImageCopy copies[] = { copy, stencilCopy };
 			vkCmdCopyImage(
 				m_commandBuffer,
 				*src->GetImage(),
 				VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
 				*dst->GetImage(),
 				VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-				1,
-				&copy);
+				regionCount,
+				copies);
 
 			return true;
 		}

@@ -1116,7 +1116,7 @@ public sealed class SettingsPanelView : ContentView
                     CreatePresetField("PCF Shadow Bias", "PCF caster and receiver bias, -16–16", _shadowBias),
                     CreatePresetField("Shadow Distance", "Directional shadow range in meters, 1–10000", _shadowDistance),
                     CreatePresetField("Distant Shadow Distance", "Extend the last cascade to this distance in meters. Set to 0 to use the ordinary range.", _distantShadowDistance),
-                    CreatePresetField("Shadow Cascade Count", "Active directional cascades, 1–4", _shadowCascadeCount),
+                    CreatePresetField("Shadow Cascade Count", "Active directional cascades, 1–5", _shadowCascadeCount),
                     CreatePresetField("Cascade Resolutions", "Comma-separated powers of two, one per active cascade", _shadowCascadeResolutions),
                     CreatePresetField("Contact shadow strength", "0 disables tracing; 1 applies full occlusion", _contactStrength),
                     CreatePresetField("Contact shadow distance", "Camera range in meters; fades over the last 40%", _contactDistance),
