@@ -390,7 +390,8 @@ namespace
 			{ "scatteringPhase", offsetof(SkyParameters, m_scatteringPhase) },
 			{ "sunShaftsIntensity", offsetof(SkyParameters, m_sunShaftsIntensity) },
 			{ "sunShaftsDistance", offsetof(SkyParameters, m_sunShaftsDistance) },
-			{ "nightSkyLuminance", offsetof(SkyParameters, m_nightSkyLuminance) }
+			{ "nightSkyLuminance", offsetof(SkyParameters, m_nightSkyLuminance) },
+			{ "cloudLightSamples", offsetof(SkyParameters, m_cloudLightSamples) }
 		};
 		bool matches = binding &&
 			binding->descriptor_type == SPV_REFLECT_DESCRIPTOR_TYPE_UNIFORM_BUFFER &&
