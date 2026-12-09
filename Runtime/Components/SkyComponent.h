@@ -31,6 +31,9 @@ namespace Sailor
 		SAILOR_API float GetCloudsCoverage() const { return m_skyParams.m_cloudsCoverage; }
 		SAILOR_API void SetCloudsCoverage(float value);
 
+		SAILOR_API int32_t GetCloudLightSamples() const { return m_skyParams.m_cloudLightSamples; }
+		SAILOR_API void SetCloudLightSamples(int32_t value);
+
 		SAILOR_API float GetCloudsAttenuation1() const { return m_skyParams.m_cloudsAttenuation1; }
 		SAILOR_API void SetCloudsAttenuation1(float value);
 
@@ -124,6 +127,9 @@ REFL_AUTO(
 
 	func(GetCloudsCoverage, property("cloudsCoverage"), Range(0.0, 2.0)),
 	func(SetCloudsCoverage, property("cloudsCoverage")),
+
+	func(GetCloudLightSamples, property("cloudLightSamples"), Range(2.0, 4.0)),
+	func(SetCloudLightSamples, property("cloudLightSamples")),
 
 	func(GetCloudsAttenuation1, property("cloudsAttenuation1"), Range(0.1, 0.3)),
 	func(SetCloudsAttenuation1, property("cloudsAttenuation1")),

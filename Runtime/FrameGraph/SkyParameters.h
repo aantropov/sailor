@@ -71,6 +71,7 @@ namespace Sailor
 		int32_t m_sunShaftsDistance = 60;
 		// Diffuse night-sky background luminance in cd/m2.
 		float m_nightSkyLuminance = 0.0f;
+		int32_t m_cloudLightSamples = 2;
 
 		bool operator==(const SkyParameters& rhs) const
 		{
@@ -94,7 +95,8 @@ namespace Sailor
 				m_scatteringPhase == rhs.m_scatteringPhase &&
 				m_sunShaftsIntensity == rhs.m_sunShaftsIntensity &&
 				m_sunShaftsDistance == rhs.m_sunShaftsDistance &&
-				m_nightSkyLuminance == rhs.m_nightSkyLuminance;
+				m_nightSkyLuminance == rhs.m_nightSkyLuminance &&
+				m_cloudLightSamples == rhs.m_cloudLightSamples;
 		}
 
 		SkyEnvironmentKey GetEnvironmentKey() const
@@ -116,5 +118,5 @@ namespace Sailor
 	};
 
 	static_assert(std::is_standard_layout_v<SkyParameters>);
-	static_assert(sizeof(SkyParameters) == 120);
+	static_assert(sizeof(SkyParameters) == 124);
 }

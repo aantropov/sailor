@@ -208,6 +208,11 @@ void SkyComponent::SetCloudsCoverage(float value)
 	m_skyParams.m_cloudsCoverage = glm::clamp(value, 0.0f, 2.0f);
 }
 
+void SkyComponent::SetCloudLightSamples(int32_t value)
+{
+	m_skyParams.m_cloudLightSamples = glm::clamp(value, 2, 4);
+}
+
 void SkyComponent::SetCloudsAttenuation1(float value)
 {
 	m_skyParams.m_cloudsAttenuation1 = glm::clamp(value, 0.1f, 0.3f);

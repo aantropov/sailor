@@ -538,9 +538,11 @@ namespace
 			std::is_standard_layout_v<SkyParameters>,
 			"SkyParameters must remain suitable for direct UBO upload");
 		static_assert(
-			sizeof(SkyParameters) == 120,
+			sizeof(SkyParameters) == 124,
 			"SkyParameters must preserve its shader-facing byte size");
 
+		Require(offsetof(SkyParameters, m_cloudLightSamples) == 120,
+			"cloud light samples should follow night sky luminance");
 		Require(offsetof(SkyParameters, m_nightSkyLuminance) == 116,
 			"night sky luminance should follow the shaft parameters");
 		Require(offsetof(SkyParameters, m_lightDirection) == 0,
@@ -607,6 +609,7 @@ namespace
 				IsNear(defaults.m_cloudScatteringScale, 1.0f) &&
 				IsNear(defaults.m_ambient, 0.5f) &&
 				defaults.m_scatteringSteps == 5 &&
+				defaults.m_cloudLightSamples == 2 &&
 				IsNear(defaults.m_scatteringDensity, 0.5f) &&
 				IsNear(defaults.m_scatteringIntensity, 0.5f) &&
 				IsNear(defaults.m_scatteringPhase, 0.5f) &&
@@ -658,6 +661,7 @@ namespace
 		RequireRange(type, "ambient", 0.0, 10.0);
 		RequireRange(type, "giIndirectIntensity", 0.0, 16.0);
 		RequireRange(type, "scatteringSteps", 1.0, 10.0);
+		RequireRange(type, "cloudLightSamples", 2.0, 4.0);
 		RequireRange(type, "scatteringDensity", 0.1, 1.0);
 		RequireRange(type, "scatteringIntensity", 0.01, 1.0);
 		RequireRange(type, "scatteringPhase", 0.001, 1.0);
@@ -818,6 +822,13 @@ namespace
 			(std::numeric_limits<float>::quiet_NaN)());
 		Require(IsNear(component.GetGiIndirectIntensity(), 0.0f),
 			"non-finite GI indirect intensity should resolve to zero");
+		RequireIntClamp(
+			component,
+			&SkyComponent::SetCloudLightSamples,
+			&SkyComponent::GetCloudLightSamples,
+			2,
+			4,
+			"cloudLightSamples");
 		RequireIntClamp(
 			component,
 			&SkyComponent::SetScatteringSteps,

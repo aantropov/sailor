@@ -49,7 +49,6 @@ glslVertex: |
   {
     starDirection = mat3(PushConstants.model) * inPosition;
     gl_Position = frame.projection * vec4(mat3(frame.view) * starDirection, 0.0);
-    // A celestial direction belongs on the reverse-Z far plane at every camera position.
     gl_Position.z = 0.0;
     gl_PointSize = 1.0;
     fragColor = inColor;
