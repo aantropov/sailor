@@ -911,3 +911,181 @@ float CalculateDirectionalShadow(
     CalculateShadowReceiverDepthGradient(lightMatrix, surfaceNormal),
     receiverBiasScale);
 }
+
+#if defined(FRAGMENT) && (defined(SSLR) || defined(SSLR_SURFACE))
+float SslrSign(float value)
+{
+  return value < 0.0 ? -1.0 : 1.0;
+}
+
+vec2 EncodeSslrNormal(vec3 normal)
+{
+  normal /= abs(normal.x) + abs(normal.y) + abs(normal.z);
+  if (normal.z < 0.0)
+  {
+    normal.xy = (1.0 - abs(normal.yx)) * vec2(SslrSign(normal.x), SslrSign(normal.y));
+  }
+  return normal.xy * 0.5 + 0.5;
+}
+
+vec3 DecodeSslrNormal(vec2 encoded)
+{
+  vec2 xy = encoded * 2.0 - 1.0;
+  vec3 normal = vec3(xy, 1.0 - abs(xy.x) - abs(xy.y));
+  if (normal.z < 0.0)
+  {
+    normal.xy = (1.0 - abs(xy.yx)) * vec2(SslrSign(xy.x), SslrSign(xy.y));
+  }
+  return normalize(normal);
+}
+
+#ifdef SSLR
+#ifdef SSLR_CONTINUOUS_DEPTH
+float InterpolateSslrDepth(sampler2D sceneDepth, vec2 uv, float depth, float farPlane,
+                           out float confidence)
+{
+  ivec2 extent = textureSize(sceneDepth, 0);
+  vec2 position = uv * vec2(extent) - 0.5;
+  ivec2 base = ivec2(floor(position));
+  vec4 depths;
+  for (int i = 0; i < 4; ++i)
+  {
+    ivec2 offset = ivec2(i & 1, i >> 1);
+    depths[i] = texelFetch(sceneDepth, clamp(base + offset, ivec2(0), extent - 1), 0).r;
+  }
+  float closest = min(min(depths.x, depths.y), min(depths.z, depths.w));
+  float farthest = max(max(depths.x, depths.y), max(depths.z, depths.w));
+  confidence = 0.0;
+  if (closest <= 0.0 || farthest >= farPlane * 0.999)
+  {
+    return depth;
+  }
+
+  // Reciprocal depth is affine across a projected plane. This test lets a
+  // steep, continuous plane interpolate while rejecting a mixed silhouette.
+  vec4 reciprocal = 1.0 / depths;
+  float planarError = abs(reciprocal.x + reciprocal.w - reciprocal.y - reciprocal.z) * closest * closest;
+  float planarWeight = 1.0 - smoothstep(0.002 + closest * 0.001,
+    0.012 + closest * 0.003, planarError);
+  float spanWeight = 1.0 - smoothstep(0.04 + closest * 0.025,
+    0.09 + closest * 0.075, farthest - closest);
+  confidence = planarWeight * spanWeight;
+  vec2 blend = fract(position);
+  float planeDepth = 1.0 / mix(mix(reciprocal.x, reciprocal.y, blend.x),
+    mix(reciprocal.z, reciprocal.w, blend.x), blend.y);
+  return mix(depth, planeDepth, confidence);
+}
+#endif
+
+bool SampleSslrDepth(sampler2D sceneDepth, vec4 clip, float viewDepth, float farPlane,
+                     bool refine, out vec2 uv, out float separation, out float confidence)
+{
+  confidence = 1.0;
+  if (clip.w <= 0.0 || clip.z < 0.0 || clip.z > clip.w)
+  {
+    return false;
+  }
+  uv = clip.xy / clip.w * vec2(0.5, -0.5) + 0.5;
+  if (any(lessThanEqual(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0))))
+  {
+    return false;
+  }
+  float surfaceDepth = textureLod(sceneDepth, uv, 0.0).r;
+  #ifdef SSLR_CONTINUOUS_DEPTH
+  if (refine)
+  {
+    surfaceDepth = InterpolateSslrDepth(sceneDepth, uv, surfaceDepth, farPlane, confidence);
+  }
+  #endif
+  // Treat the sky as empty space in front of any later valid crossing.
+  separation = surfaceDepth > 0.0 && surfaceDepth < farPlane * 0.999 ?
+    viewDepth - surfaceDepth : -farPlane;
+  return true;
+}
+
+vec4 TraceScreenSpaceReflection(sampler2D sceneDepth, sampler2D sceneColor,
+                               mat4 projection, vec3 origin, vec3 direction, float farPlane,
+                               float distanceLimit, float thickness, int steps, float roughness)
+{
+  vec4 clipOrigin = projection * vec4(origin, 1.0);
+  vec4 clipDirection = projection * vec4(direction, 0.0);
+  float previous = 0.0;
+  #ifdef SSLR_CONTINUOUS_DEPTH
+  float distanceAlongRay = 0.17;
+  const float stepGrowth = 1.34;
+  const float stepOffset = 0.20;
+  const int refinementSteps = 7;
+  #else
+  float distanceAlongRay = 0.38;
+  const float stepGrowth = 1.46;
+  const float stepOffset = 0.38;
+  const int refinementSteps = 4;
+  #endif
+  bool inFront = false;
+
+  for (int step = 0; step < steps && distanceAlongRay <= distanceLimit; ++step)
+  {
+    vec2 uv;
+    float separation;
+    float confidence;
+    if (!SampleSslrDepth(sceneDepth, clipOrigin + clipDirection * distanceAlongRay,
+        -origin.z - direction.z * distanceAlongRay, farPlane, false, uv, separation, confidence))
+    {
+      break;
+    }
+
+    if (inFront && separation >= 0.0)
+    {
+      float low = previous;
+      float high = distanceAlongRay;
+      for (int refine = 0; refine < refinementSteps; ++refine)
+      {
+        float middle = (low + high) * 0.5;
+        if (!SampleSslrDepth(sceneDepth, clipOrigin + clipDirection * middle,
+            -origin.z - direction.z * middle, farPlane, true, uv, separation, confidence))
+        {
+          return vec4(0.0);
+        }
+        if (separation >= 0.0)
+        {
+          high = middle;
+        }
+        else
+        {
+          low = middle;
+        }
+      }
+
+      if (SampleSslrDepth(sceneDepth, clipOrigin + clipDirection * high,
+          -origin.z - direction.z * high, farPlane, true, uv, separation, confidence) &&
+          confidence > 0.0 && separation >= -0.006 && separation < thickness)
+      {
+        vec2 edge = min(uv, 1.0 - uv);
+        float visibility = smoothstep(0.004, 0.095, min(edge.x, edge.y)) *
+          (1.0 - smoothstep(thickness * 0.2, thickness, separation)) *
+          (1.0 - smoothstep(distanceLimit * 0.7, distanceLimit, high));
+        float footprint = roughness * 3.0 + roughness * roughness * log2(1.0 + high * 0.35);
+        // A depth jump is an occluder edge, not a confirmed ray intersection.
+        // Fade to the environment rather than reflecting color across that edge.
+        return vec4(textureLod(sceneColor, uv, footprint).rgb, visibility * confidence);
+      }
+      // Refinement can reject a depth discontinuity at a silhouette. Keep
+      // tracing so a subsequent crossing on a continuous surface gets tested.
+      separation = max(separation, 0.0);
+    }
+
+    inFront = separation < 0.0;
+    previous = distanceAlongRay;
+    distanceAlongRay = distanceAlongRay * stepGrowth + stepOffset;
+  }
+
+  return vec4(0.0);
+}
+
+vec3 ResolveScreenSpaceReflection(vec3 fallback, vec4 reflection)
+{
+  // RGB is premultiplied by confidence. A miss retains the environment reflection.
+  return fallback * (1.0 - reflection.a) + reflection.rgb;
+}
+#endif
+#endif
