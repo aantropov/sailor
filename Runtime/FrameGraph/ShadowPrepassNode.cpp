@@ -1013,7 +1013,8 @@ void ShadowPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 						"indices"_h,
 						sizeof(uint32_t),
 						numInstanceIndices,
-						1u))
+						1u) &&
+						frameGraph->BindDisabledContactShadows(candidateBindings))
 				{
 					viewResources.m_perInstanceData = candidateBindings;
 					viewResources.m_sizePerInstanceData = sizeof(PerInstanceData) * numInstances;
