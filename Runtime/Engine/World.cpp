@@ -425,9 +425,14 @@ GameObjectPtr World::NewGameObject(std::string_view name, const InstanceId& inst
 
 GameObjectPtr World::Instantiate(std::string_view name)
 {
-	auto newObject = NewGameObject(name, InstanceId::GenerateNewInstanceId());
+	InstanceId instanceId;
+	do
+	{
+		instanceId = InstanceId::GenerateNewInstanceId();
+	}
+	while (m_objectsMap.ContainsKey(instanceId));
 
-	return newObject;
+	return NewGameObject(name, instanceId);
 }
 
 GameObjectPtr World::Instantiate(std::string_view name, const InstanceId& preferredInstanceId)
