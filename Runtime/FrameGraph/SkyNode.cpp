@@ -305,7 +305,13 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 
 	if (!m_pBlitShader)
 	{
-		if (auto shaderInfo = App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr("Shaders/Blit.shader"))
+		auto* registry = App::GetSubmodule<AssetRegistry>();
+		auto shaderInfo = registry->GetAssetInfoPtr("Shaders/CloudsResolve.shader");
+		if (!shaderInfo)
+		{
+			shaderInfo = registry->GetAssetInfoPtr("Shaders/Blit.shader");
+		}
+		if (shaderInfo)
 		{
 			App::GetSubmodule<ShaderCompiler>()->LoadShader(shaderInfo->GetFileId(), m_pBlitShader, {});
 		}
@@ -517,7 +523,6 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 		return;
 	}
 
-	const auto linearDepth = GetResolvedAttachment("linearDepth"_h, frameGraph.GetRawPtr());
 	if (!m_pSkyMaterial)
 	{
 		m_pCloudsMaterial.Clear();
@@ -542,8 +547,6 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 		auto noise = frameGraph->GetSampler("g_noiseSampler"_h);
 		driver->AddSamplerToShaderBindings(m_pShaderBindings, "g_noiseSampler"_h, noise, 8);
 
-		driver->AddSamplerToShaderBindings(m_pShaderBindings, "linearDepth"_h, linearDepth, 9);
-
 		RHI::RHIVertexDescriptionPtr vertexDescription = driver->GetOrAddVertexDescription<RHI::VertexP3N3UV2C4>();
 		RenderState renderState{ false, false, 0.0f, false, ECullMode::Front, EBlendMode::None, EFillMode::Fill, 0, false };
 		m_pSkyMaterial = driver->CreateMaterial(vertexDescription, EPrimitiveTopology::TriangleList, renderState, m_pSkyShader, m_pShaderBindings);
@@ -564,7 +567,6 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 	driver->UpdateShaderBinding(m_pShaderBindings, "cloudsMapSampler"_h, cloudsMap, 0);
 	driver->UpdateShaderBinding(m_pShaderBindings, "cloudsNoiseLowSampler"_h, noiseLow, 0);
 	driver->UpdateShaderBinding(m_pShaderBindings, "cloudsNoiseHighSampler"_h, noiseHigh, 0);
-	driver->UpdateShaderBinding(m_pShaderBindings, "linearDepth"_h, linearDepth, 0);
 
 	// TODO: Should we update each frame?
 	if (auto bindings = GetShaderBindings())
@@ -667,9 +669,10 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 	}
 	commands->EndDebugRegion(commandList);
 
-	if (bCloudsReady && m_pCloudsMaterial &&
+	const bool bDrawClouds = bCloudsReady && m_pCloudsMaterial &&
 		m_skyParams.m_cloudsDensity > CloudsVisibilityEpsilon &&
-		m_skyParams.m_cloudsCoverage > CloudsVisibilityEpsilon)
+		m_skyParams.m_cloudsCoverage > CloudsVisibilityEpsilon;
+	if (bDrawClouds)
 	{
 		commands->BeginDebugRegion(commandList, "Clouds"_h, DebugContext::Color_CmdPostProcess);
 		{
@@ -760,6 +763,7 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 		commands->ImageMemoryBarrier(commandList, target, EImageLayout::ColorAttachmentOptimal);
 		commands->ImageMemoryBarrier(commandList, m_pSkyTexture, EImageLayout::ShaderReadOnlyOptimal);
 		commands->ImageMemoryBarrier(commandList, m_pSunTexture, EImageLayout::ShaderReadOnlyOptimal);
+		commands->ImageMemoryBarrier(commandList, m_pCloudsTexture, EImageLayout::ShaderReadOnlyOptimal);
 
 		commands->SetViewport(commandList,
 			0, 0,
@@ -784,11 +788,7 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 			commands->DrawIndexed(commandList, 6, 1, firstIndex, vertexOffset, 0);
 			RecordDrawCallStats(1);
 		}
-		commands->EndRenderPass(commandList);
-
-		commands->ImageMemoryBarrier(commandList, m_pSkyTexture, m_pSkyTexture->GetDefaultLayout());
-		commands->ImageMemoryBarrier(commandList, m_pSunTexture, m_pSunTexture->GetDefaultLayout());
-		commands->ImageMemoryBarrier(commandList, target, target->GetDefaultLayout());
+		// Stars, clouds and shafts blend into the same color attachment.
 	}
 	commands->EndDebugRegion(commandList);
 
@@ -806,19 +806,6 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 	{
 		PushConstants pushConstants{};
 		pushConstants.m_starsModelView = m_starsModelView;
-
-		commands->ImageMemoryBarrier(commandList, target, EImageLayout::ColorAttachmentOptimal);
-		commands->ImageMemoryBarrier(commandList, m_pCloudsTexture, EImageLayout::ShaderReadOnlyOptimal);
-
-		commands->BeginRenderPass(commandList,
-			TVector<RHI::RHITexturePtr>{target},
-			nullptr,
-			glm::vec4(0, 0, target->GetExtent().x, target->GetExtent().y),
-			glm::ivec2(0, 0),
-			false,
-			glm::vec4(0.0f),
-			0.0f,
-			false);
 
 		commands->SetViewport(commandList,
 			0, (float)target->GetExtent().y,
@@ -840,8 +827,9 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 			}
 		}
 
-		commands->BeginDebugRegion(commandList, "Blit Clouds"_h, DebugContext::Color_CmdPostProcess);
+		if (bDrawClouds)
 		{
+			commands->BeginDebugRegion(commandList, "Blit Clouds"_h, DebugContext::Color_CmdPostProcess);
 			commands->BindVertexBuffer(commandList, mesh->m_vertexBuffer, 0);
 			commands->BindIndexBuffer(commandList, mesh->m_indexBuffer, 0);
 
@@ -851,22 +839,25 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 				commands->DrawIndexed(commandList, 6, 1, firstIndex, vertexOffset, 0);
 				RecordDrawCallStats(1);
 			}
+			commands->EndDebugRegion(commandList);
 		}
-		commands->EndDebugRegion(commandList);
 
-		commands->BeginDebugRegion(commandList, "Sun Shafts"_h, DebugContext::Color_CmdPostProcess);
+		if (m_skyParams.m_sunShaftsIntensity > 0.0f)
 		{
+			commands->BeginDebugRegion(commandList, "Sun Shafts"_h, DebugContext::Color_CmdPostProcess);
 			commands->BindMaterial(commandList, m_pSunShaftsMaterial);
 			if (commands->BindShaderBindings(commandList, m_pSunShaftsMaterial, { sceneView.m_frameBindings, m_pShaderBindings }))
 			{
 				commands->DrawIndexed(commandList, 6, 1, firstIndex, vertexOffset, 0);
 				RecordDrawCallStats(1);
 			}
+			commands->EndDebugRegion(commandList);
 		}
-		commands->EndDebugRegion(commandList);
 
 		commands->EndRenderPass(commandList);
 
+		commands->ImageMemoryBarrier(commandList, m_pSkyTexture, m_pSkyTexture->GetDefaultLayout());
+		commands->ImageMemoryBarrier(commandList, m_pSunTexture, m_pSunTexture->GetDefaultLayout());
 		commands->ImageMemoryBarrier(commandList, m_pCloudsTexture, m_pCloudsTexture->GetDefaultLayout());
 		commands->ImageMemoryBarrier(commandList, target, target->GetDefaultLayout());
 	}
@@ -913,12 +904,13 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 
 				commands->ImageMemoryBarrier(commandList, targetFace, EImageLayout::ColorAttachmentOptimal);
 
+				// Initialize new cube faces before filtering them into the lighting maps.
 				commands->BeginRenderPass(commandList,
 					TVector<RHI::RHITexturePtr>{targetFace},
 					nullptr,
 					glm::vec4(0, 0, targetFace->GetExtent().x, targetFace->GetExtent().y),
 					glm::ivec2(0, 0),
-					false,
+					true,
 					glm::vec4(0.0f),
 					0.0f,
 					false);

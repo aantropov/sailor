@@ -10,6 +10,7 @@
 #include "Memory/Memory.h"
 #include "RHI/SceneView.h"
 #include "RHI/Lighting.h"
+#include "Settings/GraphicsSettings.h"
 #include "Raytracing/LightingModel.h"
 
 #include <bitset>
@@ -49,15 +50,23 @@ namespace Sailor
 		uint32_t m_componentIndex = 0;
 		RHI::EShadowType m_shadowType = RHI::EShadowType::None;
 		glm::mat4 m_lightMatrix{};
+		glm::mat4 m_cascadeProjection{};
+		glm::mat4 m_cascadeLightView{};
+		size_t m_cascadeSettingsRevision = 0u;
 		uint64_t m_sceneRevision = 0;
 		uint64_t m_animationRevision = 0;
 		uint64_t m_resourceRevision = 0;
 		size_t m_lodCameraRevision = 0u;
+		glm::mat4 m_lodView{};
+		glm::mat4 m_lodProjection{};
+		glm::vec3 m_lodPosition{};
 		bool m_bContainsDynamicCasters = false;
 		bool m_bContainsAnimatedCasters = false;
 		bool m_bContainsCameraLodCasters = false;
+		bool m_bRequiresExactLodCamera = false;
 		TSharedPtr<const TVector<RHI::RHISceneVersionPtr>> m_casterSceneVersions{};
 		RHI::RHIRenderTargetPtr m_shadowMap{};
+		RHI::RHIRenderTargetPtr m_cachedDepthAttachment{};
 		RHI::RHISubmissionCompletionTokenPtr m_submissionToken{};
 		RHI::RHISubmissionCompletionTokenPtr m_payloadCompletionToken{};
 
@@ -70,7 +79,13 @@ namespace Sailor
 			const TSharedPtr<const TVector<RHI::RHISceneVersionPtr>>& sceneVersions,
 			const Math::Frustum& shadowFrustum,
 			const RHI::RHISubmissionCompletionTokenPtr& currentSubmissionToken = {},
-			uint64_t animationRevision = 0ull) const;
+			uint64_t animationRevision = 0ull,
+			bool bCachedCastersOnly = false) const;
+		SAILOR_API bool HasMatchingShadowLods(
+			const TVector<RHI::RHIVisibleShadowCaster>& casters,
+			const glm::mat4& view,
+			const glm::mat4& projection,
+			const glm::vec3& position) const;
 	};
 
 	struct LocalLightShadowAllocation
@@ -92,10 +107,17 @@ namespace Sailor
 		TVector<uint8_t> m_occupancy{};
 	};
 
+	struct CSMOverlayTargets
+	{
+		RHI::RHIRenderTargetPtr m_cachedDepth{};
+		RHI::RHIRenderTargetPtr m_composite{};
+	};
+
 	struct LightingShadowFlightResources
 	{
 		TVector<RHI::RHIRenderTargetPtr> m_csmShadowMaps{};
 		TVector<CSMLightState> m_csmSnapshots{};
+		TVector<CSMOverlayTargets> m_csmOverlayTargets{};
 		TVector<RHI::RHIRenderTargetPtr> m_localShadowAtlasTextures{};
 		TVector<TVector<CSMLightState>> m_localShadowSnapshots{};
 	};
@@ -148,12 +170,12 @@ namespace Sailor
 		// ESM is based on https://dl.acm.org/doi/pdf/10.5555/1375714.1375741
 		// EVSM is based on https://www.cg.tuwien.ac.at/research/publications/2013/ADORJAN-2013-ASE/ADORJAN-2013-ASE-thesis.pdf
 		// Also handy paper: https://dl.acm.org/doi/pdf/10.5555/1375714.1375739
-		static constexpr uint32_t NumCascades = 4;
+		static constexpr uint32_t NumCascades = Settings::MaxShadowCascades;
 		static constexpr float ShadowCasterDepthExtension = 200.0f;
 		static constexpr float ShadowCascadeBlendFraction = 0.1f;
-		static constexpr float ShadowCascadeLevels[NumCascades] = { 0.025f, 0.075f, 0.2f, 1.0f };
-		static constexpr glm::ivec2 ShadowCascadeResolutions[NumCascades] = { {4096,4096}, {2048,2048}, {1024,1024}, {1024,1024} };
-		static constexpr glm::ivec2 ShadowCascadeBlur[NumCascades] = { glm::vec2(2, 2), glm::vec2(1, 1), glm::vec2(1, 1), glm::vec2(1, 1) };
+		static constexpr float ShadowCascadeLevels[NumCascades] = { 0.015f, 0.025f, 0.075f, 0.2f, 1.0f };
+		static constexpr glm::ivec2 ShadowCascadeResolutions[NumCascades] = { {4096,4096}, {2048,2048}, {1024,1024}, {1024,1024}, {1024,1024} };
+		static constexpr glm::ivec2 ShadowCascadeBlur[NumCascades] = { glm::vec2(2, 2), glm::vec2(1, 1), glm::vec2(1, 1), glm::vec2(1, 1), glm::vec2(1, 1) };
 		static constexpr float GetShadowCascadeLevel(
 			uint32_t cascadeIndex,
 			uint32_t activeCascadeCount, float detailFraction = 0.0f)
@@ -299,7 +321,6 @@ namespace Sailor
 			TVector<RHI::RHILightProxy> m_pointLightsScratch;
 			TVector<RHI::RHILightProxy> m_spotLightsScratch;
 			TVector<glm::mat4> m_cascadeProjectionScratch;
-			TVector<RHI::RHIVisibleShadowCaster> m_csmBroadCastersScratch;
 			RHI::RHIRenderTargetPtr m_defaultMap;
 			float m_mapsMb = 0.0f;
 			float m_csmMapsMb = 0.0f;

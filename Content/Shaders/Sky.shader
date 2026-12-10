@@ -10,7 +10,6 @@ defines:
 - COMPOSE
 - CLOUDS
 - DITHER
-- DISCARD_BY_DEPTH
 
 depthAttachment :
 - UNDEFINED
@@ -66,6 +65,7 @@ glslVertex: |
     float sunShaftsIntensity;
     int   sunShaftsDistance;
     float nightSkyLuminance;
+    int   cloudLightSamples;
   } data;
 
   #if defined(COMPOSE)
@@ -80,9 +80,6 @@ glslVertex: |
     layout(set=1, binding=5) uniform sampler3D cloudsNoiseHighSampler;
     layout(set=1, binding=7) uniform sampler2D g_ditherPatternSampler;
     layout(set=1, binding=8) uniform sampler2D g_noiseSampler;
-    layout(set=1, binding=9) uniform sampler2D linearDepth;
-  #else
-    layout(set=1, binding=9) uniform sampler2D linearDepth;
   #endif
   
   void main() 
@@ -139,6 +136,7 @@ glslFragment: |
     float sunShaftsIntensity;
     int   sunShaftsDistance;
     float nightSkyLuminance;
+    int   cloudLightSamples;
   } data;
 
   #if defined(COMPOSE)
@@ -153,16 +151,12 @@ glslFragment: |
     layout(set=1, binding=5) uniform sampler3D cloudsNoiseHighSampler;
     layout(set=1, binding=7) uniform sampler2D g_ditherPatternSampler;
     layout(set=1, binding=8) uniform sampler2D g_noiseSampler;
-    layout(set=1, binding=9) uniform sampler2D linearDepth;  
-  #else
-    layout(set=1, binding=9) uniform sampler2D linearDepth;  
   #endif
   
   layout(location=0) in vec2 fragTexcoord;
   layout(location=0) out vec4 outColor;
   
   #define INTEGRAL_STEPS 8
-  #define INTEGRAL_STEPS_2 128
   
   // Physical and Artistic Constants
   const float earthRadius = 6371000.0f;        // Earth radius in meters
@@ -173,7 +167,7 @@ glslFragment: |
   const float maxHalfFloat = 65504.0f;
   const float bigDistance = 600000.0f;         // Used for max trace distance
   const uint integralSteps = 8u;               // Steps for density integration
-  const uint integralSteps2 = 128u;            // Steps for atmospheric scattering
+  const uint integralSteps2 = 32u;            // Steps for atmospheric scattering
   #if defined(SUN)
   const uint sunTransmittanceSteps = 32u;
   #endif
@@ -332,22 +326,19 @@ glslFragment: |
       tangentAltitude);
   }
   
-  float Density(vec3 a, vec3 b, float H0)
+  vec2 LinearHeightDensity(float heightStart, float heightEnd, float distance)
   {
-    float res = 0.0f;
-    
-    float heightA = PlanetHeight(a);
-    float heightB = PlanetHeight(b);
-    float stepH = (heightB - heightA) / INTEGRAL_STEPS;
-    
-    float step = length(b - a) / INTEGRAL_STEPS;
-    
-    for(uint i = 0; i < INTEGRAL_STEPS; i++)
-    {
-        res += exp(-(heightA + stepH * i)/H0) * step;
-    }
-    
-    return res;
+    // The eight equally spaced samples form a geometric series for both
+    // exponential density profiles. Anchor it at the lowest sample to
+    // keep the ratio <= 1 even for descending rays.
+    const float heightStep = (heightEnd - heightStart) / INTEGRAL_STEPS;
+    const float lowest = min(heightStart, heightStart + heightStep * 7.0f);
+    const vec2 scaleHeight = vec2(7994.0f, 1200.0f);
+    const vec2 ratio = exp(-abs(heightStep) / scaleHeight);
+    const vec2 ratioSquared = ratio * ratio;
+    const vec2 weights = (1.0f + ratio) * (1.0f + ratioSquared) *
+      (1.0f + ratioSquared * ratioSquared);
+    return exp(-lowest / scaleHeight) * (distance / INTEGRAL_STEPS) * weights;
   }
 
   #if defined(SUN)
@@ -589,17 +580,13 @@ glslFragment: |
 
       const vec3 rayleighCoefficient = vec3(3.8e-6, 13.5e-6, 33.1e-6);
       const vec3 mieCoefficient = vec3(22e-6);
-      const float rayleighDensity = Density(
-        position,
-        atmosphereExit,
-        7994.0f);
-      const float mieDensity = Density(
-        position,
-        atmosphereExit,
-        1200.0f);
+      const vec2 density = LinearHeightDensity(
+        PlanetHeight(position),
+        PlanetHeight(atmosphereExit),
+        length(atmosphereExit - position));
       return visibility * exp(
-        -rayleighCoefficient * rayleighDensity -
-        mieCoefficient * 1.1f * mieDensity);
+        -rayleighCoefficient * density.x -
+        mieCoefficient * 1.1f * density.y);
   }
   
   vec3 SkyLighting(vec3 origin, vec3 direction, vec3 lightDirection)
@@ -631,7 +618,7 @@ glslFragment: |
 
      const float Angle = dot(normalize(destination - origin), -lightDirection);
            
-     const vec3 step = (destination - origin) / INTEGRAL_STEPS_2;
+     const vec3 span = destination - origin;
      
      // Constants for PhaseR
      const vec3 B0R = vec3(3.8e-6, 13.5e-6, 33.1e-6);
@@ -641,7 +628,8 @@ glslFragment: |
      const vec3 B0Mie = vec3(22e-6);
      const float H0Mie = 1200.0f;
 
-     const float dStep = length(step);
+     const float spanLength = length(span);
+     const bool descending = destination.y < origin.y;
      
      vec3 resR = vec3(0.0f);
      vec3 resMie = vec3(0.0f);
@@ -663,7 +651,14 @@ glslFragment: |
      
      for(uint i = 0; i < integralSteps2; i++)
      {
-         const vec3 point = origin + step * (float(i) + 0.5f);
+         // Allocate more samples to the dense low-altitude part of rising
+         // rays. Ground-facing rays retain that precision near the far end.
+         const float t0 = float(i) / float(integralSteps2);
+         const float t1 = float(i + 1u) / float(integralSteps2);
+         const float nearT = descending ? 1.0f - (1.0f - t0) * (1.0f - t0) : t0 * t0;
+         const float farT = descending ? 1.0f - (1.0f - t1) * (1.0f - t1) : t1 * t1;
+         const float dStep = spanLength * (farT - nearT);
+         const vec3 point = origin + span * ((nearT + farT) * 0.5f);
          const float h = max(PlanetHeight(point), 0.0f);
          
          const float hr = exp(-h/H0R)  * dStep;
@@ -682,25 +677,10 @@ glslFragment: |
 
          const vec3  toLight = IntersectSphere(point, -lightDirection, 0.0f, atmosphereRadius);
          const float hLight  = max(PlanetHeight(toLight), 0.0f);
-         const float stepToLight = (hLight - h) / INTEGRAL_STEPS;
-         float dStepLight = length(toLight - point) / INTEGRAL_STEPS;
-         float densityLightR = 0.0f;
-         float densityLightMie = 0.0f;
-
-         for(int j = 0; j < INTEGRAL_STEPS; j++)
-         {
-            const float h1 = h + stepToLight * j;
-            
-            if(h1 < 0)
-            {
-                break;
-            }
-            
-            densityLightMie += exp(-h1/H0Mie) * dStepLight;
-            densityLightR  += exp(-h1/H0R)  * dStepLight;
-         }
-        
-        vec3 aggr = exp(-B0R * (densityR + densityLightR) - B0Mie * 1.1f * (densityLightMie + densityMie));
+         const vec2 lightDensity = LinearHeightDensity(
+           h, hLight, length(toLight - point));
+         vec3 aggr = exp(-B0R * (densityR + lightDensity.x) -
+           B0Mie * 1.1f * (densityMie + lightDensity.y));
         resR  += aggr * hr * sunVisibility;
         resMie += aggr * hm * sunVisibility;
     }
@@ -744,237 +724,240 @@ glslFragment: |
     #endif
   }
   
-  float Remap(float value, float minValue, float maxValue, float newMinValue, float newMaxValue)
-  {
-    return newMinValue + (value-minValue) / (maxValue-minValue) * (newMaxValue-newMinValue);
-  }
-
   #if defined(CLOUDS)
   float CloudsGetHeight(vec3 position)
   {
     return clamp((PlanetHeight(position) - cloudsStartHeight) / cloudsThickness, 0, 1);
   }
   
-  float CloudsSampleDensity(vec3 position)
+  struct CloudsDensityFilter
   {
-    position.xz += vec2(0.1, 0.05) * frame.currentTime * 1000;
-    
-    vec3 shift1 = vec3(-0.0021, 0.0017, -0.02f) * frame.currentTime * -0.5;
-    vec3 shift2 = vec3(0.021, 0.017, 0.0f) * frame.currentTime * -0.2;
-    
-    // Implicit derivatives are undefined in this divergent ray-march path and
-    // produced different mip selection on native Vulkan and Metal/MoltenVK.
-    const float cloudsLow = textureLod(cloudsNoiseLowSampler,
-      shift1 + position.xyz / 9000.0f, 0.0f).r;
-    const float cloudsHigh = textureLod(cloudsNoiseHighSampler,
-      shift2 + position.xyz / 1300.0f, 0.0f).r;
+    float weatherLod;
+    float shapeLod;
+    float detailWeight;
+  };
 
-    vec2 uv = position.xz / 409600.0f + vec2(0.2, 0.1);
-
-    vec4 weather = textureLod(cloudsMapSampler, uv, 0.0f);
-
-    float height = CloudsGetHeight(position);
-    
-    float SRb = clamp(Remap(height, 0, 0.07, 0, 1), 0, 1);
-    float SRt = clamp(Remap(height, weather.b * 0.35, weather.b, 1, 0), 0, 1);
-    
-    float SA = SRb * SRt;
-    
-    float DRb = height * clamp(Remap(height, 0, 0.15, 0, 1), 0, 1);
-    float DRt = height * clamp(Remap(height, 0.9, 1, 1, 0), 0, 1);
-    
-    float DA = DRb * DRt * weather.a * 2 * data.cloudsDensity;
-    
-    float SNsample = cloudsLow * 0.85f + cloudsHigh * 0.15f;
-    
-    float WMc = max(weather.r, clamp(data.cloudsCoverage - 0.5, 0, 1) * weather.g * 2);
-    
-    float d = clamp(Remap(SNsample * SA, 1 - data.cloudsCoverage * WMc, 1, 0, 1), 0, 1) * DA;
-    
-    return d;
-  }
-  
-  float CloudsSampleDirectDensity(vec3 position, vec3 dirToSun)
+  float CloudsSampleDensity(vec3 position, CloudsDensityFilter densityFilter)
   {
-    float avrStep = cloudsThickness * 0.01f;
-    float sumDensity = 0.0;
-    
-    for(int i = 0; i < 4; i++)
+    const float height = CloudsGetHeight(position);
+    if(height <= 0.0f || height >= 1.0f)
     {
-        float step = avrStep;
-        
-        if(i == 3)
-        {
-            step = step * 6.0;
-        }
-        
-        position += dirToSun * step;
-        
-        float density = CloudsSampleDensity(position) * step;
-        sumDensity += density;
+      return 0.0f;
     }
-    
-    return sumDensity;
-  } 
-  
-  vec4 CloudsMarching(vec3 origin, vec3 viewDir, vec3 dirToSun, float maxTraceDistance)
+
+    position.xz += vec2(0.1f, 0.05f) * frame.currentTime * 1000.0f;
+    const vec2 uv = position.xz / 409600.0f + vec2(0.2f, 0.1f);
+    const vec4 weather = textureLod(cloudsMapSampler, uv, densityFilter.weatherLod);
+    const float coverage = data.cloudsCoverage * max(weather.r,
+      clamp(data.cloudsCoverage - 0.5f, 0.0f, 1.0f) * weather.g * 2.0f);
+    if(coverage <= 0.0f || height >= weather.b || weather.a <= 0.0f)
+    {
+      return 0.0f;
+    }
+
+    const float shape = clamp(height / 0.07f, 0.0f, 1.0f) *
+      clamp((weather.b - height) / (0.65f * weather.b), 0.0f, 1.0f);
+    // Extra coverage can fill the cloud interior, but must still vanish at the shell boundary.
+    const float threshold = max(1.0f - coverage, 0.0f) + min(1.0f - coverage, 0.0f) * shape;
+    if(shape <= threshold)
+    {
+      return 0.0f;
+    }
+
+    const vec3 lowMotion = vec3(-0.0021f, 0.0017f, -0.02f) * frame.currentTime * -0.5f;
+    const float low = textureLod(cloudsNoiseLowSampler,
+      lowMotion + position / 9000.0f, densityFilter.shapeLod).r * 0.85f;
+    if((low + 0.15f) * shape <= threshold)
+    {
+      return 0.0f;
+    }
+
+    float detail = 0.5f;
+    if(densityFilter.detailWeight > 0.0f)
+    {
+      const vec3 highMotion = vec3(0.021f, 0.017f, 0.0f) * frame.currentTime * -0.2f;
+      const float high = textureLod(cloudsNoiseHighSampler,
+        highMotion + position / 1300.0f, 0.0f).r;
+      detail = mix(detail, high, densityFilter.detailWeight);
+    }
+    const float envelope = height * height * clamp(height / 0.15f, 0.0f, 1.0f) *
+      clamp((1.0f - height) / 0.1f, 0.0f, 1.0f) * weather.a * 2.0f * data.cloudsDensity;
+
+    return clamp(((low + 0.15f * detail) * shape - threshold) / coverage, 0.0f, 1.0f) * envelope;
+  }
+
+  float CloudsSampleDirectDensity(
+    vec3 position, vec3 dirToSun, int nearSamples, CloudsDensityFilter densityFilter)
   {
-    vec3 traceStart;
-    vec3 traceEnd;
+    const float stepSize = cloudsThickness * 0.01f;
+    // Spend the additional samples near the shading point. One midpoint still
+    // covers the longer, outer segment for every setting.
+    const float nearStep = 3.0f / float(nearSamples);
+    float nearDensity = 0.0f;
+    for (int sampleIndex = 0; sampleIndex < nearSamples; ++sampleIndex)
+    {
+      const float distance = (float(sampleIndex) + 0.5f) * nearStep * stepSize;
+      nearDensity += CloudsSampleDensity(position + dirToSun * distance, densityFilter);
+    }
+    const float farDensity = CloudsSampleDensity(position + dirToSun * (6.0f * stepSize), densityFilter);
+    return (nearStep * nearDensity + 6.0f * farDensity) * stepSize;
+  }
+
+  vec4 CloudsMarching(
+    vec3 origin, vec3 viewDir, vec3 dirToSun, float angularFootprint, float maxTraceDistance)
+  {
     vec3 atmosphereOrigin;
     float distanceToAtmosphere;
-    if(!ResolveAtmosphereRayOrigin(
-      origin,
-      viewDir,
-      atmosphereOrigin,
-      distanceToAtmosphere))
+    if(!ResolveAtmosphereRayOrigin(origin, viewDir, atmosphereOrigin, distanceToAtmosphere))
     {
       return vec4(0.0f);
     }
 
     origin = atmosphereOrigin;
-    maxTraceDistance = max(
-      maxTraceDistance - distanceToAtmosphere,
-      0.0f);
-    const float originHeight = PlanetHeight(origin);
-    
-    // Trace inner and outer spheres
-    vec2 cloudsStartIntersections = RaySphereAtAltitude(origin, viewDir, cloudsStartHeight);
-    vec2 cloudsEndIntersections = RaySphereAtAltitude(origin, viewDir, cloudsStartHeight + cloudsThickness);
-    const float planetIntersection = NearestPositiveIntersection(
+    const vec2 outer = RaySphereAtAltitude(origin, viewDir, cloudsStartHeight + cloudsThickness);
+    const vec2 inner = RaySphereAtAltitude(origin, viewDir, cloudsStartHeight);
+    float traceNear = max(outer.x, 0.0f);
+    float traceFar = min(maxTraceDistance - distanceToAtmosphere, outer.y);
+    if(PlanetHeight(origin) < cloudsStartHeight)
+    {
+      traceNear = max(traceNear, inner.y);
+    }
+    else if(inner.x > traceNear)
+    {
+      traceFar = min(traceFar, inner.x);
+    }
+    const float distanceToGround = NearestPositiveIntersection(
       RaySphereAtAltitude(origin, viewDir, 0.0f));
-    const float traceLimit = planetIntersection > 0.0f
-      ? min(maxTraceDistance, planetIntersection)
-      : maxTraceDistance;
-    
-    const float shiftCloudsStart = cloudsStartIntersections.x < 0 ? max(0, cloudsStartIntersections.y) : cloudsStartIntersections.x;
-    const float shiftCloudsEnd = min(traceLimit, cloudsEndIntersections.x < 0 ? max(0, cloudsEndIntersections.y) : cloudsEndIntersections.x);
-    
-    if(shiftCloudsStart >= traceLimit ||
-       (shiftCloudsStart > shiftCloudsEnd && cloudsEndIntersections.x < 0))
+    if(distanceToGround > 0.0f)
     {
-        return vec4(0.0f);
+      traceFar = min(traceFar, distanceToGround);
+    }
+    const float span = traceFar - traceNear;
+    if(span <= 0.0f)
+    {
+      return vec4(0.0f);
     }
 
-    if(originHeight < cloudsStartHeight)
-    {
-        traceStart = origin + viewDir * shiftCloudsStart;
-        traceEnd = origin + viewDir * shiftCloudsEnd;
-    }
-    else if(originHeight > cloudsStartHeight + cloudsThickness)
-    {
-        traceStart = origin + viewDir * shiftCloudsEnd;
-        traceEnd = origin + viewDir * shiftCloudsStart;
-    }
-    else
-    {
-        traceStart = origin;
-        
-        if(shiftCloudsStart == 0)
-        {
-            traceEnd = origin + viewDir * shiftCloudsEnd;
-        }
-        else if(shiftCloudsEnd == 0)
-        {
-            traceEnd = origin + viewDir * shiftCloudsStart;
-        }
-        else
-        {
-            traceEnd = origin + viewDir * min(shiftCloudsStart, shiftCloudsEnd);       
-        }
-    }
-    
-    // We traced the opposite Earth side,
-    // that means there is no clouds on our way
-    if(shiftCloudsStart > bigDistance)
-    {
-        return vec4(0);
-    }
-    
+    // Spend more samples on long, low-elevation rays. The taper keeps the
+    // sample budget continuous as the view crosses between grazing and overhead.
+    // Overcast intervals also perform more lighting samples, so keep a
+    // slightly tighter budget for their grazing rays.
+    const float grazingBudget = mix(104.0f, 94.0f, smoothstep(1.05f, 1.5f, data.cloudsCoverage));
+    const float maxSamples = mix(grazingBudget, 54.0f, smoothstep(0.4f, 0.8f, viewDir.y));
+    const float sampleCount = clamp(span / 260.0f, 1.0f, maxSamples);
+    const int samples = int(ceil(sampleCount));
+    const float stepSize = span / sampleCount;
+    // Keep one phase per ray so adjacent samples represent equal intervals.
+    // Give neighboring rays different phases to keep their volume slices from lining up.
+    const uvec2 pixel = uvec2(gl_FragCoord.xy);
+    const uvec2 block = pixel >> 1u;
+    const uint seed = (block.x + block.y * 65537u) * 747796405u + 2891336453u;
+    const uint scrambled = ((seed >> ((seed >> 28u) + 4u)) ^ seed) * 277803737u;
+    const float rotation = float(((scrambled >> 22u) ^ scrambled) >> 8u) * (1.0f / 16777216.0f);
+    const uint stratum = (pixel.x & 1u) | ((pixel.y & 1u) << 1u);
+    const float sampleOffset = mix(0.35f, 0.65f, fract(rotation + float(stratum) * 0.25f));
+    const vec3 entry = origin + viewDir * traceNear;
+    // A pixel covers a wider patch of the cloud layer at grazing angles.
+    // Filter both that patch and the interval represented by each ray sample.
+    const vec3 layerNormal = normalize(entry + vec3(0.0f, earthRadius, 0.0f));
+    const float cloudDistance = distanceToAtmosphere + traceNear + span * 0.33f;
+    const float pixelFootprint = angularFootprint * cloudDistance /
+      max(abs(dot(layerNormal, viewDir)), 0.15f);
+    const float footprint = max(pixelFootprint, stepSize * 0.55f);
+    const float weatherTexelsPerMeter = float(textureSize(cloudsMapSampler, 0).x) / 409600.0f;
+    const float shapeTexelsPerMeter = float(textureSize(cloudsNoiseLowSampler, 0).x) / 9000.0f;
+    const CloudsDensityFilter densityFilter = CloudsDensityFilter(
+      log2(max(footprint * weatherTexelsPerMeter, 1.0f)),
+      clamp(log2(max(footprint * shapeTexelsPerMeter, 1.0f)), 0.0f, 4.0f),
+      1.0f - smoothstep(180.0f, 900.0f, max(stepSize, pixelFootprint)));
+    const vec3 directSun = max(data.sunIlluminance.xyz, vec3(0.0f)) *
+      DirectSunAtmosphereTransmittance(entry, dirToSun);
+    const bool hasSun = max(max(directSun.r, directSun.g), directSun.b) > 0.000001f;
+    const int orders = clamp(data.scatteringSteps, 0, 10);
+    const int nearLightSamples = clamp(data.cloudLightSamples, 2, 4) - 1;
     const float mu = clamp(dot(viewDir, dirToSun), -1.0f, 1.0f);
-    
-    float dA[10];
-    float dB[10];
-    float phase[10];
-    
-    for(int j = 0; j < data.scatteringSteps; j++)
+    float orderExtinction[10];
+    float orderScattering[10];
+    float orderDensity = 1.0f;
+    float orderIntensity = 1.0f;
+    float phaseScale = 1.0f;
+    if(hasSun)
     {
-       dA[j] = pow(data.scatteringDensity, j);
-       dB[j] = pow(data.scatteringIntensity, j);
-       const float phaseScale = pow(data.scatteringPhase, j);
-       phase[j] = data.phaseInfluence1 * PhaseHenyeyGreenstein(mu, phaseScale * data.eccentrisy1) +
-         data.phaseInfluence2 * PhaseHenyeyGreenstein(mu, phaseScale * data.eccentrisy2);
+      for(int order = 0; order < orders; ++order)
+      {
+        orderExtinction[order] = data.cloudsAttenuation1 * orderDensity;
+        orderScattering[order] = orderIntensity * (
+          data.phaseInfluence1 * PhaseHenyeyGreenstein(mu, phaseScale * data.eccentrisy1) +
+          data.phaseInfluence2 * PhaseHenyeyGreenstein(mu, phaseScale * data.eccentrisy2));
+        orderDensity *= data.scatteringDensity;
+        orderIntensity *= data.scatteringIntensity;
+        phaseScale *= data.scatteringPhase;
+      }
     }
-    
-    const uint StepsHighDetail = 128;
-    const uint StepsLowDetail = 256;
-    
-    vec3 position = traceStart;
-    vec3 colorLow = vec3(0.0);
-    float transmittanceLow = 1.0f;
-    const vec3 directSunIlluminance =
-      max(data.sunIlluminance.xyz, vec3(0.0f)) *
-      DirectSunAtmosphereTransmittance(traceStart, dirToSun);
 
-    float baseStep = 150.0;
-    float density = CloudsSampleDensity(position);
-    float avrStep = mix(baseStep * 2.0, baseStep * 0.5, clamp(density, 0.0, 1.0));
-
-    position = traceStart;
-    
-    for(int i = 0; i < StepsHighDetail + StepsLowDetail; i++)
+    const float extinction = max(data.cloudsAttenuation1, 0.0f);
+    float transmittance = 1.0f;
+    float radiance = 0.0f;
+    float previousDistance = 0.0f;
+    float previousDensity = CloudsSampleDensity(entry, densityFilter);
+    for(int i = 0; i <= samples && previousDistance < span && transmittance > 0.01f; ++i)
     {
-        float density = CloudsSampleDensity(position) * avrStep;
-        if(density > 0)
+      const float distance = i == samples ? span : min(span, (float(i) + sampleOffset) * stepSize);
+      const float intervalLength = distance - previousDistance;
+      const float density = CloudsSampleDensity(entry + viewDir * distance, densityFilter);
+      // Resolve steep changes at a visible cloud boundary without repeating the
+      // extra density sample in empty space or deep inside an opaque cloud.
+      const float opticalDepthVariation = abs(density - previousDensity) * extinction * intervalLength;
+      int substeps = 1;
+      if(transmittance > 0.12f && opticalDepthVariation > 0.07f)
+      {
+        substeps = opticalDepthVariation > 0.25f ? 4 : 2;
+      }
+      const float segmentLength = intervalLength / float(substeps);
+      float leftDensity = previousDensity;
+      for(int segment = 0; segment < substeps && transmittance > 0.01f; ++segment)
+      {
+        const float offset = previousDistance + float(segment) * segmentLength;
+        const float rightDensity = segment + 1 == substeps ? density
+          : CloudsSampleDensity(entry + viewDir * (offset + segmentLength), densityFilter);
+        const float densitySum = leftDensity + rightDensity;
+        const float center = densitySum > 0.0f
+          ? (leftDensity + 2.0f * rightDensity) / (3.0f * densitySum)
+          : 0.5f;
+        const float opticalDepth = 0.5f * densitySum * segmentLength;
+        leftDensity = rightDensity;
+        if(opticalDepth <= 0.0f)
         {
-            // Scattering orders share the same sample-to-sun optical depth.
-            // Their density, intensity and phase factors are applied below.
-            const float sunDensity = CloudsSampleDirectDensity(position, dirToSun);
-            const float sunVisibility = SunVisibility(position, dirToSun);
-            const float m3 = data.cloudsAttenuation2 * density;
-            for(int j = 0; j < data.scatteringSteps; j++)
-            {
-                float m2 = exp(-dA[j] * data.cloudsAttenuation1 * sunDensity);
-                if(sunVisibility > 0.0f)
-                {
-                    colorLow += sunVisibility * dB[j] *
-                      phase[j] * m2 * m3 * transmittanceLow;
-                }
-                
-            }
-
-            // Multiple-scattering orders alter in-scattered radiance, not the
-            // primary view-ray extinction. Applying extinction per order made
-            // cloud opacity depend on the quality setting.
-            transmittanceLow *= exp(
-              -data.cloudsAttenuation1 * density);
+          continue;
         }
-        
-        position += viewDir * avrStep;
-        float height = PlanetHeight(position);
-
-        // Early out if fully opaque or out of bounds
-        if(transmittanceLow < 0.01 ||
-           height > cloudsStartHeight + cloudsThickness ||
-           height < cloudsStartHeight ||
-           length(position - traceStart) > maxTraceDistance)
+        const vec3 position = entry + viewDir * (offset + center * segmentLength);
+        const float tau = extinction * opticalDepth;
+        const float segmentTransmittance = exp(-tau);
+        const float visibility = hasSun ? SunVisibility(position, dirToSun) : 0.0f;
+        if(visibility > 0.0f)
         {
-            break;
+          const float lightDepth = CloudsSampleDirectDensity(position, dirToSun, nearLightSamples, densityFilter);
+          float scattering = 0.0f;
+          for(int order = 0; order < orders; ++order)
+          {
+            scattering += orderScattering[order] * exp(-orderExtinction[order] * lightDepth);
+          }
+          // Integrate Beer–Lambert attenuation within the segment.
+          const float integratedDensity = tau < 0.001f
+            ? opticalDepth * (1.0f - 0.5f * tau + tau * tau / 6.0f)
+            : (1.0f - segmentTransmittance) / extinction;
+          radiance += visibility * scattering * data.cloudsAttenuation2 *
+            integratedDensity * transmittance;
         }
-        if(i >= StepsHighDetail)
-        {
-            avrStep += 4;
-        }
+        transmittance *= segmentTransmittance;
+      }
+      previousDistance = distance;
+      previousDensity = density;
     }
-   
-    vec4 finalColor = vec4(
-      min(
-        data.cloudScatteringScale * directSunIlluminance * colorLow,
-        vec3(maxHalfFloat)),
-      1.0 - transmittanceLow);
-    return finalColor;
+    return vec4(min(data.cloudScatteringScale * directSun * radiance,
+      vec3(maxHalfFloat)), 1.0f - transmittance);
   }
-  
+
   #endif
   
   void BuildSunBasis(vec3 dirToSun, out vec3 right, out vec3 up)
@@ -1002,7 +985,7 @@ glslFragment: |
        
        dirWorldSpace.xyz = ScreenSpaceToViewSpace(uv, 1.0f, frame.invProjection).xyz;
        dirWorldSpace.z *= -1;
-       dirWorldSpace = normalize(inverse(frame.view) * dirWorldSpace);
+       dirWorldSpace = vec4(normalize(transpose(mat3(frame.view)) * dirWorldSpace.xyz), 0.0f);
         
        outColor.xyz = texture(skySampler, fragTexcoord).xyz; 
 
@@ -1013,13 +996,13 @@ glslFragment: |
        float dx = dot(dirWorldSpace.xyz - dirToSun, right);
        float dy = dot(dirWorldSpace.xyz - dirToSun, up);
        
-       const float angle = atan(dot(cross(dirWorldSpace.xyz, dirToSun), up), dot(dirWorldSpace.xyz, dirToSun));
+       const bool facesSun = dot(dirWorldSpace.xyz, dirToSun) > 0.0f;
             
        if(dx > -sunAngularRadius && 
           dy > -sunAngularRadius && 
           dx < sunAngularRadius && 
           dy < sunAngularRadius && 
-          abs(angle) < PI * 0.5)
+          facesSun)
        {
          vec2 sunUv = ((vec2(dx, dy) / sunAngularRadius) + 1.0f) / 2.0f;
          sunUv.y = 1 - sunUv.y;
@@ -1044,36 +1027,23 @@ glslFragment: |
           return;
       }
 
+      vec2 uv = fragTexcoord.xy;
+      uv.y = 1 - uv.y;
+      dirWorldSpace.xyz = ScreenSpaceToViewSpace(uv, 1.0f, frame.invProjection).xyz;
+      dirWorldSpace.z *= -1;
+      const vec3 viewDir = normalize(transpose(mat3(frame.view)) * dirWorldSpace.xyz);
+      // Evaluate derivatives before dithering or horizon culling makes the quad divergent.
+      const float angularFootprint = max(length(dFdx(viewDir)), length(dFdy(viewDir)));
+
       #if defined(DITHER)
        vec2 ditherUv = vec2(mod(gl_FragCoord.x, 4), mod(gl_FragCoord.y, 4)) / 4.0f;
-       
        float dither = mod(round(texture(g_ditherPatternSampler, ditherUv).r * 255), 4);
        if(dither != mod(PushConstants.ditherPattern, 4))
        {
            discard;
        }
       #endif
-      
-      float linearDepth = abs(texture(linearDepth, fragTexcoord.xy).r);
-      #if defined(DISCARD_BY_DEPTH)
-       if(linearDepth < 20000.0f)
-       {
-          discard;
-       }
-      #endif
 
-       vec2 uv = fragTexcoord.xy;
-       uv.y = 1 - uv.y;
-       
-       dirWorldSpace.xyz = ScreenSpaceToViewSpace(uv, 1.0f, frame.invProjection).xyz;
-       dirWorldSpace.z *= -1;
-       dirWorldSpace = normalize(inverse(frame.view) * dirWorldSpace);
-        
-       const vec3 skyRadiance = max(
-         texture(skySampler, fragTexcoord).xyz,
-         vec3(0.0f));
-
-       vec3 viewDir = normalize(dirWorldSpace.xyz);
        float horizon = 1.0f;
        
        horizon -= exp(-abs(dot(viewDir, vec3(0.0, 1.0, 0.0))) * data.fog);
@@ -1081,19 +1051,29 @@ glslFragment: |
        horizon += 1 - clamp((cloudsStartHeight - PlanetHeight(origin)) / 500, 0, 1);
        horizon = clamp(horizon, 0, 1);
        
-       float maxTraceDistance = abs(linearDepth - frame.cameraZNearZFar.y) < 1.0f ? bigDistance : linearDepth;
+       if(horizon <= cloudsVisibilityEpsilon)
+       {
+         outColor = vec4(0.0f);
+         return;
+       }
 
+       // Fill the background independently of the depth in partially covered pixels.
        const vec4 rawClouds = CloudsMarching(
          origin,
          viewDir,
          dirToSun,
-         maxTraceDistance);
+         angularFootprint,
+         bigDistance);
        const float opacity = clamp(rawClouds.a * horizon, 0.0f, 1.0f);
        if(opacity <= cloudsVisibilityEpsilon)
        {
            outColor = vec4(0.0f);
            return;
        }
+
+       const vec3 skyRadiance = max(
+         texture(skySampler, fragTexcoord).xyz,
+         vec3(0.0f));
 
        // CloudsMarching integrates direct radiance in premultiplied form.
        // Approximate hemispherical skylight with a bounded artistic weight and
@@ -1145,14 +1125,6 @@ glslFragment: |
     #else
         vec2 uv = fragTexcoord.xy;
         uv.y = 1 - uv.y;
-      
-      #if defined(DISCARD_BY_DEPTH)
-        float linearDepth = abs(texture(linearDepth, uv).r);
-        if(linearDepth < 20000.0f)
-        {
-           discard;
-        }
-      #endif
       
         dirWorldSpace.xyz = ScreenSpaceToViewSpace(fragTexcoord.xy, 1.0f, frame.invProjection).xyz;
         dirWorldSpace.z *= -1;

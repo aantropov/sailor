@@ -225,7 +225,7 @@ bool YAML::convert<GraphicsQualityProfile>::decode(const Node& node, GraphicsQua
 	profile.m_distantShadowDistance = 0.0f;
 	DeserializeReflected(node, profile);
 	RequireSetting(profile.m_shadowCascadeCount >= 1u && profile.m_shadowCascadeCount <= MaxShadowCascades,
-		"shadowCascadeCount", "must be in the range [1, 4]");
+		"shadowCascadeCount", "must be in the range [1, 5]");
 	const auto cascades = node["shadowCascadeResolutions"];
 	RequireSetting(cascades.IsSequence() && cascades.size() == profile.m_shadowCascadeCount,
 		"shadowCascadeResolutions", "length must match shadowCascadeCount");

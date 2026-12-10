@@ -1,4 +1,6 @@
 #include "ECS/LightingECS.h"
+#include "AssetRegistry/Material/MaterialImporter.h"
+#include "AssetRegistry/Texture/TextureImporter.h"
 #include "ECS/LightingECSInternal.h"
 #include "FrameGraph/ShadowPrepassNode.h"
 #include "RHI/DebugContext.h"
@@ -8,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <utility>
 
 using namespace Sailor;
@@ -22,7 +25,8 @@ bool CSMLightState::CanReuse(uint32_t componentIndex,
 	const TSharedPtr<const TVector<RHI::RHISceneVersionPtr>>& sceneVersions,
 	const Math::Frustum& shadowFrustum,
 	const RHI::RHISubmissionCompletionTokenPtr& currentSubmissionToken,
-	uint64_t animationRevision) const
+	uint64_t animationRevision,
+	bool bCachedCastersOnly) const
 {
 	if (m_componentIndex != componentIndex || m_shadowType != shadowType ||
 		!Math::AreExactlyEqual(m_lightMatrix, lightMatrix) || !m_submissionToken ||
@@ -46,7 +50,7 @@ bool CSMLightState::CanReuse(uint32_t componentIndex,
 	{
 		return false;
 	}
-	if (m_sceneRevision == sceneRevision)
+	if (!bCachedCastersOnly && m_sceneRevision == sceneRevision)
 	{
 		return true;
 	}
@@ -67,12 +71,59 @@ bool CSMLightState::CanReuse(uint32_t componentIndex,
 		{
 			continue;
 		}
-		if (!previous || !current || current->HasShadowChangesIntersecting(*previous, shadowFrustum))
+		if (!previous || !current || current->HasShadowChangesIntersecting(*previous, shadowFrustum, bCachedCastersOnly))
 		{
 			return false;
 		}
 	}
 
+	return true;
+}
+
+bool CSMLightState::HasMatchingShadowLods(
+	const TVector<RHI::RHIVisibleShadowCaster>& casters,
+	const glm::mat4& view,
+	const glm::mat4& projection,
+	const glm::vec3& position) const
+{
+	for (const auto& caster : casters)
+	{
+		const auto& resource = *caster.m_resource;
+		if (!resource.m_bShadowDependsOnCamera)
+		{
+			continue;
+		}
+		if (resource.m_bShadowNeedsExactCamera || !resource.m_proxy.m_instancedGroups.IsEmpty())
+		{
+			return false;
+		}
+
+		const auto& policy = resource.m_proxy.m_lodPolicy;
+		if (policy.m_maxLod == 0u || policy.m_minLod == policy.m_maxLod)
+		{
+			continue;
+		}
+		const auto& bounds = caster.GetWorldBounds();
+		const bool bUsesCoverage = policy.m_cameraDistanceThresholds.IsEmpty();
+		const float previousCoverage = bUsesCoverage ?
+			RHI::CalculateScreenCoverage(bounds, m_lodView, m_lodProjection) : 1.0f;
+		const float coverage = bUsesCoverage ?
+			RHI::CalculateScreenCoverage(bounds, view, projection) : 1.0f;
+		const float previousDistance = bUsesCoverage ? 0.0f :
+			glm::distance(m_lodPosition, glm::clamp(m_lodPosition, bounds.m_min, bounds.m_max));
+		const float distance = bUsesCoverage ? 0.0f :
+			glm::distance(position, glm::clamp(position, bounds.m_min, bounds.m_max));
+
+		for (const auto& mesh : caster.GetSource()->m_meshes)
+		{
+			const uint32_t count = mesh.m_mesh ? mesh.m_mesh->GetNumLods() : 0u;
+			if (count > 1u && policy.Resolve(previousCoverage, previousDistance, count) !=
+				policy.Resolve(coverage, distance, count))
+			{
+				return false;
+			}
+		}
+	}
 	return true;
 }
 
@@ -87,12 +138,39 @@ void LightingECS::PrepareCSMPasses(const RHI::RHISceneViewPtr& sceneView,
 {
 	SAILOR_PROFILE_FUNCTION();
 
-	outUpdateShadowMaps.Reserve(outUpdateShadowMaps.Num() + NumCascades);
 	const auto casterSceneVersions = sceneView->GetRetainedSceneVersions();
 	const size_t lodCameraRevision = CalculateShadowLodCameraRevision(cameraData);
 	const auto submissionToken = sceneView->GetOrCreateSubmissionCompletionToken();
-	auto& csmSnapshots = flightResources.m_csmSnapshots;
 	const auto& graphicsProfile = App::GetActiveGraphicsSettings();
+	auto& driver = RHI::Renderer::GetDriver();
+
+	const uint32_t numCascades = std::clamp(graphicsProfile.m_shadowCascadeCount, 1u, NumCascades);
+	const bool bPersistentView = sceneView->m_firstShadowCamera == 0u ||
+		snapshotIndex / numCascades < sceneView->m_firstShadowCamera;
+	auto& snapshots = flightResources.m_csmSnapshots;
+	std::array<glm::mat4, NumCascades> retainedProjections;
+	retainedProjections.fill(glm::mat4(0.0f));
+	size_t cascadeSettingsRevision = 0u;
+	HashCombine(cascadeSettingsRevision, numCascades, graphicsProfile.m_shadowDistance,
+		graphicsProfile.m_distantShadowDistance, cameraData.GetAspect(), cameraData.GetFov(),
+		cameraData.GetZNear(), cameraData.GetZFar());
+	for (uint32_t cascade = 0u; cascade < numCascades; ++cascade)
+	{
+		HashCombine(cascadeSettingsRevision, graphicsProfile.GetShadowCascadeResolution(cascade));
+	}
+	if (bPersistentView)
+	{
+		for (uint32_t cascade = 0u; cascade < numCascades && snapshotIndex + cascade < snapshots.Num(); ++cascade)
+		{
+			const auto& previous = snapshots[snapshotIndex + cascade];
+			if (previous.m_shadowMap && previous.m_componentIndex == directionalLight.m_index &&
+				previous.m_cascadeSettingsRevision == cascadeSettingsRevision &&
+				Math::AreExactlyEqual(previous.m_cascadeLightView, directionalLight.m_lightMatrix))
+			{
+				retainedProjections[cascade] = previous.m_cascadeProjection;
+			}
+		}
+	}
 
 	Math::AABB worldCasterBounds;
 	for (const auto& version : sceneView->m_sceneVersions)
@@ -102,225 +180,247 @@ void LightingECS::PrepareCSMPasses(const RHI::RHISceneViewPtr& sceneView,
 			worldCasterBounds.Extend(version->m_staticShadowCasterBounds);
 		}
 	}
-
 	ShadowPrepassNode::CalculateLightProjectionForCascades(directionalLight.m_lightMatrix,
-		cameraTransform.Matrix(),
-		cameraData.GetAspect(),
-		cameraData.GetFov(),
-		cameraData.GetZNear(),
-		cameraData.GetZFar(),
-		m_shadows.m_cascadeProjectionScratch, worldCasterBounds);
-	const auto& lightCascadesMatrices = m_shadows.m_cascadeProjectionScratch;
-	const uint32_t numCascades =
-		static_cast<uint32_t>((std::min)(lightCascadesMatrices.Num(), static_cast<size_t>(NumCascades)));
+		cameraTransform.Matrix(), cameraData.GetAspect(), cameraData.GetFov(),
+		cameraData.GetZNear(), cameraData.GetZFar(), m_shadows.m_cascadeProjectionScratch, worldCasterBounds,
+		retainedProjections);
 
-	std::array<Math::Frustum, NumCascades> frustums{};
-	std::array<glm::mat4, NumCascades> lightMatrices{};
-	std::array<uint8_t, NumCascades> cascadeNeedsUpdate{};
-	const bool bForceCustomDepthShadowUpdate = sceneView->m_bHasCustomDepthShadowCasters;
-	bool bCanReuseAllCascades = true;
-	for (uint32_t cascadeIndex = 0; cascadeIndex < numCascades; ++cascadeIndex)
+	const auto& projections = m_shadows.m_cascadeProjectionScratch;
+	size_t resourceRevision = Material::GetGlobalContentRevision();
+	if (bPersistentView)
 	{
-		lightMatrices[cascadeIndex] = lightCascadesMatrices[cascadeIndex] * directionalLight.m_lightMatrix;
-		frustums[cascadeIndex].ExtractFrustumPlanes(lightMatrices[cascadeIndex]);
-		const RHI::EShadowType shadowType =
-			cascadeIndex > 0 ? RHI::EShadowType::PCF : directionalLight.m_shadowType;
-		const uint32_t currentSnapshotIndex = snapshotIndex + cascadeIndex;
-		const bool bCanReuseCascade = !bForceCustomDepthShadowUpdate && currentSnapshotIndex < csmSnapshots.Num() &&
-									  currentSnapshotIndex < flightResources.m_csmShadowMaps.Num() &&
-									  flightResources.m_csmShadowMaps[currentSnapshotIndex] &&
-									  csmSnapshots[currentSnapshotIndex].m_shadowMap ==
-										  flightResources.m_csmShadowMaps[currentSnapshotIndex] &&
-									  csmSnapshots[currentSnapshotIndex].CanReuse(directionalLight.m_index,
-										  shadowType,
-										  lightMatrices[cascadeIndex],
-										  lodCameraRevision,
-										  sceneView->m_shadowCastersRevision,
-										  casterSceneVersions,
-										  frustums[cascadeIndex],
-										  submissionToken,
-										  sceneView->m_animationRevision);
-		cascadeNeedsUpdate[cascadeIndex] = bCanReuseCascade ? 0u : 1u;
-		bCanReuseAllCascades &= bCanReuseCascade;
-	}
-
-	if (bCanReuseAllCascades)
-	{
-		for (uint32_t cascadeIndex = 0u; cascadeIndex < numCascades; ++cascadeIndex)
+		if (const auto textures = App::GetSubmodule<TextureImporter>())
 		{
-			auto& cached = csmSnapshots[snapshotIndex + cascadeIndex];
-			cached.m_sceneRevision = sceneView->m_shadowCastersRevision;
-			cached.m_animationRevision = sceneView->m_animationRevision;
-			cached.m_casterSceneVersions = casterSceneVersions;
-			if (cached.m_shadowMap && m_shadows.m_csmMaps[cascadeIndex] != cached.m_shadowMap)
+			HashCombine(resourceRevision, textures->GetTextureSamplersSnapshot({}).m_descriptorRevision);
+		}
+		HashCombine(resourceRevision, graphicsProfile.m_shadowBias, graphicsProfile.m_lodBias);
+	}
+	const size_t endSnapshot = snapshotIndex + numCascades;
+	auto& cachedMaps = flightResources.m_csmShadowMaps;
+	auto& overlayTargets = flightResources.m_csmOverlayTargets;
+	if (snapshots.Num() < endSnapshot)
+	{
+		snapshots.Resize(endSnapshot);
+		cachedMaps.Resize(endSnapshot);
+		overlayTargets.Resize(endSnapshot);
+	}
+	outUpdateShadowMaps.Reserve(outUpdateShadowMaps.Num() + numCascades * (bPersistentView ? 2u : 1u));
+
+	const auto bindOutput = [&](uint32_t cascadeIndex, const RHI::RHIRenderTargetPtr& output)
+	{
+		if (m_shadows.m_csmMaps[cascadeIndex] != output)
+		{
+			m_shadows.m_csmMaps[cascadeIndex] = output;
+			m_shadows.m_textures[cascadeIndex] = output ? output : m_shadows.m_defaultMap;
+			m_shadows.m_bBindingsDirty = true;
+		}
+	};
+	const auto releaseTarget = [&](RHI::RHIRenderTargetPtr& target)
+	{
+		const float mb = CalculateCsmShadowMapMemoryMb(target);
+		m_shadows.m_csmMapsMb = (std::max)(0.0f, m_shadows.m_csmMapsMb - mb);
+		m_shadows.m_mapsMb = (std::max)(0.0f, m_shadows.m_mapsMb - mb);
+		target.Clear();
+	};
+
+	for (uint32_t k = 0u; k < numCascades; ++k, ++snapshotIndex)
+	{
+		const glm::mat4 lightMatrix = projections[k] * directionalLight.m_lightMatrix;
+		const Math::Frustum frustum(lightMatrix);
+		const auto shadowType = k == 0u ? directionalLight.m_shadowType : RHI::EShadowType::PCF;
+		const bool bEvsm = shadowType == RHI::EShadowType::EVSM;
+		const auto format = GetCsmShadowMapFormat(shadowType);
+		const glm::ivec2 extent(graphicsProfile.GetShadowCascadeResolution(k));
+		auto& snapshot = snapshots[snapshotIndex];
+		auto& cacheColor = cachedMaps[snapshotIndex];
+		auto& overlay = overlayTargets[snapshotIndex];
+
+		const auto colorUsage = RHI::ETextureUsageBit::ColorAttachment_Bit |
+			RHI::ETextureUsageBit::TextureTransferSrc_Bit | RHI::ETextureUsageBit::TextureTransferDst_Bit |
+			RHI::ETextureUsageBit::Sampled_Bit;
+		const auto depthUsage = RHI::ETextureUsageBit::DepthStencilAttachment_Bit |
+			RHI::ETextureUsageBit::TextureTransferSrc_Bit;
+		const auto ensureTarget = [&](RHI::RHIRenderTargetPtr& target, RHI::EFormat targetFormat,
+			RHI::ETextureUsageFlags usage, RHI::ETextureFiltration filtration, const char* name)
+		{
+			if (target && (target->GetFormat() != targetFormat || target->GetExtent() != extent))
 			{
-				m_shadows.m_csmMaps[cascadeIndex] = cached.m_shadowMap;
-				m_shadows.m_textures[cascadeIndex] = cached.m_shadowMap;
-				m_shadows.m_bBindingsDirty = true;
+				releaseTarget(target);
 			}
-		}
-		snapshotIndex += numCascades;
-		return;
-	}
-
-	const glm::mat4 broadLightMatrix =
-		ShadowPrepassNode::CalculateLightProjectionMatrix(directionalLight.m_lightMatrix,
-			cameraTransform.Matrix(),
-			cameraData.GetAspect(),
-			cameraData.GetFov(),
-			cameraData.GetZNear(),
-			(std::min)(cameraData.GetZFar(), App::GetActiveGraphicsSettings().GetShadowDistance()),
-			10.0f,
-			glm::ivec2(0),
-			ShadowCasterDepthExtension, worldCasterBounds) *
-		directionalLight.m_lightMatrix;
-	Math::Frustum broadFrustum;
-	broadFrustum.ExtractFrustumPlanes(broadLightMatrix);
-	sceneView->TraceShadowCasters(broadFrustum, m_shadows.m_csmBroadCastersScratch);
-	const auto& shadowCasters = m_shadows.m_csmBroadCastersScratch;
-	std::array<Tasks::TaskPtr<TVector<RHI::RHIVisibleShadowCaster>>, NumCascades> cascadeCasterTasks{};
-	for (uint32_t cascadeIndex = 0; cascadeIndex < numCascades; ++cascadeIndex)
-	{
-		if (cascadeNeedsUpdate[cascadeIndex] == 0u)
-		{
-			continue;
-		}
-		auto task = Tasks::CreateTask<TVector<RHI::RHIVisibleShadowCaster>>(
-			"LightingECS:Build CSM Cascade"_h,
-			[&shadowCasters, &frustums, cascadeIndex]()
+			if (!target)
 			{
-				TVector<RHI::RHIVisibleShadowCaster> casters;
-				casters.Reserve(shadowCasters.Num());
-				for (const auto& caster : shadowCasters)
+				target = driver->CreateRenderTarget(extent, 1, targetFormat, filtration,
+					RHI::ETextureClamping::Clamp, usage);
+				if (target)
 				{
-					if (caster.GetSource() && frustums[cascadeIndex].OverlapsAABB(caster.GetWorldBounds()))
-					{
-						casters.Add(caster);
-					}
+					char debugName[112];
+					sprintf_s(debugName, sizeof(debugName), "CSM %s Flight %u Snapshot %u Cascade %u",
+						name, flightSlot, snapshotIndex, k);
+					driver->SetDebugName(target, debugName);
+					const float mb = CalculateCsmShadowMapMemoryMb(target);
+					m_shadows.m_csmMapsMb += mb;
+					m_shadows.m_mapsMb += mb;
 				}
-				return casters;
-			},
-			EThreadType::Worker);
-		task->Run();
-		cascadeCasterTasks[cascadeIndex] = std::move(task);
-	}
-
-	for (uint32_t k = 0; k < numCascades; ++k)
-	{
-		if (cascadeNeedsUpdate[k] == 0u)
-		{
-			auto& cached = csmSnapshots[snapshotIndex];
-			cached.m_sceneRevision = sceneView->m_shadowCastersRevision;
-			cached.m_animationRevision = sceneView->m_animationRevision;
-			cached.m_casterSceneVersions = casterSceneVersions;
-			if (cached.m_shadowMap && m_shadows.m_csmMaps[k] != cached.m_shadowMap)
-			{
-				m_shadows.m_csmMaps[k] = cached.m_shadowMap;
-				m_shadows.m_textures[k] = cached.m_shadowMap;
-				m_shadows.m_bBindingsDirty = true;
 			}
-			++snapshotIndex;
+			return target.IsValid();
+		};
+		const auto filtration = bEvsm ? RHI::ETextureFiltration::Linear : RHI::ETextureFiltration::Nearest;
+		if (!ensureTarget(cacheColor, format, colorUsage, filtration, "cached color"))
+		{
+			snapshot = {};
+			snapshot.m_lightMatrix = lightMatrix;
+			bindOutput(k, {});
 			continue;
 		}
 
-		cascadeCasterTasks[k]->Wait();
-		RHI::RHIUpdateShadowMapCommand cascade;
-		cascade.m_lightMatrix = lightMatrices[k];
-		cascade.m_lighMatrixIndex = k;
-		cascade.m_blurRadius = ShadowCascadeBlur[k];
-		cascade.m_shadowType = k > 0 ? RHI::EShadowType::PCF : directionalLight.m_shadowType;
-		cascade.m_meshList = std::move(cascadeCasterTasks[k]->m_result);
-		CSMLightState snapshot{};
-		snapshot.m_componentIndex = directionalLight.m_index;
-		snapshot.m_shadowType = cascade.m_shadowType;
-		snapshot.m_lightMatrix = lightMatrices[k];
-		snapshot.m_lodCameraRevision = lodCameraRevision;
-		snapshot.m_sceneRevision = sceneView->m_shadowCastersRevision;
-		snapshot.m_animationRevision = sceneView->m_animationRevision;
-		snapshot.m_casterSceneVersions = casterSceneVersions;
-		ResolveShadowCasterUpdatePolicy(
-			cascade.m_meshList, snapshot.m_bContainsDynamicCasters, snapshot.m_bContainsAnimatedCasters,
-			snapshot.m_bContainsCameraLodCasters);
+		// Populate the static layer as soon as a persistent view needs a new
+		// projection. Moving casters are drawn only over that completed layer.
+		RHI::RHIUpdateShadowMapCommand composite;
+		if (bPersistentView)
+		{
+			sceneView->TraceShadowCasters(frustum, composite.m_meshList, RHI::EShadowCasterLayer::Overlay);
+		}
+		const bool bHasOverlay = !composite.m_meshList.IsEmpty();
+		const auto depthBuffer = bHasOverlay ? driver->GetDepthBuffer() : RHI::RHIRenderTargetPtr{};
+		const bool bSplit = depthBuffer &&
+			ensureTarget(overlay.m_cachedDepth, depthBuffer->GetFormat(), depthUsage,
+				RHI::ETextureFiltration::Nearest, "cached depth") &&
+			ensureTarget(overlay.m_composite, format, colorUsage, filtration, "resolved color");
+		if (!bHasOverlay && overlay.m_composite &&
+			(overlay.m_composite->GetFormat() != format || overlay.m_composite->GetExtent() != extent))
+		{
+			releaseTarget(overlay.m_composite);
+			releaseTarget(overlay.m_cachedDepth);
+		}
 
-		const bool bEvsmCascade = cascade.m_shadowType == RHI::EShadowType::EVSM;
-		const glm::ivec2 shadowMapExtent(graphicsProfile.GetShadowCascadeResolution(k));
-		const RHI::EFormat shadowMapFormat = GetCsmShadowMapFormat(cascade.m_shadowType);
-		if (flightResources.m_csmShadowMaps.Num() <= snapshotIndex)
+		const auto initPass = [&](RHI::RHIUpdateShadowMapCommand& pass)
 		{
-			flightResources.m_csmShadowMaps.Resize(static_cast<size_t>(snapshotIndex) + 1u);
+			pass.m_lightMatrix = lightMatrix;
+			pass.m_lighMatrixIndex = k;
+			pass.m_shadowType = shadowType;
+			pass.m_blurRadius = ShadowCascadeBlur[k];
+		};
+		const bool bDrawAllCasters = !bPersistentView || (bHasOverlay && !bSplit);
+		// An unfiltered PCF base can be sampled directly when the overlay empties.
+		// Keep its depth so returning casters can reuse the same static raster.
+		const bool bKeepCachedDepth = bPersistentView && !bHasOverlay && !bEvsm &&
+			snapshot.m_cachedDepthAttachment == overlay.m_cachedDepth;
+		const auto cachedDepth = bSplit || bKeepCachedDepth ?
+			overlay.m_cachedDepth : RHI::RHIRenderTargetPtr{};
+		const bool bLodCameraChanged = snapshot.m_bContainsCameraLodCasters &&
+			snapshot.m_lodCameraRevision != lodCameraRevision;
+		bool bReuse = !bDrawAllCasters && snapshot.m_shadowMap == cacheColor &&
+			snapshot.m_cachedDepthAttachment == cachedDepth && snapshot.m_resourceRevision == resourceRevision &&
+			(!bLodCameraChanged || !snapshot.m_bRequiresExactLodCamera) &&
+			snapshot.CanReuse(directionalLight.m_index, shadowType, lightMatrix, snapshot.m_lodCameraRevision,
+				sceneView->m_shadowCastersRevision, casterSceneVersions, frustum, submissionToken,
+				sceneView->m_animationRevision, true);
+		const bool bOuterCascade = k > 0u && k + 2u >= numCascades &&
+			graphicsProfile.m_distantShadowDistance > graphicsProfile.m_shadowDistance;
+		const auto& lodView = cameraData.GetViewMatrix();
+		const auto& lodProjection = cameraData.GetProjectionMatrix();
+		const glm::vec3 lodPosition(cameraTransform.m_position);
+		bool bRetainLodAnchor = false;
+		if (bOuterCascade && bReuse && bLodCameraChanged &&
+			Math::AreExactlyEqual(snapshot.m_lodProjection, lodProjection))
+		{
+			// A retained distant projection can keep its static silhouette
+			// across small camera changes near an authored LOD threshold.
+			const auto& projection = projections[k];
+			const glm::vec2 worldTexelSize = 2.0f /
+				(glm::vec2(projection[0][0], projection[1][1]) * glm::vec2(extent));
+			const float maxOffset = glm::clamp(8.0f * glm::max(worldTexelSize.x, worldTexelSize.y), 0.25f, 8.0f);
+			const glm::vec3 currentDirection(lodView[0].z, lodView[1].z, lodView[2].z);
+			const auto& anchorView = snapshot.m_lodView;
+			const glm::vec3 anchorDirection(anchorView[0].z, anchorView[1].z, anchorView[2].z);
+			const glm::vec3 offset = lodPosition - snapshot.m_lodPosition;
+			bRetainLodAnchor = glm::dot(offset, offset) <= maxOffset * maxOffset &&
+				glm::dot(currentDirection, anchorDirection) >= std::cos(glm::radians(4.0f));
 		}
-		auto& writableShadowMap = flightResources.m_csmShadowMaps[snapshotIndex];
-		if (writableShadowMap && (writableShadowMap->GetFormat() != shadowMapFormat ||
-									 writableShadowMap->GetExtent().x != shadowMapExtent.x ||
-									 writableShadowMap->GetExtent().y != shadowMapExtent.y))
+		RHI::RHIUpdateShadowMapCommand cachedPass;
+		const bool bCompareLods = bReuse && bLodCameraChanged && !bRetainLodAnchor;
+		if (bCompareLods)
 		{
-			const auto staleShadowMap = writableShadowMap;
-			const float staleMemoryMb = CalculateCsmShadowMapMemoryMb(staleShadowMap);
-			m_shadows.m_csmMapsMb = (std::max)(0.0f, m_shadows.m_csmMapsMb - staleMemoryMb);
-			m_shadows.m_mapsMb = (std::max)(0.0f, m_shadows.m_mapsMb - staleMemoryMb);
-			if (m_shadows.m_csmMaps[k] == staleShadowMap)
-			{
-				m_shadows.m_csmMaps[k].Clear();
-			}
-			if (m_shadows.m_textures[k] == staleShadowMap)
-			{
-				m_shadows.m_textures[k] = m_shadows.m_defaultMap;
-				m_shadows.m_bBindingsDirty = true;
-			}
-			writableShadowMap.Clear();
+			// Keep the static raster while camera movement selects the same geometry.
+			sceneView->TraceShadowCasters(frustum, cachedPass.m_meshList, RHI::EShadowCasterLayer::Cached);
+			bReuse = snapshot.HasMatchingShadowLods(cachedPass.m_meshList, lodView, lodProjection, lodPosition);
 		}
-		if (!writableShadowMap)
+		if (bReuse)
 		{
-			const auto usage = RHI::ETextureUsageBit::ColorAttachment_Bit |
-							   RHI::ETextureUsageBit::TextureTransferSrc_Bit |
-							   RHI::ETextureUsageBit::TextureTransferDst_Bit | RHI::ETextureUsageBit::Sampled_Bit;
-			writableShadowMap = RHI::Renderer::GetDriver()->CreateRenderTarget(shadowMapExtent,
-				1,
-				shadowMapFormat,
-				bEvsmCascade ? RHI::ETextureFiltration::Linear : RHI::ETextureFiltration::Nearest,
-				RHI::ETextureClamping::Clamp,
-				usage);
-			if (writableShadowMap)
-			{
-				const float shadowMapMemoryMb = CalculateCsmShadowMapMemoryMb(writableShadowMap);
-				m_shadows.m_csmMapsMb += shadowMapMemoryMb;
-				m_shadows.m_mapsMb += shadowMapMemoryMb;
-			}
-		}
-		if (!writableShadowMap)
-		{
-			++snapshotIndex;
-			continue;
-		}
-		char csmDebugName[96];
-		sprintf_s(csmDebugName,
-			sizeof(csmDebugName),
-			"Shadow Map, CSM Flight %u, View %u, Cascade %u",
-			flightSlot,
-			snapshotIndex / NumCascades,
-			k);
-		RHI::Renderer::GetDriver()->SetDebugName(writableShadowMap, csmDebugName);
-		m_shadows.m_csmMaps[k] = writableShadowMap;
-		m_shadows.m_textures[k] = writableShadowMap;
-		m_shadows.m_bBindingsDirty = true;
-		cascade.m_shadowMap = writableShadowMap;
-		snapshot.m_shadowMap = cascade.m_shadowMap;
-		snapshot.m_submissionToken = submissionToken;
-		snapshot.m_payloadCompletionToken = AcquireShadowPayloadToken(
-			snapshotIndex < csmSnapshots.Num() ? csmSnapshots[snapshotIndex].m_payloadCompletionToken
-											   : RHI::RHISubmissionCompletionTokenPtr{});
-		cascade.m_payloadCompletionToken = snapshot.m_payloadCompletionToken;
-
-		if (snapshotIndex < csmSnapshots.Num())
-		{
-			csmSnapshots[snapshotIndex] = std::move(snapshot);
+			snapshot.m_sceneRevision = sceneView->m_shadowCastersRevision;
+			snapshot.m_casterSceneVersions = casterSceneVersions;
 		}
 		else
 		{
-			csmSnapshots.Emplace(std::move(snapshot));
+			initPass(cachedPass);
+			if (!bCompareLods)
+			{
+				sceneView->TraceShadowCasters(frustum, cachedPass.m_meshList,
+					bDrawAllCasters ? RHI::EShadowCasterLayer::All : RHI::EShadowCasterLayer::Cached);
+			}
+			cachedPass.m_shadowMap = cacheColor;
+			cachedPass.m_cachedDepthAttachment = cachedDepth;
+			cachedPass.m_bUnfiltered = bSplit;
+			cachedPass.m_payloadCompletionToken = AcquireShadowPayloadToken(snapshot.m_payloadCompletionToken);
+
+			snapshot.m_componentIndex = directionalLight.m_index;
+			snapshot.m_shadowType = shadowType;
+			snapshot.m_lightMatrix = lightMatrix;
+			snapshot.m_cascadeProjection = projections[k];
+			snapshot.m_cascadeLightView = directionalLight.m_lightMatrix;
+			snapshot.m_cascadeSettingsRevision = cascadeSettingsRevision;
+			snapshot.m_sceneRevision = sceneView->m_shadowCastersRevision;
+			snapshot.m_animationRevision = sceneView->m_animationRevision;
+			snapshot.m_resourceRevision = resourceRevision;
+			snapshot.m_casterSceneVersions = casterSceneVersions;
+			snapshot.m_cachedDepthAttachment = cachedDepth;
+			snapshot.m_bContainsDynamicCasters = bDrawAllCasters &&
+				std::any_of(cachedPass.m_meshList.begin(), cachedPass.m_meshList.end(),
+					[](const auto& caster) { return caster.m_record->UsesShadowOverlay(); });
+			snapshot.m_bContainsCameraLodCasters = false;
+			snapshot.m_bRequiresExactLodCamera = false;
+			for (const auto& caster : cachedPass.m_meshList)
+			{
+				const auto& resource = *caster.m_resource;
+				if (resource.m_bShadowDependsOnCamera)
+				{
+					snapshot.m_bContainsCameraLodCasters = true;
+					if (resource.m_bShadowNeedsExactCamera || !resource.m_proxy.m_instancedGroups.IsEmpty())
+					{
+						snapshot.m_bRequiresExactLodCamera = true;
+						break;
+					}
+				}
+			}
+			snapshot.m_shadowMap = cacheColor;
+			snapshot.m_submissionToken = submissionToken;
+			snapshot.m_payloadCompletionToken = cachedPass.m_payloadCompletionToken;
+			outUpdateShadowMaps.Add(std::move(cachedPass));
+		}
+		if (!bRetainLodAnchor)
+		{
+			snapshot.m_lodCameraRevision = lodCameraRevision;
+			if (snapshot.m_bContainsCameraLodCasters && !snapshot.m_bRequiresExactLodCamera)
+			{
+				snapshot.m_lodView = lodView;
+				snapshot.m_lodProjection = lodProjection;
+				snapshot.m_lodPosition = lodPosition;
+			}
 		}
 
-		outUpdateShadowMaps.Emplace(std::move(cascade));
-		++snapshotIndex;
+		if (bSplit)
+		{
+			initPass(composite);
+			composite.m_shadowMap = overlay.m_composite;
+			composite.m_shadowBaseColor = cacheColor;
+			composite.m_shadowBaseDepth = overlay.m_cachedDepth;
+			composite.m_shadowBasePayload = snapshot.m_payloadCompletionToken;
+			bindOutput(k, composite.m_shadowMap);
+			outUpdateShadowMaps.Add(std::move(composite));
+		}
+		else
+		{
+			bindOutput(k, cacheColor);
+		}
 	}
 }

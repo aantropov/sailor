@@ -155,7 +155,7 @@ layout(std430, set = 1, binding = 7) readonly buffer ShadowIndicesSSBO
 layout(set = 1, binding = 8) uniform sampler2D g_aoSampler;
 layout(set = 1, binding = 9) uniform sampler2D shadowMaps[MAX_SHADOW_MAP_SAMPLERS];
 
-#ifdef TRANSMISSION
+#if defined(TRANSMISSION) || defined(SSLR)
 layout(set = 2, binding = 2) uniform sampler2D g_transmissionFramebufferSampler;
 #endif
 
@@ -527,6 +527,45 @@ vec3 LocalReflectionDirection(vec3 worldPosition, vec3 direction)
   return worldPosition + direction * distance - localReflection.positionBlend.xyz;
 }
 
+#ifdef POSITIONAL_REFLECTION_FALLBACK
+bool ForwardReflectionProbeCovers(ReflectionProbeData probe, vec3 position, bool sheen,
+                                 out float distanceSquared)
+{
+  vec3 offset = position - probe.positionRadius.xyz;
+  distanceSquared = dot(offset, offset);
+  float radius = probe.positionRadius.w;
+  uint textureIndex = sheen ? probe.textureIndices.y : probe.textureIndices.x;
+  return probe.textureIndices.z != 0u && textureIndex < MAX_REFLECTION_TEXTURES &&
+    radius > 0.0 && distanceSquared < radius * radius;
+}
+
+uint FindCoveringForwardReflectionProbe(vec3 position, bool sheen)
+{
+  uint count = min(MAX_REFLECTION_PROBES, uint(reflectionProbes.instance.length()));
+  float distanceSquared;
+  if (reflectionProbeIndex < count && ForwardReflectionProbeCovers(
+      reflectionProbes.instance[reflectionProbeIndex], position, sheen, distanceSquared))
+  {
+    return reflectionProbeIndex;
+  }
+
+  // A large batched mesh can have its center outside every probe even though
+  // individual panes are inside an already captured local volume.
+  uint closest = MAX_REFLECTION_PROBES;
+  float closestDistanceSquared = 1e30;
+  for (uint probeIndex = 0u; probeIndex < count; ++probeIndex)
+  {
+    if (ForwardReflectionProbeCovers(reflectionProbes.instance[probeIndex],
+        position, sheen, distanceSquared) && distanceSquared < closestDistanceSquared)
+    {
+      closest = probeIndex;
+      closestDistanceSquared = distanceSquared;
+    }
+  }
+  return closest;
+}
+#endif
+
 vec3 SampleForwardEnvironment(
   samplerCube distantMap, samplerCube localMap,
   vec3 worldPosition, vec3 direction, float roughness,
@@ -536,10 +575,13 @@ vec3 SampleForwardEnvironment(
   vec3 distant = textureLod(distantMap, direction,
     CalculateSpecularEnvironmentLod(textureQueryLevels(distantMap), roughness)).rgb;
   distant *= CalculateSpecularOcclusion(min(ambientOcclusion, environmentVisibility), cosLo, roughness);
-  if(reflectionProbeIndex < MAX_REFLECTION_PROBES &&
-      reflectionProbeIndex < uint(reflectionProbes.instance.length()))
+  uint probeIndex = reflectionProbeIndex;
+  #ifdef POSITIONAL_REFLECTION_FALLBACK
+  probeIndex = FindCoveringForwardReflectionProbe(worldPosition, sheen);
+  #endif
+  if(probeIndex < MAX_REFLECTION_PROBES && probeIndex < uint(reflectionProbes.instance.length()))
   {
-    ReflectionProbeData probe = reflectionProbes.instance[reflectionProbeIndex];
+    ReflectionProbeData probe = reflectionProbes.instance[probeIndex];
     float radius = probe.positionRadius.w;
     uint textureIndex = sheen ? probe.textureIndices.y : probe.textureIndices.x;
     if(probe.textureIndices.z == 0u || radius <= 0.0 || textureIndex >= MAX_REFLECTION_TEXTURES)
@@ -591,9 +633,11 @@ vec3 CalculateForwardAmbientLighting(
   vec3 surfaceToCamera,
   float cosLo,
   vec2 screenUv,
-  out float environmentVisibility)
+  out float environmentVisibility,
+  out vec3 specularIbl)
 {
   GlobalIlluminationSampleDebug globalIlluminationDebug;
+  specularIbl = vec3(0.0);
   environmentVisibility = 1.0;
   vec3 irradiance = vec3(0.0);
   if(!TryResolveGlobalIlluminationDiffuseIrradiance(
@@ -634,13 +678,30 @@ vec3 CalculateForwardAmbientLighting(
   vec2 specularBrdf = texture(
     g_brdfSampler,
     vec2(cosLo, materialData.roughness)).rg;
-  vec3 specularIbl =
-    (F0 * specularBrdf.x + specularBrdf.y) * specularIrradiance;
+  specularIbl = (F0 * specularBrdf.x + specularBrdf.y) * specularIrradiance;
   vec3 indirectLighting = diffuseIbl * ambientOcclusion +
     specularIbl;
   return ApplyGlobalIlluminationDebug(
     indirectLighting,
     globalIlluminationDebug);
+}
+
+vec3 CalculateForwardAmbientLighting(
+  ForwardPbrMaterial materialData,
+  vec3 F0,
+  vec3 reflectionDirection,
+  vec3 normal,
+  vec3 geometricNormal,
+  vec3 worldPosition,
+  vec3 surfaceToCamera,
+  float cosLo,
+  vec2 screenUv,
+  out float environmentVisibility)
+{
+  vec3 specularIbl;
+  return CalculateForwardAmbientLighting(materialData, F0, reflectionDirection, normal,
+    geometricNormal, worldPosition, surfaceToCamera, cosLo, screenUv,
+    environmentVisibility, specularIbl);
 }
 
 ForwardLightList ResolveForwardLightList(vec2 fragmentPosition)

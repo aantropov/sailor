@@ -18,6 +18,7 @@
 
 #include <cmath>
 #include <limits>
+#include <utility>
 
 using namespace Sailor;
 using namespace Sailor::RHI;
@@ -25,7 +26,7 @@ using namespace Sailor::Framegraph;
 
 const TVector<StringHash>& RenderSceneNode::GetMsaaOutputs() const
 {
-	static const TVector<StringHash> outputs = { "color"_h, "motionVectors"_h };
+	static const TVector<StringHash> outputs = { "color"_h, "motionVectors"_h, "reflectionSurface"_h, "reflectionFallback"_h };
 	return outputs;
 }
 
@@ -1027,24 +1028,41 @@ void RenderSceneNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 	auto commands = App::GetSubmodule<RHI::Renderer>()->GetDriverCommands();
 	auto colorAttachment = GetTargetAttachment("color"_h, frameGraph.GetRawPtr());
 	auto colorSurface = GetRHIResource("color"_h, frameGraph.GetRawPtr()).DynamicCast<RHI::RHISurface>();
-	auto motionAttachment = GetTargetAttachment("motionVectors"_h, frameGraph.GetRawPtr());
-	auto motionSurface = GetRHIResource("motionVectors"_h, frameGraph.GetRawPtr()).DynamicCast<RHI::RHISurface>();
+	const auto resolveAuxiliaryOutput = [&](StringHash name)
+	{
+		auto target = GetTargetAttachment(name, frameGraph.GetRawPtr());
+		auto surface = GetRHIResource(name, frameGraph.GetRawPtr()).DynamicCast<RHI::RHISurface>();
+		RHITexturePtr resolve;
+		if (colorSurface && !colorSurface->NeedsResolve() && surface)
+		{
+			target = surface->GetResolved();
+		}
+		else if (surface)
+		{
+			if (!surface->NeedsResolve())
+			{
+				if (const auto prepared = frameGraph->ResolveResource(target).DynamicCast<RHI::RHISurface>())
+				{
+					surface = prepared;
+				}
+			}
+			if (surface->NeedsResolve())
+			{
+				target = surface->GetTarget();
+				resolve = surface->GetResolved();
+			}
+		}
+		return std::pair{ target, resolve };
+	};
+	const auto [motionAttachment, motionResolve] = resolveAuxiliaryOutput("motionVectors"_h);
+	// Locations 1 through 3 hold motion, SSLR surface data, and specular IBL.
+	const auto [reflectionAttachment, reflectionResolve] = motionAttachment ?
+		resolveAuxiliaryOutput("reflectionSurface"_h) : std::pair<RHITexturePtr, RHITexturePtr>{};
+	const auto [reflectionFallbackAttachment, reflectionFallbackResolve] = reflectionAttachment ?
+		resolveAuxiliaryOutput("reflectionFallback"_h) : std::pair<RHITexturePtr, RHITexturePtr>{};
 	if (motionAttachment)
 	{
 		UploadMotionData(transferCommandList, sceneView, frameGraph->GetSceneRenderExtent());
-	}
-	if (colorSurface && !colorSurface->NeedsResolve() && motionSurface)
-	{
-		motionAttachment = motionSurface->GetResolved();
-		motionSurface.Clear();
-	}
-	else if (motionSurface && !motionSurface->NeedsResolve())
-	{
-		if (const auto prepared = frameGraph->ResolveResource(motionAttachment).DynamicCast<RHI::RHISurface>())
-		{
-			motionSurface = prepared;
-			motionAttachment = prepared->GetTarget();
-		}
 	}
 	auto depthResource = GetRHIResource("depthStencil"_h, frameGraph.GetRawPtr());
 	if (!depthResource) depthResource = frameGraph->GetResource("DepthBuffer"_h);
@@ -1233,11 +1251,13 @@ void RenderSceneNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 		GetName().ToString() + " QueueTag:" + GetString("Tag"_h) + " Packed",
 		DebugContext::Color_CmdGraphics);
 	commands->ImageMemoryBarrier(commandList, colorAttachment, EImageLayout::ColorAttachmentOptimal);
-	if (motionAttachment)
+	for (const auto& output : { motionAttachment, motionResolve, reflectionAttachment, reflectionResolve,
+		reflectionFallbackAttachment, reflectionFallbackResolve })
 	{
-		commands->ImageMemoryBarrier(commandList, motionAttachment, EImageLayout::ColorAttachmentOptimal);
-		if (motionSurface && motionSurface->NeedsResolve())
-			commands->ImageMemoryBarrier(commandList, motionSurface->GetResolved(), EImageLayout::ColorAttachmentOptimal);
+		if (output)
+		{
+			commands->ImageMemoryBarrier(commandList, output, EImageLayout::ColorAttachmentOptimal);
+		}
 	}
 	if (colorSurface && colorSurface->NeedsResolve())
 	{
@@ -1267,7 +1287,17 @@ void RenderSceneNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 			if (motionAttachment)
 			{
 				attachments.Add(motionAttachment);
-				resolves.Add(motionSurface && motionSurface->NeedsResolve() ? motionSurface->GetResolved() : nullptr);
+				resolves.Add(motionResolve);
+			}
+			if (reflectionAttachment)
+			{
+				attachments.Add(reflectionAttachment);
+				resolves.Add(reflectionResolve);
+			}
+			if (reflectionFallbackAttachment)
+			{
+				attachments.Add(reflectionFallbackAttachment);
+				resolves.Add(reflectionFallbackResolve);
 			}
 			bRenderPassStarted = commands->BeginRenderPass(commandList, attachments, resolves, depthAttachment, depthResolve, renderArea,
 				glm::ivec2(0), false, glm::vec4(0), 0.0f, !colorSurface || colorSurface->NeedsResolve(), true);

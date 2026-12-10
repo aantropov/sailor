@@ -64,45 +64,51 @@ glslCompute: |
     return uint(logLum * 254.0 + 1.0);
   }
  
-  layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in; 
-  void main() 
+  layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+  void AccumulatePixel(uvec2 pixel, uvec2 extent)
   {
-    // Initialize the bin for this thread to 0
-    histogramShared[gl_LocalInvocationIndex] = 0;
-    barrier();
-    
-    uvec2 dim = imageSize(s_texColor).xy;
-    
-    // Ignore threads that map to areas beyond the bounds of our HDR image
-    if (gl_GlobalInvocationID.x < dim.x && gl_GlobalInvocationID.y < dim.y) 
+    if (any(greaterThanEqual(pixel, extent)))
     {
-        vec3 hdrColor = imageLoad(s_texColor, ivec2(gl_GlobalInvocationID.xy)).xyz;
-        uint binIndex = colorToBin(
-          hdrColor,
-          PushConstants.minLog2Luminance,
-          PushConstants.invLog2LuminanceRange,
-          PushConstants.minimumMeteredLuminance);
-
-        // A smooth center-weighted mask prevents bright objects entering at the
-        // viewport edges from steering exposure for the whole image. Keep a
-        // weight of one at the edges so every part of the frame is represented.
-        const vec2 screenPosition =
-          ((vec2(gl_GlobalInvocationID.xy) + vec2(0.5f)) / vec2(dim)) * 2.0f - 1.0f;
-        const float center = max(1.0f - dot(screenPosition, screenPosition), 0.0f);
-        const uint sampleWeight = max(
-          uint(round(1.0f + PushConstants.centerWeight * center * center)),
-          1u);
-
-        // We use an atomic add to ensure we don't write to the same bin in our
-        // histogram from two different threads at the same time.
-        atomicAdd(histogramShared[binIndex], sampleWeight);
+        return;
     }
-    
+    vec3 hdrColor = imageLoad(s_texColor, ivec2(pixel)).xyz;
+    uint binIndex = colorToBin(
+      hdrColor,
+      PushConstants.minLog2Luminance,
+      PushConstants.invLog2LuminanceRange,
+      PushConstants.minimumMeteredLuminance);
+
+    // Keep one sample from every pixel, with stronger weights in the center.
+    const vec2 screenPosition =
+      ((vec2(pixel) + vec2(0.5f)) / vec2(extent)) * 2.0f - 1.0f;
+    const float center = max(1.0f - dot(screenPosition, screenPosition), 0.0f);
+    const uint sampleWeight = max(uint(round(1.0f + PushConstants.centerWeight * center * center)), 1u);
+    atomicAdd(histogramShared[binIndex], sampleWeight);
+  }
+
+  void main()
+  {
+    histogramShared[gl_LocalInvocationIndex] = 0u;
+    barrier();
+
+    const uvec2 extent = imageSize(s_texColor).xy;
+    // Four adjacent 16x16 quadrants share one histogram and one global merge.
+    const uvec2 pixel = gl_WorkGroupID.xy * 32u + gl_LocalInvocationID.xy;
+    AccumulatePixel(pixel, extent);
+    AccumulatePixel(pixel + uvec2(16u, 0u), extent);
+    AccumulatePixel(pixel + uvec2(0u, 16u), extent);
+    AccumulatePixel(pixel + uvec2(16u, 16u), extent);
+
     // Wait for all threads in the work group to reach this point before adding our
     // local histogram to the global one
     barrier();
     
-    // Technically there's no chance that two threads write to the same bin here,
-    // but different work groups might! So we still need the atomic add.
-    atomicAdd(histogram.data[gl_LocalInvocationIndex], histogramShared[gl_LocalInvocationIndex]);
+    const uint count = histogramShared[gl_LocalInvocationIndex];
+    // Each tile contributes only its occupied luminance bins. Adding zero
+    // would still serialize workgroups on the global counters.
+    if (count != 0u)
+    {
+        atomicAdd(histogram.data[gl_LocalInvocationIndex], count);
+    }
   } 

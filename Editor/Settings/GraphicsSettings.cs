@@ -471,9 +471,9 @@ public static class GraphicsSettingsValidator
             AddRangeIssue(issues, $"{path}.shadowBias", "Shadow bias", "-16 and 16");
         }
 
-        if (preset.ShadowCascadeCount is < 1 or > 4)
+        if (preset.ShadowCascadeCount is < 1 or > 5)
         {
-            AddRangeIssue(issues, $"{path}.shadowCascadeCount", "Shadow cascade count", "1 and 4");
+            AddRangeIssue(issues, $"{path}.shadowCascadeCount", "Shadow cascade count", "1 and 5");
         }
 
         if (!double.IsFinite(preset.ShadowDistance) ||

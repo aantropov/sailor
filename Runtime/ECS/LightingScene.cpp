@@ -29,12 +29,14 @@ void LightingECS::FillLightingData(RHI::RHISceneViewPtr& sceneView, uint32_t sha
 	}
 	auto& flightResources = m_shadows.m_flights[flightSlot];
 	m_shadows.m_writableLocalAtlases.reset();
-	uint32_t snapshotIndex = 0;
+	uint32_t numCsmSnapshots = 0u;
 	const glm::ivec2 viewportExtent = App::GetMainWindow()->GetRenderArea();
 	const Settings::GraphicsExtent renderExtent =
 		Settings::ResolveRenderDimensions(static_cast<uint32_t>((std::max)(viewportExtent.x, 1)),
 			static_cast<uint32_t>((std::max)(viewportExtent.y, 1)),
 			App::GetActiveGraphicsSettings().m_resolutionFactor);
+	const uint32_t cascadeCount = (std::clamp)(
+		App::GetActiveGraphicsSettings().m_shadowCascadeCount, 1u, NumCascades);
 	const size_t numCameras = sceneView->m_cameraTransforms.Num();
 	sceneView->m_shadowMapsToUpdate.Resize(numCameras);
 	sceneView->m_shadowMapsToBlit.Resize(numCameras);
@@ -103,7 +105,10 @@ void LightingECS::FillLightingData(RHI::RHISceneViewPtr& sceneView, uint32_t sha
 			m_shadows.m_pointLightsScratch,
 			m_shadows.m_spotLightsScratch);
 
-		const uint32_t cameraCsmSnapshotStart = snapshotIndex;
+		// Capture views are processed first, but the normal camera's cache slot
+		// must stay put when cameras for reflection probes come and go.
+		const uint32_t cameraCsmSnapshotStart = i * cascadeCount;
+		uint32_t snapshotIndex = cameraCsmSnapshotStart;
 		if (!m_shadows.m_directionalLightsScratch.IsEmpty())
 		{
 			PrepareCSMPasses(sceneView,
@@ -114,6 +119,7 @@ void LightingECS::FillLightingData(RHI::RHISceneViewPtr& sceneView, uint32_t sha
 				flightResources,
 				snapshotIndex,
 				updateShadowMaps);
+			numCsmSnapshots = (std::max)(numCsmSnapshots, snapshotIndex);
 		}
 		PrepareLocalShadowPasses(sceneView,
 			m_shadows.m_spotLightsScratch,
@@ -172,21 +178,25 @@ void LightingECS::FillLightingData(RHI::RHISceneViewPtr& sceneView, uint32_t sha
 		sceneView->m_rhiLightsDataPerCamera[i] = m_shadows.m_bindings;
 	}
 
-	if (flightResources.m_csmSnapshots.Num() > snapshotIndex)
+	if (flightResources.m_csmSnapshots.Num() > numCsmSnapshots)
 	{
-		flightResources.m_csmSnapshots.Resize(snapshotIndex);
+		flightResources.m_csmSnapshots.Resize(numCsmSnapshots);
 	}
 	// Captures add temporary cameras. Their submitted snapshots retain the maps;
 	// the reusable flight cache returns to the ordinary camera count on its next use.
-	for (size_t index = snapshotIndex; index < flightResources.m_csmShadowMaps.Num(); ++index)
+	for (size_t index = numCsmSnapshots; index < flightResources.m_csmShadowMaps.Num(); ++index)
 	{
 		const auto map = flightResources.m_csmShadowMaps[index];
-		const float memoryMb = LightingECSInternal::CalculateCsmShadowMapMemoryMb(map);
+		const auto& overlay = flightResources.m_csmOverlayTargets[index];
+		const float memoryMb = LightingECSInternal::CalculateCsmShadowMapMemoryMb(map) +
+			LightingECSInternal::CalculateCsmShadowMapMemoryMb(overlay.m_cachedDepth) +
+			LightingECSInternal::CalculateCsmShadowMapMemoryMb(overlay.m_composite);
 		m_shadows.m_csmMapsMb = (std::max)(0.0f, m_shadows.m_csmMapsMb - memoryMb);
 		m_shadows.m_mapsMb = (std::max)(0.0f, m_shadows.m_mapsMb - memoryMb);
 		for (size_t cascade = 0u; cascade < m_shadows.m_csmMaps.Num(); ++cascade)
 		{
-			if (map && m_shadows.m_csmMaps[cascade] == map)
+			if ((map && m_shadows.m_csmMaps[cascade] == map) ||
+				(overlay.m_composite && m_shadows.m_csmMaps[cascade] == overlay.m_composite))
 			{
 				m_shadows.m_csmMaps[cascade].Clear();
 				m_shadows.m_textures[cascade] = m_shadows.m_defaultMap;
@@ -194,9 +204,10 @@ void LightingECS::FillLightingData(RHI::RHISceneViewPtr& sceneView, uint32_t sha
 			}
 		}
 	}
-	if (flightResources.m_csmShadowMaps.Num() > snapshotIndex)
+	if (flightResources.m_csmShadowMaps.Num() > numCsmSnapshots)
 	{
-		flightResources.m_csmShadowMaps.Resize(snapshotIndex);
+		flightResources.m_csmShadowMaps.Resize(numCsmSnapshots);
+		flightResources.m_csmOverlayTargets.Resize(numCsmSnapshots);
 	}
 
 	ReleaseUnusedLocalShadowAllocations(GetWorld()->GetCurrentFrame());

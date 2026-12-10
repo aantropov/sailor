@@ -104,6 +104,9 @@ namespace Sailor::RHI
 		uint32_t m_skeletonOffset = (std::numeric_limits<uint32_t>::max)();
 		uint32_t m_renderFlags = 0u;
 		uint32_t m_reflectionProbeIndex = InvalidReflectionProbeIndex;
+
+		bool CastsShadow() const { return (m_renderFlags & 1u) != 0u; }
+		bool UsesShadowOverlay() const;
 	};
 
 	static_assert(sizeof(RHISceneInstanceRecord) <= 160u,
@@ -151,7 +154,7 @@ namespace Sailor::RHI
 			const RHISceneInstanceRecord*& outRecord) const;
 		SAILOR_SHARED_API bool HasShadowChangesIntersecting(
 			const RHISceneVersion& previousVersion,
-			const Math::Frustum& shadowFrustum) const;
+			const Math::Frustum& shadowFrustum, bool bCachedCastersOnly = false) const;
 
 		uint64_t m_sceneRevision = 0ull;
 		uint64_t m_sceneIdentity = 0ull;
@@ -165,6 +168,7 @@ namespace Sailor::RHI
 		TSharedPtr<const TVector<RenderInstanceHandle>> m_staticHandles{};
 		TSharedPtr<const TVector<RenderInstanceHandle>> m_stationaryHandles{};
 		TSharedPtr<const TVector<RenderInstanceHandle>> m_dynamicHandles{};
+		TSharedPtr<const TVector<RenderInstanceHandle>> m_nondynamicShadowOverlayHandles{};
 	};
 
 	using RHISceneVersionPtr = TRefPtr<const RHISceneVersion>;

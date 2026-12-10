@@ -122,7 +122,8 @@ namespace
 		return result;
 	}
 
-	RHISpatialSceneVersionPtr CreateCaster(RHIMeshPtr mesh, uint32_t sampler, uint32_t meshCount = 1u)
+	RHISpatialSceneVersionPtr CreateCaster(RHIMeshPtr mesh, uint32_t sampler, uint32_t meshCount = 1u,
+		const glm::mat4& worldMatrix = glm::mat4(1.0f))
 	{
 		RHISceneViewProxy proxy;
 		auto shadowCaster = TSharedPtr<RHIShadowCasterProxy>::Make();
@@ -140,6 +141,7 @@ namespace
 		record.m_producerKey = 1u;
 		record.m_mobility = EMobilityType::Static;
 		record.m_worldBounds = Math::AABB(glm::vec3(0), glm::vec3(3));
+		record.m_worldMatrix = worldMatrix;
 		record.m_topology = topology;
 		record.m_topologyRevision = topology->m_mainRevision;
 		record.m_shadowRevision = topology->m_shadowRevision;
@@ -236,7 +238,8 @@ namespace
 	}
 
 	std::string Record(ShadowProbe& node, RHIFrameGraphPtr graph, const RHISceneViewSnapshot& snapshot,
-		uint32_t expectedDraws, const TVector<bool>& tokens, RHIBufferPtr readback = {}, uint32_t expectedCandidates = 0u)
+		uint32_t expectedDraws, const TVector<bool>& tokens, RHIBufferPtr readback = {},
+		uint32_t expectedCandidates = 0u, uint32_t readbackPass = 0u)
 	{
 		auto& driver = Renderer::GetDriver();
 		auto commands = Renderer::GetDriverCommands();
@@ -264,7 +267,7 @@ namespace
 		}
 		if (recorded && readback)
 		{
-			auto target = snapshot.m_shadowMapsToUpdate[0].m_shadowMap;
+			auto target = snapshot.m_shadowMapsToUpdate[readbackPass].m_shadowMap;
 			commands->ImageMemoryBarrier(graphics, target, EImageLayout::TransferSrcOptimal);
 			commands->CopyImageToBuffer(graphics, target, readback);
 			commands->MemoryBarrier(graphics, static_cast<EAccessFlags>(EAccessBit::TransferWrite_Bit), static_cast<EAccessFlags>(EAccessBit::HostRead_Bit));
@@ -365,15 +368,78 @@ struct Sailor::ShadowDrawCompletionState
 	std::array<TextureBindingCacheEntry, 2> m_warm;
 	std::array<VulkanDescriptorSetPtr, 2> m_warmNative;
 	RHISpatialSceneVersionPtr m_caster, m_neighbor;
+	bool m_bCascadeOverlayValidated = false;
 };
 
 namespace
 {
+	std::string ValidateCascadeOverlay(ShadowDrawCompletionState& state)
+	{
+		auto& driver = Renderer::GetDriver();
+		auto node = TRefPtr<ShadowProbe>::Make();
+		RHISceneViewSnapshot snapshot;
+		InitializeSnapshot(snapshot, state.m_neighbor);
+		AddPass(snapshot, state.m_neighbor, 0u);
+		auto& base = snapshot.m_shadowMapsToUpdate[0];
+		const auto baseColor = base.m_shadowMap;
+		const auto basePayload = base.m_payloadCompletionToken;
+		const auto cachedDepth = driver->CreateRenderTarget(glm::ivec2(8), 1u,
+			driver->GetDepthBuffer()->GetFormat(), ETextureFiltration::Nearest, ETextureClamping::Clamp,
+			ETextureUsageBit::DepthStencilAttachment_Bit | ETextureUsageBit::TextureTransferSrc_Bit);
+		base.m_cachedDepthAttachment = cachedDepth;
+		base.m_bUnfiltered = true;
+		auto readback = driver->CreateBuffer(64u * sizeof(uint16_t), EBufferUsageBit::BufferTransferDst_Bit, HostMemory);
+		Prepare(*node, state.m_graph, snapshot);
+		if (auto error = Record(*node, state.m_graph, snapshot, 1u, { true }, readback); !error.empty())
+		{
+			return "static cascade: " + error;
+		}
+		const auto* pixels = static_cast<const uint16_t*>(readback->GetPointer());
+		std::array<uint16_t, 64> staticPixels{};
+		std::copy_n(pixels, staticPixels.size(), staticPixels.begin());
+		if (staticPixels[36] == 0u)
+		{
+			return "static cascade fixture did not draw at its center";
+		}
+
+		for (const float z : { 0.25f, -0.25f })
+		{
+			auto transform = glm::mat4(1.0f);
+			transform[3].z = z;
+			const auto moving = CreateCaster(state.m_graph->GetFullscreenNdcQuad(), 0u, 1u, transform);
+			snapshot.m_shadowMapsToUpdate.Clear(false);
+			AddPass(snapshot, moving, 0u);
+			auto& overlay = snapshot.m_shadowMapsToUpdate[0];
+			overlay.m_shadowBaseColor = baseColor;
+			overlay.m_shadowBaseDepth = cachedDepth;
+			overlay.m_shadowBasePayload = basePayload;
+			Prepare(*node, state.m_graph, snapshot);
+			if (auto error = Record(*node, state.m_graph, snapshot, 1u, { true }, readback); !error.empty())
+			{
+				return "dynamic cascade overlay: " + error;
+			}
+			if (z > 0.0f && pixels[36] <= staticPixels[36])
+			{
+				return "a moving caster in front did not replace the cached depth";
+			}
+			if (z < 0.0f && !std::equal(staticPixels.begin(), staticPixels.end(), pixels))
+			{
+				return "a moving caster behind the static geometry changed the cached shadow";
+			}
+		}
+		return {};
+	}
+
 	std::string Warm(ShadowDrawCompletionState& state)
 	{
 		state.m_graph = TRefPtr<ShadowGraph>::Make();
 		state.m_caster = CreateCaster(state.m_graph->GetFullscreenNdcQuad(), state.m_index);
 		state.m_neighbor = CreateCaster(state.m_graph->GetFullscreenNdcQuad(), 0u);
+		if (auto error = ValidateCascadeOverlay(state); !error.empty())
+		{
+			return error;
+		}
+		state.m_bCascadeOverlayValidated = true;
 		for (uint32_t i = 0u; i < 2u; ++i)
 		{
 			state.m_nodes[i] = TRefPtr<ShadowProbe>::Make();
@@ -1147,6 +1213,10 @@ void ShadowDrawCompletionTestComponent::Tick(float)
 	std::error_code cleanup;
 	std::filesystem::remove_all(state.m_ownedDirectory, cleanup);
 	if (cleanup) error += "; private source cleanup failed: " + cleanup.message();
+	if (state.m_bCascadeOverlayValidated)
+	{
+		AddJournalEvent("CascadeOverlayEvidence", "GPU readback preserved all 64 depths when the moving caster was behind the static surface and showed it when it moved in front.");
+	}
 	if (!error.empty()) { MarkFailed(error); return; }
 #if defined(__APPLE__)
 	AddJournalEvent("ShadowDrawCompletionEvidence", "Real Lighting A/B/C/D: late rejected recording retracts payload success, identical C retries, D reuses; real TexA-to-TexB reload produced Prepare-false drawable fallback D/O/N: 4 runs/candidates and false/true/true -> false/false/true; late dependency rejection: 2 draws, corrected retry: 4");

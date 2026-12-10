@@ -23,6 +23,6 @@
 #define MAX_SHADOWS_IN_VIEW 2048
 #define MAX_SHADOW_MAP_SAMPLERS 128
 #define MAX_TEXTURES_IN_SCENE 8192
-#define NUM_CSM_CASCADES 4
+#define NUM_CSM_CASCADES 5
 const float ShadowCascadeBlendFraction = 0.1;
-const float ShadowCascadeLevels[4] = { 0.025,0.075,0.2,1};
+const float ShadowCascadeLevels[5] = { 0.015,0.025,0.075,0.2,1};

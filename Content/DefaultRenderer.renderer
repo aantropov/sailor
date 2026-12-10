@@ -399,6 +399,7 @@ frame:
   - depthStencil: DepthBuffer
   - depthHighZ: DepthHighZ
   - transmissionFramebuffer: Secondary
+  - sceneDepth: LinearDepth
 
 ############################
 - name: MotionBlur

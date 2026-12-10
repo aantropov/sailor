@@ -829,24 +829,58 @@ namespace
 
 	}
 
+	void TestCsmCacheReusesUnchangedShadowLods()
+	{
+		RHI::RHISceneProxyResource resource{};
+		resource.m_bHasLods = true;
+		resource.m_bShadowDependsOnCamera = true;
+		resource.m_proxy.m_lodPolicy.m_bEnabled = true;
+		resource.m_proxy.m_lodPolicy.m_cameraDistanceThresholds = { 5.0f };
+
+		auto casterProxy = TSharedPtr<RHI::RHIShadowCasterProxy>::Make();
+		RHI::RHIShadowMeshProxy shadowMesh;
+		shadowMesh.m_mesh = RHI::RHIMeshPtr::Make();
+		shadowMesh.m_mesh->m_lods.Add(RHI::RHIMeshPtr::Make());
+		casterProxy->m_meshes.Add(std::move(shadowMesh));
+		resource.m_proxy.m_shadowCaster = casterProxy;
+
+		RHI::RHISceneInstanceRecord record{};
+		record.m_worldBounds = Math::AABB(glm::vec3(-1.0f), glm::vec3(1.0f));
+		const TVector<RHI::RHIVisibleShadowCaster> casters{
+			RHI::RHIVisibleShadowCaster({}, record, resource) };
+		const glm::mat4 cameraMatrix(1.0f);
+		CSMLightState snapshot{};
+		snapshot.m_lodPosition = glm::vec3(3.0f, 0.0f, 0.0f);
+		Require(snapshot.HasMatchingShadowLods(casters, cameraMatrix, cameraMatrix, glm::vec3(4.0f, 0.0f, 0.0f)),
+			"camera motion inside a shadow LOD must preserve the cached silhouette");
+		Require(!snapshot.HasMatchingShadowLods(casters, cameraMatrix, cameraMatrix, glm::vec3(6.0f, 0.0f, 0.0f)),
+			"crossing a shadow LOD threshold must redraw the shadow map");
+		resource.m_bShadowNeedsExactCamera = true;
+		Require(!snapshot.HasMatchingShadowLods(casters, cameraMatrix, cameraMatrix, glm::vec3(4.0f, 0.0f, 0.0f)),
+			"camera-dependent shadow shaders and caster distance limits require the exact camera");
+		resource.m_bShadowNeedsExactCamera = false;
+		resource.m_proxy.m_instancedGroups.Emplace();
+		Require(!snapshot.HasMatchingShadowLods(casters, cameraMatrix, cameraMatrix, glm::vec3(4.0f, 0.0f, 0.0f)),
+			"per-instance LOD decisions require the exact camera");
+	}
+
 	void TestCsmSnapshotInvalidatesWhenCascadeProjectionMoves()
 	{
 		Require(std::abs(LightingECS::ShadowCascadeLevels[LightingECS::NumCascades - 1] - 1.0f) <= 0.0001f,
 			"the last shadow cascade must reach the configured shadow distance");
 		Require(Settings::GraphicsQualityProfile{}.m_shadowDistance == 200.0f,
 			"the default profile should preserve 200 meter CSM coverage");
-		constexpr float detailFraction = 0.0625f;
-		for (uint32_t count = 2u; count <= LightingECS::NumCascades; ++count)
+
+		constexpr float detailFraction = 0.2f;
+		for (uint32_t cascade = 0; cascade < 4u; ++cascade)
 		{
-			for (uint32_t layer = 0u; layer + 1u < count; ++layer)
-			{
-				Require(LightingECS::GetShadowCascadeLevel(layer, count, detailFraction) ==
-					detailFraction * LightingECS::GetShadowCascadeLevel(layer, count - 1u),
-					"inner cascades must preserve the requested detail range");
-			}
-			Require(LightingECS::GetShadowCascadeLevel(count - 1u, count, detailFraction) == 1.0f,
-				"the distant cascade must reach the full shadow range");
+			const float regular = LightingECS::GetShadowCascadeLevel(cascade, 4u);
+			const float withDistantCoverage = LightingECS::GetShadowCascadeLevel(cascade, 5u, detailFraction);
+			Require(std::abs(regular * detailFraction - withDistantCoverage) < 0.000001f,
+				"adding a fifth distant cascade must preserve the four detail split distances");
 		}
+		Require(LightingECS::GetShadowCascadeLevel(4u, 5u, detailFraction) == 1.0f,
+			"the fifth cascade must end at the configured distant coverage limit");
 		Require(LightingECS::ShadowCascadeBlendFraction > 0.0f,
 			"adjacent CSM projections must overlap for seam-free transitions");
 
@@ -1491,6 +1525,7 @@ int main()
 		{ "MeshLodSettingsNormalizeBeforeInitialization", TestMeshLodSettingsNormalizeBeforeInitialization },
 		{ "MeshLodChangesPublishWithoutTransformEdits", TestMeshLodChangesPublishWithoutTransformEdits },
 		{ "LocalLightShadowContract", TestLocalLightShadowContract },
+		{ "CsmCacheReusesUnchangedShadowLods", TestCsmCacheReusesUnchangedShadowLods },
 		{ "CsmSnapshotInvalidatesWhenCascadeProjectionMoves", TestCsmSnapshotInvalidatesWhenCascadeProjectionMoves },
 		{ "CsmShadowTargetFormatTracksShadowMode", TestCsmShadowTargetFormatTracksShadowMode },
 		{ "AnimationGpuBoneLayoutContract", TestAnimationGpuBoneLayoutContract },

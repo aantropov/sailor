@@ -1,10 +1,22 @@
 #include "RHI/Scene.h"
+#include "RHI/SceneView.h"
 
 #include <algorithm>
 #include <cstring>
 
 using namespace Sailor;
 using namespace Sailor::RHI;
+
+bool RHISceneInstanceRecord::UsesShadowOverlay() const
+{
+	if (m_mobility == EMobilityType::Dynamic ||
+		m_skeletonOffset != (std::numeric_limits<uint32_t>::max)())
+	{
+		return true;
+	}
+	const auto* proxy = dynamic_cast<const RHISceneProxyResource*>(m_topology.GetRawPtr());
+	return proxy && proxy->m_bHasVolatileShadowDepth;
+}
 
 bool RHISceneVersion::Resolve(
 	RenderInstanceHandle handle,
@@ -35,9 +47,17 @@ bool RHISceneVersion::Resolve(
 
 bool RHISceneVersion::HasShadowChangesIntersecting(
 	const RHISceneVersion& previousVersion,
-	const Math::Frustum& shadowFrustum) const
+	const Math::Frustum& shadowFrustum, bool bCachedCastersOnly) const
 {
 	if (m_recordsRoot == previousVersion.m_recordsRoot)
+	{
+		return false;
+	}
+	// A retained handle list ties local revision counters to the same scene.
+	// Dynamic movement can replace record pages without touching either cached layer.
+	if (bCachedCastersOnly && m_staticHandles && m_staticHandles == previousVersion.m_staticHandles &&
+		m_staticRevision == previousVersion.m_staticRevision &&
+		m_stationaryRevision == previousVersion.m_stationaryRevision)
 	{
 		return false;
 	}
@@ -68,16 +88,19 @@ bool RHISceneVersion::HasShadowChangesIntersecting(
 				&currentPage->m_slots[slotIndex] : nullptr;
 			const RHISceneRecordSlot* previous = previousPage ?
 				&previousPage->m_slots[slotIndex] : nullptr;
-			const bool bCurrentCaster = current && current->m_bActive &&
-				(current->m_record.m_renderFlags & 1u) != 0u;
-			const bool bPreviousCaster = previous && previous->m_bActive &&
-				(previous->m_record.m_renderFlags & 1u) != 0u;
+			const auto isCaster = [bCachedCastersOnly](const RHISceneRecordSlot* slot)
+			{
+				return slot && slot->m_bActive && slot->m_record.CastsShadow() &&
+					(!bCachedCastersOnly || !slot->m_record.UsesShadowOverlay());
+			};
+			const bool bCurrentCaster = isCaster(current);
+			const bool bPreviousCaster = isCaster(previous);
 			if (!bCurrentCaster && !bPreviousCaster)
 			{
 				continue;
 			}
 
-			const bool bSameRecord = current && previous &&
+			const bool bSameRecord = bCurrentCaster && bPreviousCaster &&
 				current->m_bActive == previous->m_bActive &&
 				current->m_generation == previous->m_generation &&
 				current->m_record.m_shadowRevision == previous->m_record.m_shadowRevision &&
@@ -486,6 +509,15 @@ bool RHIScene::UpdateInstanceLocked(RenderInstanceHandle handle,
 	}
 
 	const EMobilityType oldMobility = slot->m_record.m_mobility;
+	if (oldMobility != EMobilityType::Dynamic && record.m_mobility != EMobilityType::Dynamic &&
+		(slot->m_record.m_topology != record.m_topology ||
+			slot->m_record.m_skeletonOffset != record.m_skeletonOffset ||
+			slot->m_record.CastsShadow() != record.CastsShadow()))
+	{
+		m_bHandleListsDirty |=
+			(slot->m_record.CastsShadow() && slot->m_record.UsesShadowOverlay()) !=
+			(record.CastsShadow() && record.UsesShadowOverlay());
+	}
 	slot->m_record = record;
 	MarkDirty(handle.m_slot);
 	BumpMobilityRevision(oldMobility);
@@ -604,6 +636,7 @@ void RHIScene::RebuildHandleLists(RHISceneVersion& version)
 	auto staticHandles = TSharedPtr<TVector<RenderInstanceHandle>>::Make();
 	auto stationaryHandles = TSharedPtr<TVector<RenderInstanceHandle>>::Make();
 	auto dynamicHandles = TSharedPtr<TVector<RenderInstanceHandle>>::Make();
+	auto nondynamicShadowOverlay = TSharedPtr<TVector<RenderInstanceHandle>>::Make();
 	m_metrics.m_numStaticInstances = 0u;
 	m_metrics.m_numStationaryInstances = 0u;
 	m_metrics.m_numDynamicInstances = 0u;
@@ -616,6 +649,11 @@ void RHIScene::RebuildHandleLists(RHISceneVersion& version)
 			continue;
 		}
 		const RenderInstanceHandle handle{ slotIndex, slot.m_generation };
+		if (slot.m_record.m_mobility != EMobilityType::Dynamic &&
+			slot.m_record.CastsShadow() && slot.m_record.UsesShadowOverlay())
+		{
+			nondynamicShadowOverlay->Add(handle);
+		}
 		switch (slot.m_record.m_mobility)
 		{
 		case EMobilityType::Static:
@@ -635,6 +673,7 @@ void RHIScene::RebuildHandleLists(RHISceneVersion& version)
 	version.m_staticHandles = std::move(staticHandles);
 	version.m_stationaryHandles = std::move(stationaryHandles);
 	version.m_dynamicHandles = std::move(dynamicHandles);
+	version.m_nondynamicShadowOverlayHandles = std::move(nondynamicShadowOverlay);
 }
 
 RHISceneVersionPtr RHIScene::PublishVersion(
@@ -675,6 +714,7 @@ RHISceneVersionPtr RHIScene::PublishVersion(
 		version->m_staticHandles = m_currentVersion->m_staticHandles;
 		version->m_stationaryHandles = m_currentVersion->m_stationaryHandles;
 		version->m_dynamicHandles = m_currentVersion->m_dynamicHandles;
+		version->m_nondynamicShadowOverlayHandles = m_currentVersion->m_nondynamicShadowOverlayHandles;
 	}
 
 	if (m_currentVersion)

@@ -17,6 +17,8 @@ defines:
  - SUPPORT_LIGHTS_OVERFLOW
  - MOTIONS
  - DEPTH_ONLY
+ - SSLR_SURFACE
+ - SSLR
 
 defaultUniformsVec4:
   material.baseColorFactor: [1, 1, 1, 1]
@@ -30,6 +32,7 @@ defaultUniformsFloat:
 
 glslCommon: |
   #version 460
+  #define SSLR_CONTINUOUS_DEPTH
   #extension GL_ARB_separate_shader_objects : enable
   #extension GL_EXT_nonuniform_qualifier : require
 
@@ -150,6 +153,13 @@ glslFragment: |
   
   #ifndef DEPTH_ONLY
   layout(location=0) out vec4 outColor;
+  #ifdef SSLR_SURFACE
+  layout(location=2) out vec4 outReflectionSurface;
+  layout(location=3) out vec4 outReflectionFallback;
+  #endif
+  #if defined(SSLR) && defined(TRANSMISSION)
+  layout(set=2, binding=3) uniform sampler2D g_sceneDepthSampler;
+  #endif
   #endif
 
   #ifdef SHEEN
@@ -736,6 +746,7 @@ glslFragment: |
     }
     
     float environmentVisibility = 1.0;
+    vec3 specularFallback;
     vec3 ambientLighting = CalculateForwardAmbientLighting(
       forwardMaterial,
       F0,
@@ -746,10 +757,33 @@ glslFragment: |
       -viewDirection,
       cosLo,
       viewportUv,
-      environmentVisibility);
+      environmentVisibility,
+      specularFallback);
     if(bEvaluateIndirectMaterialLighting)
     {
+  #if defined(SSLR) && defined(TRANSMISSION)
+      vec3 receiver = (frame.view * vec4(vin.worldPosition, 1.0)).xyz;
+      float receiverDistance = length(receiver);
+      float screenWeight = (1.0 - smoothstep(65.0, 100.0, receiverDistance)) *
+        (1.0 - smoothstep(0.58, 0.8, material.roughnessFactor));
+      if (screenWeight > 0.0)
+      {
+        vec3 viewNormal = normalize(mat3(frame.view) * normal);
+        vec4 reflection = TraceScreenSpaceReflection(g_sceneDepthSampler,
+          g_transmissionFramebufferSampler, frame.projection, receiver + viewNormal * 0.028,
+          reflect(normalize(receiver), viewNormal), frame.cameraZNearZFar.y,
+          70.0, 0.48, 20, material.roughnessFactor);
+        vec2 brdf = texture(g_brdfSampler, vec2(cosLo, material.roughnessFactor)).rg;
+        float confidence = reflection.a * screenWeight;
+        vec3 resolved = ResolveScreenSpaceReflection(specularFallback,
+          vec4(reflection.rgb * (F0 * brdf.x + brdf.y) * confidence, confidence));
+        ambientLighting += resolved - specularFallback;
+      }
+  #endif
   #ifdef SHEEN
+      const float sheenAlbedoScale = ResolveSheenAlbedoScaling(
+        cosLo, material.sheenRoughnessFactor, material.sheenColorFactor.rgb);
+      specularFallback *= sheenAlbedoScale;
       ambientLighting = SheenAmbientLighting(
         material.sheenRoughnessFactor,
         material.sheenColorFactor.rgb,
@@ -757,12 +791,10 @@ glslFragment: |
         vin.worldPosition,
         cosLo,
         material.occlusionStrength, environmentVisibility) +
-        ambientLighting * ResolveSheenAlbedoScaling(
-          cosLo,
-          material.sheenRoughnessFactor,
-          material.sheenColorFactor.rgb);
+        ambientLighting * sheenAlbedoScale;
   #endif
   #ifdef CLEAR_COAT
+      specularFallback *= 1.0 - clearcoatViewLayerWeight;
       ambientLighting = mix(
         ambientLighting,
         ClearCoatAmbientLighting(
@@ -927,6 +959,22 @@ glslFragment: |
   #endif
 
     outColor.a = material.baseColorFactor.a;
+  #ifdef SSLR_SURFACE
+    vec3 reflectionFresnel = FresnelSchlick(F0, cosLo);
+    float reflectionWeight = max(max(reflectionFresnel.r, reflectionFresnel.g), reflectionFresnel.b);
+    #ifdef SHEEN
+    reflectionWeight *= ResolveSheenAlbedoScaling(
+      cosLo, material.sheenRoughnessFactor, material.sheenColorFactor.rgb);
+    #endif
+    #ifdef CLEAR_COAT
+    reflectionWeight *= 1.0 - clearcoatViewLayerWeight;
+    #endif
+    reflectionWeight = bEvaluateIndirectMaterialLighting ?
+      clamp(reflectionWeight * material.occlusionStrength, 0.0, 1.0) : 0.0;
+    outReflectionSurface = vec4(EncodeSslrNormal(normalize(mat3(frame.view) * normal)),
+      material.roughnessFactor, reflectionWeight);
+    outReflectionFallback = vec4(specularFallback, 0.0);
+  #endif
   #ifdef MOTIONS
     WriteMotionFragment(outColor.a);
   #endif

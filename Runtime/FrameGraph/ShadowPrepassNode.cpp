@@ -16,6 +16,7 @@
 #include "ECS/LightingECS.h"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 using namespace Sailor;
@@ -253,7 +254,8 @@ Tasks::TaskPtr<void, void> ShadowPrepassNode::Prepare(RHIFrameGraphPtr frameGrap
 				HashCombine(
 					viewKey,
 					shadowPass.m_lighMatrixIndex,
-					static_cast<uint32_t>(shadowPass.m_shadowType));
+					static_cast<uint32_t>(shadowPass.m_shadowType),
+					static_cast<bool>(shadowPass.m_shadowBaseColor));
 				auto& viewResources = submissionResources->m_shadowViewCache[viewKey];
 				if (!viewResources)
 				{
@@ -271,11 +273,13 @@ Tasks::TaskPtr<void, void> ShadowPrepassNode::Prepare(RHIFrameGraphPtr frameGrap
 			Framegraph::Details::EvictTextureBindingCache(m_textureBindingCache, sceneView.m_frame);
 			for (uint32_t passIndex = 0; passIndex < NumShadowPasses; ++passIndex)
 			{
-				if (bVirtualizeInstancePayloads)
+				const bool bUseArenas = bVirtualizeInstancePayloads &&
+					!sceneView.m_shadowMapsToUpdate[passIndex].m_shadowBaseColor;
+				if (bUseArenas)
 				{
 					BuildStableArenas(sceneView, *submissionResources, preparedMaterials, passIndex);
 				}
-				BuildVisiblePacket(sceneView, *submissionResources, preparedMaterials, passIndex, bVirtualizeInstancePayloads);
+				BuildVisiblePacket(sceneView, *submissionResources, preparedMaterials, passIndex, bUseArenas);
 				auto finalize = Tasks::CreateTask("Finalize shadow packet"_h,
 					[view = submissionResources->m_activeShadowViews[passIndex]]()
 					{
@@ -534,6 +538,7 @@ void ShadowPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView
 	const uint64_t materialSubmissionId = sceneView.m_submissionContext->GetSubmissionId();
 	const size_t opaqueQueueTag = "Opaque"_h.GetHash();
 	const size_t maskedQueueTag = "Masked"_h.GetHash();
+	const Math::Frustum lightFrustum(shadowPass.m_lightMatrix);
 	for (const auto& proxy : shadowPass.m_meshList)
 	{
 		const auto* source = proxy.GetSource();
@@ -561,17 +566,6 @@ void ShadowPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView
 			}
 			const glm::mat4 meshWorldMatrix = proxy.ResolveMeshWorldMatrix(shadowMesh);
 
-			if (shadowMesh.m_maxCameraDistance < (std::numeric_limits<float>::max)())
-			{
-				Math::AABB worldBounds = mesh->m_bounds;
-				worldBounds.Apply(meshWorldMatrix);
-				const glm::vec3 cameraPosition(sceneView.m_cameraTransform.m_position);
-				const glm::vec3 closestPoint = glm::clamp(cameraPosition, worldBounds.m_min, worldBounds.m_max);
-				if (glm::distance(cameraPosition, closestPoint) > shadowMesh.m_maxCameraDistance)
-				{
-					continue;
-				}
-			}
 			const size_t renderQueueTag = shadowMesh.m_renderQueueTag;
 			if (renderQueueTag != opaqueQueueTag && renderQueueTag != maskedQueueTag)
 			{
@@ -581,6 +575,29 @@ void ShadowPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView
 			const bool bSkinned = proxy.GetSkeletonOffset() != (std::numeric_limits<uint32_t>::max)() &&
 				mesh->m_vertexDescription->HasAttribute(RHI::RHIVertexDescription::DefaultBoneIdsBinding) &&
 				mesh->m_vertexDescription->HasAttribute(RHI::RHIVertexDescription::DefaultBoneWeightsBinding);
+			const bool bDistanceLimited = shadowMesh.m_maxCameraDistance < (std::numeric_limits<float>::max)();
+			// The scene query tests the whole proxy. Each rigid submesh can be
+			// culled against the fitted light volume, including in a cascade.
+			const bool bCanCullSubmesh = source->m_meshes.Num() > 1u && !bSkinned &&
+				!shadowMesh.m_customDepthShader && mesh->m_bounds.IsValid();
+			if (bCanCullSubmesh || bDistanceLimited)
+			{
+				Math::AABB worldBounds = mesh->m_bounds;
+				worldBounds.Apply(meshWorldMatrix);
+				if (bCanCullSubmesh && !lightFrustum.OverlapsAABB(worldBounds))
+				{
+					continue;
+				}
+				if (bDistanceLimited)
+				{
+					const glm::vec3 cameraPosition(sceneView.m_cameraTransform.m_position);
+					const glm::vec3 closestPoint = glm::clamp(cameraPosition, worldBounds.m_min, worldBounds.m_max);
+					if (glm::distance(cameraPosition, closestPoint) > shadowMesh.m_maxCameraDistance)
+					{
+						continue;
+					}
+				}
+			}
 			const bool bMasked = renderQueueTag == maskedQueueTag;
 			auto depthMaterial = SelectShadowMaterial(
 				mesh->m_vertexDescription, shadowPass.m_shadowType, bSkinned, bMasked,
@@ -745,10 +762,6 @@ void ShadowPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView
 					const uint32_t lod = shadowPass.m_lighMatrixIndex == 0u && visibleLod < lastLod ?
 						visibleLod + 1u : lastLod;
 					shadowLod = sourceMesh->GetLod(lod);
-					if (!shadowLod)
-					{
-						shadowLod = sourceMesh;
-					}
 				}
 				for (size_t instanceIndex = 0u; instanceIndex < group.m_instanceTransforms.Num();
 					++instanceIndex)
@@ -765,11 +778,22 @@ void ShadowPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView
 						payloadComplete[payloadIndex] = false;
 						continue;
 					}
+					const glm::mat4 meshWorldMatrix =
+						proxy.ResolveInstancedMeshWorldMatrix(group, instanceIndex, meshIndex);
+					// The scene query tests the entire group. Reject individual rigid
+					// instances outside the fitted shadow volume before packing draws.
+					if (!bSkinned && !customDepthShader && mesh->m_bounds.IsValid())
+					{
+						Math::AABB worldBounds = mesh->m_bounds;
+						worldBounds.Apply(meshWorldMatrix);
+						if (!lightFrustum.OverlapsAABB(worldBounds))
+						{
+							continue;
+						}
+					}
 					const uint64_t stableKey = BuildPackedDrawStableKey(proxy.m_handle, proxy.GetProducerKey(),
 						static_cast<uint32_t>(groupIndex + 1u), static_cast<uint32_t>(meshIndex),
 						static_cast<uint32_t>(instanceIndex));
-					const glm::mat4 meshWorldMatrix =
-						proxy.ResolveInstancedMeshWorldMatrix(group, instanceIndex, meshIndex);
 					RHIBatch batch = batchTemplate;
 					batch.m_mesh = mesh;
 					if (bArenaView)
@@ -818,7 +842,7 @@ void ShadowPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 
 	const auto requiresBlur = [](const RHIUpdateShadowMapCommand& pass)
 	{
-		return pass.m_shadowType == EShadowType::EVSM &&
+		return !pass.m_bUnfiltered && pass.m_shadowType == EShadowType::EVSM &&
 			(pass.m_blurRadius.x > 0.1f || pass.m_blurRadius.y > 0.1f);
 	};
 	const bool bHasBlur = std::any_of(sceneView.m_shadowMapsToUpdate.begin(), sceneView.m_shadowMapsToUpdate.end(), requiresBlur);
@@ -990,7 +1014,7 @@ void ShadowPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 						sizeof(uint32_t),
 						numInstanceIndices,
 						1u) &&
-					frameGraph->BindDisabledContactShadows(candidateBindings))
+						frameGraph->BindDisabledContactShadows(candidateBindings))
 				{
 					viewResources.m_perInstanceData = candidateBindings;
 					viewResources.m_sizePerInstanceData = sizeof(PerInstanceData) * numInstances;
@@ -1008,6 +1032,7 @@ void ShadowPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 			}
 		}
 
+		const RHIRenderTarget* lastWrittenBase = nullptr;
 		for (uint32_t index = 0; index < sceneView.m_shadowMapsToUpdate.Num(); index++)
 		{
 			char debugMarker[64];
@@ -1021,10 +1046,9 @@ void ShadowPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 				shadowPass.m_renderArea :
 				glm::ivec4(0, 0, shadowExtent.x, shadowExtent.y);
 
-			RHI::RHIRenderTargetPtr depthAttachment = driver->GetOrAddTemporaryRenderTarget(
-				driver->GetDepthBuffer()->GetFormat(),
-				shadowExtent,
-				1);
+			const auto depthAttachment = shadowPass.m_cachedDepthAttachment ?
+				shadowPass.m_cachedDepthAttachment :
+				driver->GetOrAddTemporaryRenderTarget(driver->GetDepthBuffer()->GetFormat(), shadowExtent, 1);
 			const bool bRequiresBlur = requiresBlur(shadowPass);
 			RHI::RHIRenderTargetPtr blurAttachment;
 			if (depthAttachment && bRequiresBlur && blurShaderBindings)
@@ -1038,13 +1062,39 @@ void ShadowPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 				{
 					if (auto token = sceneView.m_shadowMapsToUpdate[dependency].m_payloadCompletionToken) token->Complete(false);
 				}
-				if (depthAttachment) driver->ReleaseTemporaryRenderTarget(depthAttachment);
+				if (depthAttachment && !shadowPass.m_cachedDepthAttachment)
+				{
+					driver->ReleaseTemporaryRenderTarget(depthAttachment);
+				}
 				continue;
 			}
 
 			commands->BeginDebugRegion(commandList, debugMarker, DebugContext::Color_CmdGraphics);
 			{
-				const auto depthAttachmentLayout = RHI::IsDepthStencilFormat(depthAttachment->GetFormat()) ? EImageLayout::DepthStencilAttachmentOptimal : EImageLayout::DepthAttachmentOptimal;
+				const auto depthAttachmentLayout = RHI::IsDepthStencilFormat(depthAttachment->GetFormat()) ?
+					EImageLayout::DepthStencilAttachmentOptimal : EImageLayout::DepthAttachmentOptimal;
+
+				bool bLoadedBase = false;
+				const bool bBaseAvailable = (shadowPass.m_shadowBasePayload &&
+					shadowPass.m_shadowBasePayload->IsSuccessful()) ||
+					lastWrittenBase == shadowPass.m_shadowBaseColor.GetRawPtr();
+				if (shadowPass.m_shadowBaseColor && shadowPass.m_shadowBaseDepth && bBaseAvailable)
+				{
+					// Copy raw depth as well as the encoded samples. The ordinary reverse-Z
+					// test then selects the closest static or moving caster on each texel.
+					const auto copyBase = [&](const RHIRenderTargetPtr& source, const RHIRenderTargetPtr& destination)
+					{
+						commands->ImageMemoryBarrier(commandList, source, EImageLayout::TransferSrcOptimal);
+						commands->ImageMemoryBarrier(commandList, destination, EImageLayout::TransferDstOptimal);
+						return commands->BlitImage(commandList, source, destination, renderArea, renderArea,
+							ETextureFiltration::Nearest);
+					};
+					const bool bColorCopied = copyBase(shadowPass.m_shadowBaseColor, shadowPass.m_shadowMap);
+					const bool bDepthCopied = copyBase(shadowPass.m_shadowBaseDepth, depthAttachment);
+					bLoadedBase = bColorCopied && bDepthCopied;
+					commands->ImageMemoryBarrier(commandList, shadowPass.m_shadowBaseColor, EImageLayout::ShaderReadOnlyOptimal);
+					commands->ImageMemoryBarrier(commandList, shadowPass.m_shadowBaseDepth, depthAttachmentLayout);
+				}
 
 				commands->ImageMemoryBarrier(commandList, shadowPass.m_shadowMap, EImageLayout::ColorAttachmentOptimal);
 				commands->ImageMemoryBarrier(commandList, depthAttachment, depthAttachmentLayout);
@@ -1063,7 +1113,7 @@ void ShadowPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 					depthAttachment,
 					glm::vec4(renderArea),
 					glm::ivec2(0, 0),
-					!bUsesAtlasTile,
+					!bUsesAtlasTile && !bLoadedBase,
 					shadowClearValue,
 					0.0f,
 					false,
@@ -1274,8 +1324,16 @@ void ShadowPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 				// the direct PCF path and the final EVSM blur pass.
 				commands->ImageMemoryBarrier(commandList, shadowPass.m_shadowMap, EImageLayout::ShaderReadOnlyOptimal);
 
-				driver->ReleaseTemporaryRenderTarget(depthAttachment);
-
+				if (shadowPass.m_cachedDepthAttachment)
+				{
+					// An incomplete packet still rendered its available casters and clear.
+					// It can seed the overlay this frame, but its failed token prevents reuse.
+					lastWrittenBase = shadowPass.m_shadowMap.GetRawPtr();
+				}
+				else
+				{
+					driver->ReleaseTemporaryRenderTarget(depthAttachment);
+				}
 			}
 			commands->EndDebugRegion(commandList);
 
@@ -1318,6 +1376,21 @@ void ShadowPrepassNode::CalculateLightProjectionForCascades(
 	TVector<glm::mat4>& outMatrices,
 	const Math::AABB& worldCasterBounds)
 {
+	CalculateLightProjectionForCascades(lightView, cameraWorld, aspect, fovY, cameraNearPlane,
+		cameraFarPlane, outMatrices, worldCasterBounds, {});
+}
+
+void ShadowPrepassNode::CalculateLightProjectionForCascades(
+	const glm::mat4& lightView,
+	const glm::mat4& cameraWorld,
+	float aspect,
+	float fovY,
+	float cameraNearPlane,
+	float cameraFarPlane,
+	TVector<glm::mat4>& outMatrices,
+	const Math::AABB& worldCasterBounds,
+	std::span<const glm::mat4> retainedProjections)
+{
 	SAILOR_PROFILE_FUNCTION();
 	const auto& graphicsProfile = App::GetActiveGraphicsSettings();
 	const float shadowFarPlane = (std::min)(cameraFarPlane, graphicsProfile.GetShadowDistance());
@@ -1326,6 +1399,7 @@ void ShadowPrepassNode::CalculateLightProjectionForCascades(
 		graphicsProfile.m_shadowCascadeCount,
 		1u,
 		LightingECS::NumCascades);
+	const bool bExtendedRange = activeCascadeCount > 1u && shadowFarPlane > graphicsProfile.m_shadowDistance;
 	outMatrices.Clear(false);
 	outMatrices.Reserve(activeCascadeCount);
 	for (uint32_t i = 0; i < activeCascadeCount; ++i)
@@ -1344,11 +1418,111 @@ void ShadowPrepassNode::CalculateLightProjectionForCascades(
 			cascadeNear = (std::max)(cameraNearPlane, previousSplit - overlap);
 		}
 
-		outMatrices.Add(CalculateLightProjectionMatrix(lightView, cameraWorld, aspect, fovY,
-			cascadeNear,
-			cascadeFar,
-			10.0f,
-			glm::ivec2(graphicsProfile.GetShadowCascadeResolution(i)),
-			LightingECS::ShadowCasterDepthExtension, worldCasterBounds));
+		// The distant slice is already large. Keep a small receiver guard and fit
+		// source-side depth to the scene bounds, just as for the nearer cascades.
+		const bool bDistantCascade = bExtendedRange && i + 1u == activeCascadeCount;
+		const float depthMultiplier = bDistantCascade ? 1.05f : 10.0f;
+		const auto resolution = glm::ivec2(graphicsProfile.GetShadowCascadeResolution(i));
+		Math::Frustum receiver;
+		receiver.ExtractFrustumPlanes(cameraWorld, aspect, fovY, cascadeNear, cascadeFar);
+		auto projection = receiver.CalculateOrthoMatrixByView(lightView, depthMultiplier,
+			resolution, LightingECS::ShadowCasterDepthExtension, worldCasterBounds);
+		if (bExtendedRange && !bDistantCascade)
+		{
+			// Geometry behind every receiver cannot shadow any point in the
+			// slice. Keep the fitted source plane so off-screen casters survive.
+			float receiverBack = std::numeric_limits<float>::max();
+			for (const auto& corner : receiver.GetCorners())
+			{
+				receiverBack = (std::min)(receiverBack, (lightView * glm::vec4(corner, 1.0f)).z);
+			}
+			const float oldBack = -projection[3][2] / projection[2][2];
+			const float source = oldBack + 1.0f / projection[2][2];
+			const float receiverGuard = (std::max)(5.0f, (cascadeFar - cascadeNear) * 0.05f);
+			const float back = (std::max)(oldBack, receiverBack - receiverGuard);
+			projection[2][2] = 1.0f / (source - back);
+			projection[3][2] = -back * projection[2][2];
+		}
+		else if (bDistantCascade && resolution.x > 6 && resolution.y > 6)
+		{
+			glm::vec2 receiverMin(std::numeric_limits<float>::max());
+			glm::vec2 receiverMax(std::numeric_limits<float>::lowest());
+			for (const auto& corner : receiver.GetCorners())
+			{
+				const glm::vec2 lightSpace = lightView * glm::vec4(corner, 1.0f);
+				receiverMin = glm::min(receiverMin, lightSpace);
+				receiverMax = glm::max(receiverMax, lightSpace);
+			}
+			// A far receiver occupies a fraction of the stable sphere. Keep the
+			// original source-side caster depth and guard the tighter XY bounds
+			// against PCF taps and small movements.
+			constexpr float boundsGrid = 32.0f;
+			const glm::vec2 guard = 3.0f * (receiverMax - receiverMin) / (glm::vec2(resolution) - 6.0f);
+			receiverMin = glm::floor((receiverMin - guard) / boundsGrid) * boundsGrid;
+			receiverMax = glm::ceil((receiverMax + guard) / boundsGrid) * boundsGrid;
+			const glm::vec2 size = receiverMax - receiverMin;
+			projection[0][0] = 2.0f / size.x;
+			projection[1][1] = 2.0f / size.y;
+			projection[3][0] = -(receiverMax.x + receiverMin.x) / size.x;
+			projection[3][1] = -(receiverMax.y + receiverMin.y) / size.y;
+		}
+		if (bExtendedRange)
+		{
+			// Keep the complete fitted slice inside stable light-space cells.
+			// Small translations no longer invalidate a shadow map only because
+			// its near/far planes moved by a fraction of a metre.
+			const float grid = glm::clamp((cascadeFar - cascadeNear) * 0.04f, 0.25f, 16.0f);
+			if (!bDistantCascade && resolution.x > 0 && resolution.y > 0)
+			{
+				for (int axis = 0; axis < 2; ++axis)
+				{
+					const float radius = 1.0f / projection[axis][axis];
+					const float center = -projection[3][axis] * radius;
+					const float stableRadius = std::ceil(radius / grid) * grid + grid;
+					const float texel = 2.0f * stableRadius / static_cast<float>(resolution[axis]);
+					if (texel > grid)
+					{
+						continue;
+					}
+					const float cell = std::floor(grid / texel) * texel;
+					const float stableCenter = std::round(center / cell) * cell;
+					projection[axis][axis] = 1.0f / stableRadius;
+					projection[3][axis] = -stableCenter * projection[axis][axis];
+				}
+			}
+			const float back = -projection[3][2] / projection[2][2];
+			const float source = back + 1.0f / projection[2][2];
+			const float stableBack = std::floor(back / grid) * grid;
+			const float stableSource = std::ceil(source / grid) * grid;
+			projection[2][2] = 1.0f / (stableSource - stableBack);
+			projection[3][2] = -stableBack * projection[2][2];
+		}
+		const bool bLargeCascade = i > 0u && i + 2u >= activeCascadeCount;
+		if (bLargeCascade && bExtendedRange && i < retainedProjections.size() &&
+			resolution.x > 6 && resolution.y > 6)
+		{
+			const auto& retained = retainedProjections[i];
+			if (retained[0][0] > 0.0f && retained[1][1] > 0.0f && retained[2][2] > 0.0f)
+			{
+				const float requiredSource = (1.0f - projection[3][2]) / projection[2][2];
+				const float retainedSource = (1.0f - retained[3][2]) / retained[2][2];
+				const glm::vec2 xyLimit = glm::vec2(1.0f) - 6.0f / glm::vec2(resolution);
+				const glm::mat4 retainedViewProjection = retained * lightView;
+				bool bFits = retainedSource + 0.001f >= requiredSource;
+				for (const auto& corner : receiver.GetCorners())
+				{
+					const auto clip = retainedViewProjection * glm::vec4(corner, 1.0f);
+					bFits &= glm::all(glm::lessThanEqual(glm::abs(glm::vec2(clip)), xyLimit)) &&
+						clip.z >= 0.0f && clip.z <= 1.0f;
+				}
+				// Preserve the existing receiver coverage and caster-side depth
+				// until movement consumes the filtering guard.
+				if (bFits)
+				{
+					projection = retained;
+				}
+			}
+		}
+		outMatrices.Add(projection);
 	}
 }

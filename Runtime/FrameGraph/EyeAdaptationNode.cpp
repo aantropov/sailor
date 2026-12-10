@@ -152,10 +152,11 @@ void EyeAdaptationNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 			0.0f
 		};
 
+		constexpr uint32_t histogramTileSize = 32u;
 		commands->ImageMemoryBarrier(commandList, hdrColor, EImageLayout::ComputeRead);
 		commands->Dispatch(commandList, m_pComputeHistogramShader->GetComputeShaderRHI(),
-			(hdrColor->GetExtent().x + 15) / 16,
-			(hdrColor->GetExtent().y + 15) / 16,
+			(hdrColor->GetExtent().x + histogramTileSize - 1u) / histogramTileSize,
+			(hdrColor->GetExtent().y + histogramTileSize - 1u) / histogramTileSize,
 			1,
 			{ m_computeHistogramShaderBindings },
 			&pushConstantsHistogram, sizeof(pushConstantsHistogram));

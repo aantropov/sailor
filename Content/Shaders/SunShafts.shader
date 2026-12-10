@@ -73,6 +73,7 @@ glslFragment: |
     float sunShaftsIntensity;
     int   sunShaftsDistance;
     float nightSkyLuminance;
+    int   cloudLightSamples;
   } data;
   
   layout(set=1, binding=6) uniform sampler2D cloudsSampler;

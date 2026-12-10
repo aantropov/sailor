@@ -8,6 +8,7 @@
 #include "Engine/World.h"
 #include "AssetRegistry/Model/ModelImporter.h"
 #include "AssetRegistry/Material/MaterialImporter.h"
+#include "AssetRegistry/Shader/ShaderCompiler.h"
 #include "AssetRegistry/Texture/TextureImporter.h"
 #include "RHI/DebugContext.h"
 #include "RHI/MaterialMetadata.h"
@@ -310,6 +311,24 @@ namespace
 		}
 		resource.m_depthRevision = depthRevision;
 
+		const auto trackCustomShadow = [&resource](const ShaderSetPtr& shader)
+		{
+			if (!shader)
+			{
+				return;
+			}
+			const auto asset = App::GetSubmodule<ShaderCompiler>()->LoadShaderAsset(shader->GetFileId());
+			if (!asset || !asset->GetSupportedDefines().Contains("PACKED_SHADOW_CASTER"))
+			{
+				// The generic shadow shader handles materials with only a camera-depth variant.
+				return;
+			}
+			// A custom shadow stage can read frame time. A material can opt in if
+			// its shadow coverage depends only on scene inputs and camera state.
+			const bool bCacheable = shader->GetDefines().Contains("CACHEABLE_SHADOW_DEPTH");
+			resource.m_bHasVolatileShadowDepth |= !bCacheable;
+			resource.m_bShadowNeedsExactCamera |= bCacheable;
+		};
 		size_t shadowRevision = geometryRevision;
 		if (proxy.m_shadowCaster)
 		{
@@ -325,8 +344,11 @@ namespace
 					shadowMesh.m_baseColorSampler,
 					std::hash<float>{}(shadowMesh.m_alphaCutoff),
 					std::hash<float>{}(shadowMesh.m_maxCameraDistance));
+				resource.m_bShadowNeedsExactCamera |=
+					shadowMesh.m_maxCameraDistance < (std::numeric_limits<float>::max)();
 				if (shadowMesh.m_customDepthMaterial)
 				{
+					trackCustomShadow(shadowMesh.m_customDepthShader);
 					HashMaterialVersion(
 						shadowRevision,
 						shadowMesh.m_customDepthMaterial);
@@ -339,6 +361,8 @@ namespace
 		}
 		for (const auto& group : proxy.m_instancedGroups)
 		{
+			resource.m_bShadowNeedsExactCamera |= group.m_bCastShadows &&
+				group.m_maxShadowDistance < (std::numeric_limits<float>::max)();
 			HashCombine(
 				shadowRevision,
 				group.m_bCastShadows, group.m_preserveLodsForShadows,
@@ -359,6 +383,10 @@ namespace
 					group.m_materials[index] &&
 					group.m_materials[index]->GetRenderState().IsRequiredCustomDepthShader())
 				{
+					if (group.m_bCastShadows)
+					{
+						trackCustomShadow(group.m_sourceMaterialShaders[index]);
+					}
 					const auto materialVersion = group.m_materials[index]->GetVersion();
 					HashCombine(
 						shadowRevision,
@@ -368,6 +396,8 @@ namespace
 				}
 			}
 		}
+		resource.m_bShadowDependsOnCamera = resource.m_bShadowNeedsExactCamera ||
+			(resource.m_bHasLods && proxy.m_lodPolicy.m_bEnabled);
 		resource.m_shadowRevision = shadowRevision;
 	}
 
@@ -1245,25 +1275,12 @@ TVector<RHIVisibleShadowCaster> RHISceneView::TraceShadowCasters(
 
 void RHISceneView::TraceShadowCasters(
 	const Math::Frustum& frustum,
-	TVector<RHIVisibleShadowCaster>& result) const
+	TVector<RHIVisibleShadowCaster>& result,
+	EShadowCasterLayer layer) const
 {
 	SAILOR_PROFILE_FUNCTION();
 
 	result.Clear(false);
-	size_t numShadowCandidates = 0u;
-	for (const auto& sceneVersion : m_sceneVersions)
-	{
-		if (sceneVersion)
-		{
-			numShadowCandidates += sceneVersion->m_dynamicOctree ?
-				sceneVersion->m_dynamicOctree->Num() : 0u;
-			numShadowCandidates += sceneVersion->m_stationaryOctree ?
-				sceneVersion->m_stationaryOctree->Num() : 0u;
-			numShadowCandidates += sceneVersion->m_staticOctree ?
-				sceneVersion->m_staticOctree->Num() : 0u;
-		}
-	}
-	result.Reserve(numShadowCandidates);
 	for (const auto& spatialVersion : m_sceneVersions)
 	{
 		if (!spatialVersion || !spatialVersion->m_sceneVersion)
@@ -1271,29 +1288,43 @@ void RHISceneView::TraceShadowCasters(
 			continue;
 		}
 
-		auto appendHandle = [&result,
-			&sceneVersion = spatialVersion->m_sceneVersion](
-			const RenderInstanceHandle& handle)
+		const auto& sceneVersion = spatialVersion->m_sceneVersion;
+		auto appendHandle = [&](const RenderInstanceHandle& handle)
+		{
+			const RHISceneInstanceRecord* record = nullptr;
+			if (!sceneVersion->Resolve(handle, record) || !record || !record->CastsShadow())
 			{
-				const RHISceneInstanceRecord* record = nullptr;
-				if (!sceneVersion->Resolve(handle, record) || !record ||
-					(record->m_renderFlags & 1u) == 0u)
-				{
-					return;
-				}
-				const auto* resource = dynamic_cast<const RHISceneProxyResource*>(
-					record->m_topology.GetRawPtr());
-				if (!resource || !resource->m_proxy.m_shadowCaster)
-				{
-					return;
-				}
-
-				RHIVisibleShadowCaster visible(handle, *record, *resource);
-				result.Add(std::move(visible));
+				return;
+			}
+			const auto* resource = dynamic_cast<const RHISceneProxyResource*>(record->m_topology.GetRawPtr());
+			if (!resource || !resource->m_proxy.m_shadowCaster)
+			{
+				return;
+			}
+			if (layer == EShadowCasterLayer::Cached && record->UsesShadowOverlay())
+			{
+				return;
+			}
+			if (record->m_worldBounds.IsValid() && !frustum.OverlapsAABB(record->m_worldBounds))
+			{
+				return;
+			}
+			result.Emplace(handle, *record, *resource);
 		};
-		if (spatialVersion->m_dynamicOctree)
+		if (layer != EShadowCasterLayer::Cached && spatialVersion->m_dynamicOctree)
 		{
 			spatialVersion->m_dynamicOctree->Trace(frustum, appendHandle);
+		}
+		if (layer == EShadowCasterLayer::Overlay)
+		{
+			if (sceneVersion->m_nondynamicShadowOverlayHandles)
+			{
+				for (const auto& handle : *sceneVersion->m_nondynamicShadowOverlayHandles)
+				{
+					appendHandle(handle);
+				}
+			}
+			continue;
 		}
 		if (spatialVersion->m_stationaryOctree)
 		{
@@ -1304,7 +1335,6 @@ void RHISceneView::TraceShadowCasters(
 			spatialVersion->m_staticOctree->Trace(frustum, appendHandle);
 		}
 	}
-
 }
 
 void RHISceneView::PrepareVisibleProxies(uint32_t cameraIndex,

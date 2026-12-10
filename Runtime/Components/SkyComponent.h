@@ -31,6 +31,9 @@ namespace Sailor
 		SAILOR_API float GetCloudsCoverage() const { return m_skyParams.m_cloudsCoverage; }
 		SAILOR_API void SetCloudsCoverage(float value);
 
+		SAILOR_API int32_t GetCloudLightSamples() const { return m_skyParams.m_cloudLightSamples; }
+		SAILOR_API void SetCloudLightSamples(int32_t value);
+
 		SAILOR_API float GetCloudsAttenuation1() const { return m_skyParams.m_cloudsAttenuation1; }
 		SAILOR_API void SetCloudsAttenuation1(float value);
 
@@ -91,6 +94,10 @@ namespace Sailor
 		SAILOR_API const glm::vec3& GetGroundAlbedo() const { return m_groundAlbedo; }
 		SAILOR_API void SetGroundAlbedo(const glm::vec3& value);
 
+		SAILOR_API bool GetCloudsDimSun() const { return m_bCloudsDimSun; }
+		SAILOR_API void SetCloudsDimSun(bool value) { m_bCloudsDimSun = value; }
+		SAILOR_API float GetDirectSunTransmission() const;
+
 		SAILOR_API const SkyParameters& GetSkyParameters() const { return m_skyParams; }
 
 	protected:
@@ -106,6 +113,7 @@ namespace Sailor
 		float m_sunAngleDegrees = 60.0f;
 		float m_sunAzimuthDegrees = 191.30993f;
 		float m_giIndirectIntensity = 1.0f;
+		bool m_bCloudsDimSun = false;
 	};
 }
 
@@ -124,6 +132,12 @@ REFL_AUTO(
 
 	func(GetCloudsCoverage, property("cloudsCoverage"), Range(0.0, 2.0)),
 	func(SetCloudsCoverage, property("cloudsCoverage")),
+
+	func(GetCloudsDimSun, property("cloudsDimSun")),
+	func(SetCloudsDimSun, property("cloudsDimSun")),
+
+	func(GetCloudLightSamples, property("cloudLightSamples"), Range(2.0, 4.0)),
+	func(SetCloudLightSamples, property("cloudLightSamples")),
 
 	func(GetCloudsAttenuation1, property("cloudsAttenuation1"), Range(0.1, 0.3)),
 	func(SetCloudsAttenuation1, property("cloudsAttenuation1")),

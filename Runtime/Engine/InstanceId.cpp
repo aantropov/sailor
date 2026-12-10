@@ -1,6 +1,7 @@
 #include "Engine/InstanceId.h"
 #include "Containers/Hash.h"
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstdio>
 #ifdef _WIN32
@@ -17,6 +18,24 @@ namespace
 	constexpr size_t CanonicalGameObjectIdLength = 20;
 	constexpr size_t LegacyComponentIdLength = 16;
 	constexpr size_t CanonicalComponentIdLength = 32;
+
+	std::mt19937_64& GetInstanceIdGenerator()
+	{
+		// Seeding a fresh generator with one random_device result caps the ID entropy
+		// at the width of that result, even when the formatted ID is longer.
+		thread_local std::mt19937_64 generator = []
+		{
+			std::random_device randomDevice;
+			std::array<std::random_device::result_type, 8> entropy;
+			for (auto& word : entropy)
+			{
+				word = randomDevice();
+			}
+			std::seed_seq seed(entropy.begin(), entropy.end());
+			return std::mt19937_64(seed);
+		}();
+		return generator;
+	}
 
 	bool IsHexString(std::string_view id)
 	{
@@ -108,11 +127,9 @@ bool InstanceId::operator==(const InstanceId& rhs) const
 
 InstanceId InstanceId::GenerateNewInstanceId()
 {
-	std::random_device rd;
-	std::mt19937_64 gen(rd());
-	std::uniform_int_distribution<uint64_t> dis;
-	const uint64_t randomNumber = dis(gen);
-	const uint16_t randomSuffix = static_cast<uint16_t>(dis(gen));
+	auto& generator = GetInstanceIdGenerator();
+	const uint64_t randomNumber = generator();
+	const uint16_t randomSuffix = static_cast<uint16_t>(generator());
 	return FromHash(randomNumber, randomSuffix);
 }
 
@@ -156,10 +173,7 @@ InstanceId InstanceId::GenerateNewComponentId(const InstanceId& gameObjectId)
 	CoCreateGuid(&win32);
 	sprintf_s(buffer, "%08lX%04hX%04hX", win32.Data1, win32.Data2, win32.Data3);
 #else
-	std::random_device rd;
-	std::mt19937_64 gen(rd());
-	std::uniform_int_distribution<uint64_t> dis;
-	const uint64_t randomNumber = dis(gen);
+	const uint64_t randomNumber = GetInstanceIdGenerator()();
 	std::snprintf(buffer, sizeof(buffer), "%016llX", static_cast<unsigned long long>(randomNumber));
 #endif
 
