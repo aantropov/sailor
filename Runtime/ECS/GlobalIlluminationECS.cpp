@@ -630,7 +630,8 @@ void GlobalIlluminationECS::TickRuntimeProvider(float deltaTime)
 	}
 
 	glm::vec3 priorityPosition;
-	if (!TryGetRuntimePriorityPosition(priorityPosition))
+	RuntimeGIProbeView view;
+	if (!TryGetRuntimePriorityPosition(priorityPosition, &view))
 	{
 		SetDiagnostic(
 			"experimental runtime GI probes are waiting for an active camera");
@@ -718,6 +719,23 @@ void GlobalIlluminationECS::TickRuntimeProvider(float deltaTime)
 		}
 	}
 
+	if (m_worldSettings.m_runtimeProbes.m_cameraRelative && m_runtimePreparedScene &&
+		!m_runtimeScenePreparationTask && !m_bRuntimeSceneRebuildRequested)
+	{
+		const float spacing = m_worldSettings.m_runtimeProbes.m_minProbeSpacing * quality.m_spacingMultiplier;
+		const bool viewChanged = std::abs(glm::dot(view.m_rotation, m_runtimeGridView.m_rotation)) < 0.999f ||
+			std::abs(view.m_verticalFov - m_runtimeGridView.m_verticalFov) > 1.0f ||
+			std::abs(view.m_aspect - m_runtimeGridView.m_aspect) > 0.01f ||
+			view.m_near != m_runtimeGridView.m_near || view.m_far != m_runtimeGridView.m_far;
+		if (viewChanged || glm::any(glm::greaterThan(glm::abs(priorityPosition - m_runtimeGridAnchor), glm::vec3(spacing * 1.5f))))
+		{
+			std::string diagnostic;
+			if (!StartRuntimeSolver(priorityPosition, diagnostic))
+			{
+				SetDiagnostic(diagnostic);
+			}
+		}
+	}
 	m_runtimeProbes.Tick(deltaTime);
 	PublishRuntimeSnapshotIfNeeded();
 }
@@ -933,6 +951,7 @@ bool GlobalIlluminationECS::StartRuntimeSolver(
 	request.m_qualitySettings = ResolveRuntimeQualitySettings();
 	request.m_sampler = m_runtimePreparedScene->m_sampler;
 	request.m_priorityPosition = priorityPosition;
+	TryGetRuntimePriorityPosition(request.m_priorityPosition, &request.m_view);
 	request.m_geometryBounds = m_runtimePreparedScene->m_worldBounds;
 	request.m_geometryGeneration =
 		m_runtimePreparedScene->m_geometryHash;
@@ -945,6 +964,9 @@ bool GlobalIlluminationECS::StartRuntimeSolver(
 	{
 		return false;
 	}
+	const float spacing = request.m_worldSettings.m_minProbeSpacing * request.m_qualitySettings.m_spacingMultiplier;
+	m_runtimeGridView = request.m_view;
+	m_runtimeGridAnchor = (glm::floor(priorityPosition / spacing) + 0.5f) * spacing;
 	m_runtimeStartedPublishedRevision = m_runtimeProbes.GetStatus().m_publishedRevision;
 	SetDiagnostic(outDiagnostic);
 	return true;
@@ -1065,7 +1087,7 @@ GlobalIlluminationECS::ResolveRuntimeQualitySettings() const noexcept
 }
 
 bool GlobalIlluminationECS::TryGetRuntimePriorityPosition(
-	glm::vec3& outPosition) const
+	glm::vec3& outPosition, RuntimeGIProbeView* view) const
 {
 	CameraECS* camera = GetWorld() ? GetWorld()->GetECS<CameraECS>() : nullptr;
 	if (!camera)
@@ -1077,6 +1099,10 @@ bool GlobalIlluminationECS::TryGetRuntimePriorityPosition(
 	if (!camera->TryGetActiveCamera(transform, cameraData))
 	{
 		return false;
+	}
+	if (view)
+	{
+		*view = { transform.GetRotation(), cameraData.GetFov(), cameraData.GetAspect(), cameraData.GetZNear(), cameraData.GetZFar() };
 	}
 	outPosition = glm::vec3(transform.m_position);
 	return std::isfinite(outPosition.x) &&

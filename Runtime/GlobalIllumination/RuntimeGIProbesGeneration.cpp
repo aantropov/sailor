@@ -5,6 +5,8 @@
 #include "Math/Math.h"
 
 #include <algorithm>
+#include <array>
+#include <map>
 #include <chrono>
 #include <cmath>
 #include <utility>
@@ -62,26 +64,30 @@ namespace Sailor
 			return result;
 		}
 
-		const GIProbeBrick& brick = generation.m_workingData->m_bricks[0];
 		struct OrderedCell final
 		{
 			glm::uvec3 m_cell{};
+			uint32_t m_brick;
 			float m_distanceSquared = 0.0f;
 		};
 
-		const glm::uvec3 cellCounts = brick.m_probeCounts - glm::uvec3(1u);
-		const glm::vec3 cellSpacing = (brick.m_max - brick.m_min) / glm::vec3(cellCounts);
 		std::vector<OrderedCell> cells;
-		cells.reserve(static_cast<size_t>(cellCounts.x) * cellCounts.y * cellCounts.z);
-		for (uint32_t z = 0u; z < cellCounts.z; ++z)
+		cells.reserve(generation.m_probes.size());
+		for (uint32_t brickIndex = 0; brickIndex < generation.m_workingData->m_bricks.Num(); ++brickIndex)
 		{
-			for (uint32_t y = 0u; y < cellCounts.y; ++y)
+			const auto& brick = generation.m_workingData->m_bricks[brickIndex];
+			const glm::uvec3 cellCounts = brick.m_probeCounts - glm::uvec3(1u);
+			const glm::vec3 cellSpacing = (brick.m_max - brick.m_min) / glm::vec3(cellCounts);
+			for (uint32_t z = 0u; z < cellCounts.z; ++z)
 			{
-				for (uint32_t x = 0u; x < cellCounts.x; ++x)
+				for (uint32_t y = 0u; y < cellCounts.y; ++y)
 				{
-					const glm::vec3 center = brick.m_min + (glm::vec3(x, y, z) + glm::vec3(0.5f)) * cellSpacing;
-					const glm::vec3 delta = center - generation.m_request.m_priorityPosition;
-					cells.push_back(OrderedCell{glm::uvec3(x, y, z), glm::dot(delta, delta)});
+					for (uint32_t x = 0u; x < cellCounts.x; ++x)
+					{
+						const glm::vec3 center = brick.m_min + (glm::vec3(x, y, z) + glm::vec3(0.5f)) * cellSpacing;
+						const glm::vec3 delta = center - generation.m_request.m_priorityPosition;
+						cells.push_back(OrderedCell{glm::uvec3(x, y, z), brickIndex, glm::dot(delta, delta)});
+					}
 				}
 			}
 		}
@@ -92,6 +98,10 @@ namespace Sailor
 				if (lhs.m_distanceSquared != rhs.m_distanceSquared)
 				{
 					return lhs.m_distanceSquared < rhs.m_distanceSquared;
+				}
+				if (lhs.m_brick != rhs.m_brick)
+				{
+					return lhs.m_brick < rhs.m_brick;
 				}
 				if (lhs.m_cell.z != rhs.m_cell.z)
 				{
@@ -105,7 +115,7 @@ namespace Sailor
 			});
 
 		std::vector<uint8_t> scheduled(generation.m_probes.size(), 0u);
-		const auto appendProbe = [&result, &scheduled, &brick](uint32_t x, uint32_t y, uint32_t z)
+		const auto appendProbe = [&result, &scheduled](const GIProbeBrick& brick, uint32_t x, uint32_t y, uint32_t z)
 		{
 			const uint32_t probeIndex =
 				brick.m_firstProbeIndex + x + brick.m_probeCounts.x * (y + brick.m_probeCounts.y * z);
@@ -123,7 +133,7 @@ namespace Sailor
 				{
 					for (uint32_t x = 0u; x < 2u; ++x)
 					{
-						appendProbe(cell.m_cell.x + x, cell.m_cell.y + y, cell.m_cell.z + z);
+						appendProbe(generation.m_workingData->m_bricks[cell.m_brick], cell.m_cell.x + x, cell.m_cell.y + y, cell.m_cell.z + z);
 					}
 				}
 			}
@@ -184,44 +194,91 @@ namespace Sailor
 			(std::max)(request.m_worldSettings.m_normalBias + request.m_worldSettings.m_viewBias, spacing * 0.01f);
 		const ProbeGridBounds geometryBounds{request.m_geometryBounds.m_min - glm::vec3(geometryPadding),
 			request.m_geometryBounds.m_max + glm::vec3(geometryPadding)};
+		TVector<ProbeGrid> grids;
+		const auto& view = request.m_view;
+		const bool hasView = request.m_worldSettings.m_cameraRelative && view.m_verticalFov > 0.0f &&
+			view.m_verticalFov < 179.0f && view.m_aspect > 0.0f && view.m_far > view.m_near && view.m_near > 0.0f;
+		if (hasView)
+		{
+			uint32_t brickBudget = publicationLimitedCapacity / 27u;
+			while (brickBudget && GetPublicationUploadBytes(27u * brickBudget, brickBudget) >
+				request.m_qualitySettings.m_maxDirtyUploadBytesPerFrame)
+			{
+				--brickBudget;
+			}
+			glm::mat4 world = glm::mat4_cast(view.m_rotation);
+			world[3] = glm::vec4(request.m_priorityPosition, 1.0f);
+			Math::Frustum frustum;
+			frustum.ExtractFrustumPlanes(world, view.m_aspect, view.m_verticalFov, view.m_near, view.m_far);
+			grids = BuildFrustumProbeGrids(geometryBounds, frustum, request.m_priorityPosition, spacing, brickBudget);
+		}
+		const bool adaptive = !grids.IsEmpty();
 		ProbeGrid grid;
-		if (!TryBuildSceneProbeGrid(geometryBounds, spacing, publicationLimitedCapacity, grid))
+		if (grids.IsEmpty() && request.m_worldSettings.m_cameraRelative)
+		{
+			// Give a landscape more horizontal coverage than vertical coverage.
+			uint32_t width = 2u;
+			for (uint32_t n = 3u; n * n * (std::max)(2u, n / 2u) <= publicationLimitedCapacity; ++n)
+			{
+				width = n;
+			}
+			grid.m_counts = {width, (std::max)(2u, width / 2u), width};
+			grid.m_spacing = spacing;
+			grid.m_min = (glm::floor(request.m_priorityPosition / spacing) -
+				glm::vec3(grid.m_counts / 2u) + 0.5f) * spacing;
+			grid.m_max = grid.m_min + glm::vec3(grid.m_counts - 1u) * spacing;
+			grids.Add(grid);
+		}
+		else if (grids.IsEmpty() && !TryBuildSceneProbeGrid(geometryBounds, spacing, publicationLimitedCapacity, grid))
 		{
 			outDiagnostic = "runtime GI probes could not fit the scene bounds into the active capacity";
 			return {};
 		}
-		data.m_bakeSettings.m_maxSubdivisionLevel = 0u;
-		data.m_bakeSettings.m_minProbeSpacing = grid.m_spacing;
-		data.m_volumeMin = grid.m_min;
-		data.m_volumeMax = grid.m_max;
-
-		const uint32_t probeCount = grid.m_counts.x * grid.m_counts.y * grid.m_counts.z;
-		GIProbeBrick brick;
-		brick.m_min = grid.m_min;
-		brick.m_max = grid.m_max;
-		brick.m_subdivisionLevel = 0u;
-		brick.m_firstProbeIndex = 0u;
-		brick.m_probeCounts = grid.m_counts;
-		brick.m_probeCount = probeCount;
-		data.m_bricks.Add(brick);
-		for (uint32_t z = 0u; z < grid.m_counts.z; ++z)
+		if (grids.IsEmpty())
 		{
-			for (uint32_t y = 0u; y < grid.m_counts.y; ++y)
-			{
-				for (uint32_t x = 0u; x < grid.m_counts.x; ++x)
-				{
-					GIProbe probe;
-					probe.m_position = brick.m_min + glm::vec3(x, y, z) * grid.m_spacing;
-					probe.m_validity = 0.0f;
-					probe.m_flags = 0u;
-					data.m_probes.Add(probe);
+			grids.Add(grid);
+		}
+		data.m_bakeSettings.m_maxSubdivisionLevel = adaptive ? GIProbesMaxSubdivisionLevel : 0u;
+		data.m_bakeSettings.m_minProbeSpacing = adaptive ? spacing : grids[0].m_spacing;
+		data.m_volumeMin = grids[0].m_min;
+		data.m_volumeMax = grids[0].m_max;
 
-					ProbeWork work;
-					work.m_probe = probe;
-					work.m_layoutPosition = probe.m_position;
-					work.m_key.m_worldCell = glm::ivec3(x, y, z);
-					work.m_key.m_geometryGeneration = request.m_geometryGeneration;
-					generation->m_probes.push_back(std::move(work));
+		for (uint32_t brickIndex = 0; brickIndex < grids.Num(); ++brickIndex)
+		{
+			const auto& grid = grids[brickIndex];
+			data.m_volumeMin = glm::min(data.m_volumeMin, grid.m_min);
+			data.m_volumeMax = glm::max(data.m_volumeMax, grid.m_max);
+			const uint32_t probeCount = grid.m_counts.x * grid.m_counts.y * grid.m_counts.z;
+			GIProbeBrick brick;
+			brick.m_min = grid.m_min;
+			brick.m_max = grid.m_max;
+			brick.m_subdivisionLevel = adaptive ? GIProbesMaxSubdivisionLevel - (std::min)(GIProbesMaxSubdivisionLevel,
+				static_cast<uint32_t>(std::round(std::log2(grid.m_spacing / spacing)))) : 0u;
+			brick.m_firstProbeIndex = static_cast<uint32_t>(data.m_probes.Num());
+			brick.m_probeCounts = grid.m_counts;
+			brick.m_probeCount = probeCount;
+			data.m_bricks.Add(brick);
+			for (uint32_t z = 0u; z < grid.m_counts.z; ++z)
+			{
+				for (uint32_t y = 0u; y < grid.m_counts.y; ++y)
+				{
+					for (uint32_t x = 0u; x < grid.m_counts.x; ++x)
+					{
+						GIProbe probe;
+						probe.m_position = brick.m_min + glm::vec3(x, y, z) * grid.m_spacing;
+						probe.m_validity = 0.0f;
+						probe.m_flags = 0u;
+						data.m_probes.Add(probe);
+
+						ProbeWork work;
+						work.m_probe = probe;
+						work.m_brickIndex = brickIndex;
+						work.m_layoutPosition = probe.m_position;
+						work.m_key.m_worldCell = request.m_worldSettings.m_cameraRelative ?
+							glm::ivec3(glm::floor(probe.m_position / spacing)) : glm::ivec3(x, y, z);
+						work.m_key.m_geometryGeneration = request.m_geometryGeneration;
+						generation->m_probes.push_back(std::move(work));
+					}
 				}
 			}
 		}
@@ -252,11 +309,54 @@ namespace Sailor
 			next.m_initialLayoutHash == previous.m_initialLayoutHash &&
 			next.m_probes.size() == previous.m_probes.size() &&
 			AreTransportSettingsCompatible(previous.m_workingData->m_bakeSettings, next.m_workingData->m_bakeSettings);
+		const bool bReuseOverlap = next.m_request.m_worldSettings.m_cameraRelative &&
+			previous.m_request.m_worldSettings.m_cameraRelative &&
+			next.m_request.m_geometryGeneration == previous.m_request.m_geometryGeneration &&
+			AreTransportSettingsCompatible(previous.m_workingData->m_bakeSettings, next.m_workingData->m_bakeSettings);
+		// Identical world-space bricks retain both transport and illumination across camera turns.
+		using BrickKey = std::array<float, 6>;
+		auto brickKey = [](const GIProbeBrick& b) -> BrickKey { return {b.m_min.x, b.m_min.y, b.m_min.z, b.m_max.x, b.m_max.y, b.m_max.z}; };
+		const auto& oldBricks = previous.m_workingData->m_bricks;
+		TVector<uint32_t> oldOffsets;
+		constexpr uint32_t missing = std::numeric_limits<uint32_t>::max();
+		if (bReuseOverlap && !bLayoutCompatible)
+		{
+			std::map<BrickKey, uint32_t> offsets;
+			for (const auto& brick : oldBricks)
+			{
+				offsets.emplace(brickKey(brick), brick.m_firstProbeIndex);
+			}
+			for (const auto& brick : next.m_workingData->m_bricks)
+			{
+				const auto it = offsets.find(brickKey(brick));
+				oldOffsets.Add(it == offsets.end() ? missing : it->second);
+			}
+		}
+		const GIProbeBrick& oldBrick = oldBricks[0];
 		for (uint32_t probeIndex = 0u; probeIndex < next.m_probes.size(); ++probeIndex)
 		{
 			ProbeWork& probe = next.m_probes[probeIndex];
 			const GIProbeBrick& brick = next.m_workingData->m_bricks[probe.m_brickIndex];
 			const ProbeWork* previousProbe = bLayoutCompatible ? &previous.m_probes[probeIndex] : nullptr;
+			if (!previousProbe && bReuseOverlap)
+			{
+				const uint32_t offset = oldOffsets[probe.m_brickIndex];
+				if (offset != missing)
+				{
+					previousProbe = &previous.m_probes[offset + probeIndex - brick.m_firstProbeIndex];
+				}
+			}
+			if (!previousProbe && bReuseOverlap && previous.m_workingData->m_bakeSettings.m_maxSubdivisionLevel == 0u &&
+				next.m_workingData->m_bakeSettings.m_maxSubdivisionLevel == 0u)
+			{
+				const glm::ivec3 cell = probe.m_key.m_worldCell - previous.m_probes.front().m_key.m_worldCell;
+				if (glm::all(glm::greaterThanEqual(cell, glm::ivec3(0))) &&
+					glm::all(glm::lessThan(cell, glm::ivec3(oldBrick.m_probeCounts))))
+				{
+					previousProbe = &previous.m_probes[cell.x + oldBrick.m_probeCounts.x *
+						(cell.y + oldBrick.m_probeCounts.y * cell.z)];
+				}
+			}
 			const bool bSamePosition =
 				previousProbe &&
 				glm::all(glm::lessThanEqual(glm::abs(previousProbe->m_layoutPosition - probe.m_layoutPosition),

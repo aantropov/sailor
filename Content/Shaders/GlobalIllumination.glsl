@@ -1,4 +1,7 @@
-#if defined(FRAGMENT) || defined(COMPUTE)
+#if defined(VERTEX) && defined(SAILOR_GI_VERTEX_LOOKUP)
+#define GI_VERTEX_RECEIVER
+#endif
+#if defined(FRAGMENT) || defined(COMPUTE) || defined(GI_VERTEX_RECEIVER)
 
 const uint GLOBAL_ILLUMINATION_LEAF_BIT = 0x80000000u;
 const uint GLOBAL_ILLUMINATION_MAX_TRAVERSAL_STEPS = 128u;
@@ -76,21 +79,21 @@ layout(std430, set = 1, binding = 12) readonly buffer GlobalIlluminationHeaderSS
   uvec4 identity;
 } globalIlluminationHeader;
 
-#ifdef COMPUTE
+#if defined(COMPUTE) || defined(SAILOR_GI_WORLD_LOOKUP) || defined(GI_VERTEX_RECEIVER)
 layout(std430, set = 1, binding = 13) readonly buffer GlobalIlluminationBvhSSBO
 {
   GlobalIlluminationBvhNode instance[];
 } globalIlluminationBvh;
 #endif
 
-#if defined(COMPUTE) || defined(FRAGMENT)
+#if defined(COMPUTE) || defined(FRAGMENT) || defined(GI_VERTEX_RECEIVER)
 layout(std430, set = 1, binding = 14) readonly buffer GlobalIlluminationBricksSSBO
 {
   GlobalIlluminationBrick instance[];
 } globalIlluminationBricks;
 #endif
 
-#ifdef FRAGMENT
+#if defined(FRAGMENT) || defined(GI_VERTEX_RECEIVER)
 layout(std430, set = 1, binding = 15) readonly buffer GlobalIlluminationProbesSSBO
 {
   GlobalIlluminationProbe instance[];
@@ -340,7 +343,7 @@ float GlobalIlluminationMomentVisibility(
   return chebyshev * chebyshev * chebyshev;
 }
 
-#ifdef COMPUTE
+#if defined(COMPUTE) || defined(SAILOR_GI_WORLD_LOOKUP) || defined(GI_VERTEX_RECEIVER)
 bool GlobalIlluminationFindBrickCandidates(
   vec3 worldPosition,
   float queryRadius,
@@ -466,7 +469,7 @@ bool GlobalIlluminationFindBrickCandidates(
 }
 #endif
 
-#ifdef FRAGMENT
+#if defined(FRAGMENT) || defined(GI_VERTEX_RECEIVER)
 GlobalIlluminationShBasis GlobalIlluminationBuildShBasis(vec3 normal)
 {
   const float x = normal.x;
@@ -857,7 +860,7 @@ vec3 ApplyGlobalIlluminationDebug(
   return indirectLighting;
 }
 
-#ifdef FRAGMENT
+#if defined(FRAGMENT) || defined(GI_VERTEX_RECEIVER)
 bool GlobalIlluminationProbeCellCandidateIsBetter(
   uint containmentRank,
   uint subdivision,
@@ -1003,6 +1006,11 @@ bool SelectGlobalIlluminationProbeCell(
   selectedProbeCell.subdivision = 0u;
   selectedProbeCell.adaptiveFaceMask = 0u;
   selectedProbeCell.allProbesFullyValid = false;
+#ifdef GI_VERTEX_RECEIVER
+  bool foundProbeCell = false;
+  uint selectedContainmentRank = 0u;
+  uint selectedSubdivision = 0u;
+#else
   const ivec2 cellExtent =
     textureSize(g_globalIlluminationProbeCellIndicesSampler, 0);
   if(globalIlluminationHeader.counts.z == 0u ||
@@ -1063,6 +1071,31 @@ bool SelectGlobalIlluminationProbeCell(
     selectedScore = 1.0;
   }
 
+#endif
+#if defined(SAILOR_GI_WORLD_LOOKUP) || defined(GI_VERTEX_RECEIVER)
+  // Late depth writers can cover an unrelated prepass surface. Locate the
+  // receiver in world space instead of searching adjacent background pixels.
+  uvec4 candidates;
+  uint candidateCount;
+  if(GlobalIlluminationFindBrickCandidates(samplingPosition, 0.0, candidates, candidateCount))
+  {
+    for(uint i = 0u; i < candidateCount; ++i)
+    {
+      GlobalIlluminationProbeCell candidate;
+      uint rank;
+      float distanceSquared;
+      if(GlobalIlluminationReadSupportedProbeCell(candidates[i], samplingPosition, candidate, rank, distanceSquared) &&
+        rank > 0u && (!foundProbeCell || rank > selectedContainmentRank ||
+        (rank == selectedContainmentRank && candidate.subdivision > selectedSubdivision)))
+      {
+        selectedProbeCell = candidate;
+        selectedContainmentRank = rank;
+        selectedSubdivision = candidate.subdivision;
+        foundProbeCell = true;
+      }
+    }
+  }
+#else
   // Geometric-normal bias can move a receiver over an adaptive brick boundary.
   // The other subpixel channels are already resident in the same cache line,
   // so prefer a containing neighbor before accepting a supported near cell.
@@ -1175,6 +1208,7 @@ bool SelectGlobalIlluminationProbeCell(
       }
     }
   }
+#endif
   return foundProbeCell;
 }
 

@@ -31,6 +31,7 @@ namespace Sailor
 		bool m_bIncludeSky = true;
 		bool m_bIncludeEmissive = true;
 		bool m_bIncludeDirectLighting = true;
+		bool m_cameraRelative = false;
 
 		bool operator==(const RuntimeGIProbesSettings&) const noexcept = default;
 		YAML::Node Serialize() const;

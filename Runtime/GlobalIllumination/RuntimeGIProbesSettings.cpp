@@ -16,6 +16,7 @@ YAML::Node RuntimeGIProbesSettings::Serialize() const
 	::Serialize(result, "includeDirectLighting", m_bIncludeDirectLighting);
 	SERIALIZE_PROPERTY(result, m_bounceCount);
 	SERIALIZE_PROPERTY(result, m_minProbeSpacing);
+	SERIALIZE_PROPERTY(result, m_cameraRelative);
 	SERIALIZE_PROPERTY(result, m_normalBias);
 	SERIALIZE_PROPERTY(result, m_viewBias);
 	SERIALIZE_PROPERTY(result, m_maxRayDistance);
@@ -37,6 +38,7 @@ bool RuntimeGIProbesSettings::Deserialize(const YAML::Node& inData)
 		deserialize("includeDirectLighting", m_bIncludeDirectLighting) &&
 		deserialize("bounceCount", m_bounceCount) &&
 		deserialize("minProbeSpacing", m_minProbeSpacing) &&
+		deserialize("cameraRelative", m_cameraRelative) &&
 		deserialize("normalBias", m_normalBias) &&
 		deserialize("viewBias", m_viewBias) &&
 		deserialize("maxRayDistance", m_maxRayDistance) &&

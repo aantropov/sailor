@@ -155,7 +155,7 @@ namespace Sailor
 		SAILOR_PROFILE_FUNCTION();
 		GIProbesData& data = *publication.m_snapshot;
 		const uint32_t probeCount = static_cast<uint32_t>(data.m_probes.Num());
-		publication.m_uploadBytes = RuntimeGIProbesInternal::GetPublicationUploadBytes(probeCount);
+		publication.m_uploadBytes = RuntimeGIProbesInternal::GetPublicationUploadBytes(probeCount, static_cast<uint32_t>(data.m_bricks.Num()));
 		if (publication.m_uploadBytes > publication.m_generation->m_request.m_qualitySettings.m_maxDirtyUploadBytesPerFrame)
 		{
 			return "runtime GI publication exceeded its configured upload budget";

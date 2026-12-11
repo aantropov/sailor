@@ -615,6 +615,7 @@ message RuntimeGIProbesSettings {
 	float view_bias = 8;
 	float max_ray_distance = 9;
 	float sun_angle_threshold_degrees = 10;
+	optional bool camera_relative = 11;
 }
 
 message RuntimeGIProbesPreviewRequest {

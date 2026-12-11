@@ -170,6 +170,7 @@ namespace Sailor::Protocol::EditorEngineProtocolCommands
 		destination.set_view_bias(source.m_viewBias);
 		destination.set_max_ray_distance(source.m_maxRayDistance);
 		destination.set_sun_angle_threshold_degrees(source.m_sunAngleThresholdDegrees);
+		destination.set_camera_relative(source.m_cameraRelative);
 	}
 
 	static sailor::editor::v1::GlobalIlluminationProbeResidency ToProtocolGlobalIlluminationProbeResidency(
@@ -312,6 +313,10 @@ namespace Sailor::Protocol::EditorEngineProtocolCommands
 				nativeSettings.m_runtimeProbes.m_viewBias = runtime.view_bias();
 				nativeSettings.m_runtimeProbes.m_maxRayDistance = runtime.max_ray_distance();
 				nativeSettings.m_runtimeProbes.m_sunAngleThresholdDegrees = runtime.sun_angle_threshold_degrees();
+				if (runtime.has_camera_relative())
+				{
+					nativeSettings.m_runtimeProbes.m_cameraRelative = runtime.camera_relative();
+				}
 				if (!nativeSettings.m_runtimeProbes.Validate(diagnostic))
 				{
 					bValid = false;

@@ -621,17 +621,18 @@ PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT
 
 inline constexpr RuntimeGIProbesSettings::Impl_::Impl_(
     ::_pbi::ConstantInitialized) noexcept
-      : version_{0u},
+      : _cached_size_{0},
+        version_{0u},
+        bounce_count_{0u},
         include_sky_{false},
         include_emissive_{false},
         include_direct_lighting_{false},
-        bounce_count_{0u},
+        camera_relative_{false},
         min_probe_spacing_{0},
         normal_bias_{0},
         view_bias_{0},
         max_ray_distance_{0},
-        sun_angle_threshold_degrees_{0},
-        _cached_size_{0} {}
+        sun_angle_threshold_degrees_{0} {}
 
 template <typename>
 PROTOBUF_CONSTEXPR RuntimeGIProbesSettings::RuntimeGIProbesSettings(::_pbi::ConstantInitialized)
@@ -2854,7 +2855,7 @@ const ::uint32_t
         ~0u,  // no _split_
         ~0u,  // no sizeof(Split)
         PROTOBUF_FIELD_OFFSET(::sailor::editor::v1::ViewportEventBatchResult, _impl_.events_),
-        ~0u,  // no _has_bits_
+        PROTOBUF_FIELD_OFFSET(::sailor::editor::v1::RuntimeGIProbesSettings, _impl_._has_bits_),
         PROTOBUF_FIELD_OFFSET(::sailor::editor::v1::RuntimeGIProbesSettings, _internal_metadata_),
         ~0u,  // no _extensions_
         ~0u,  // no _oneof_case_
@@ -2872,6 +2873,18 @@ const ::uint32_t
         PROTOBUF_FIELD_OFFSET(::sailor::editor::v1::RuntimeGIProbesSettings, _impl_.view_bias_),
         PROTOBUF_FIELD_OFFSET(::sailor::editor::v1::RuntimeGIProbesSettings, _impl_.max_ray_distance_),
         PROTOBUF_FIELD_OFFSET(::sailor::editor::v1::RuntimeGIProbesSettings, _impl_.sun_angle_threshold_degrees_),
+        PROTOBUF_FIELD_OFFSET(::sailor::editor::v1::RuntimeGIProbesSettings, _impl_.camera_relative_),
+        ~0u,
+        ~0u,
+        ~0u,
+        ~0u,
+        ~0u,
+        ~0u,
+        ~0u,
+        ~0u,
+        ~0u,
+        ~0u,
+        0,
         ~0u,  // no _has_bits_
         PROTOBUF_FIELD_OFFSET(::sailor::editor::v1::RuntimeGIProbesPreviewRequest, _internal_metadata_),
         ~0u,  // no _extensions_
@@ -3030,14 +3043,14 @@ static const ::_pbi::MigrationSchema
         {788, -1, -1, sizeof(::sailor::editor::v1::ViewportToolShortcutEvent)},
         {797, -1, -1, sizeof(::sailor::editor::v1::ViewportEvent)},
         {812, -1, -1, sizeof(::sailor::editor::v1::ViewportEventBatchResult)},
-        {821, -1, -1, sizeof(::sailor::editor::v1::RuntimeGIProbesSettings)},
-        {839, -1, -1, sizeof(::sailor::editor::v1::RuntimeGIProbesPreviewRequest)},
-        {848, -1, -1, sizeof(::sailor::editor::v1::RuntimeGIProbesPauseRequest)},
-        {857, -1, -1, sizeof(::sailor::editor::v1::RuntimeGIProbesState)},
-        {881, -1, -1, sizeof(::sailor::editor::v1::RuntimeGIProbesPreviewBudgetRequest)},
-        {890, -1, -1, sizeof(::sailor::editor::v1::UpdateMaterialPreviewRequest)},
-        {908, -1, -1, sizeof(::sailor::editor::v1::MaterialPreviewSessionRequest)},
-        {918, -1, -1, sizeof(::sailor::editor::v1::MaterialPreviewResult)},
+        {821, 840, -1, sizeof(::sailor::editor::v1::RuntimeGIProbesSettings)},
+        {851, -1, -1, sizeof(::sailor::editor::v1::RuntimeGIProbesPreviewRequest)},
+        {860, -1, -1, sizeof(::sailor::editor::v1::RuntimeGIProbesPauseRequest)},
+        {869, -1, -1, sizeof(::sailor::editor::v1::RuntimeGIProbesState)},
+        {893, -1, -1, sizeof(::sailor::editor::v1::RuntimeGIProbesPreviewBudgetRequest)},
+        {902, -1, -1, sizeof(::sailor::editor::v1::UpdateMaterialPreviewRequest)},
+        {920, -1, -1, sizeof(::sailor::editor::v1::MaterialPreviewSessionRequest)},
+        {930, -1, -1, sizeof(::sailor::editor::v1::MaterialPreviewResult)},
 };
 static const ::_pb::Message* const file_default_instances[] = {
     &::sailor::editor::v1::_Empty_default_instance_._instance,
@@ -3459,132 +3472,133 @@ const char descriptor_table_protodef_editor_5fengine_2eproto[] ABSL_ATTRIBUTE_SE
     "2+.sailor.editor.v1.ViewportToolShortcut"
     "EventH\000B\t\n\007payloadJ\004\010\003\020\n\"K\n\030ViewportEven"
     "tBatchResult\022/\n\006events\030\001 \003(\0132\037.sailor.ed"
-    "itor.v1.ViewportEvent\"\222\002\n\027RuntimeGIProbe"
+    "itor.v1.ViewportEvent\"\304\002\n\027RuntimeGIProbe"
     "sSettings\022\017\n\007version\030\001 \001(\r\022\023\n\013include_sk"
     "y\030\002 \001(\010\022\030\n\020include_emissive\030\003 \001(\010\022\037\n\027inc"
     "lude_direct_lighting\030\004 \001(\010\022\024\n\014bounce_cou"
     "nt\030\005 \001(\r\022\031\n\021min_probe_spacing\030\006 \001(\002\022\023\n\013n"
     "ormal_bias\030\007 \001(\002\022\021\n\tview_bias\030\010 \001(\002\022\030\n\020m"
     "ax_ray_distance\030\t \001(\002\022#\n\033sun_angle_thres"
-    "hold_degrees\030\n \001(\002\"0\n\035RuntimeGIProbesPre"
-    "viewRequest\022\017\n\007enabled\030\001 \001(\010\"-\n\033RuntimeG"
-    "IProbesPauseRequest\022\016\n\006paused\030\001 \001(\010\"\334\003\n\024"
-    "RuntimeGIProbesState\022=\n\tlifecycle\030\001 \001(\0162"
-    "*.sailor.editor.v1.RuntimeGIProbesLifecy"
-    "cle\022\017\n\007enabled\030\002 \001(\010\022\016\n\006paused\030\003 \001(\010\022\027\n\017"
-    "preview_enabled\030\004 \001(\010\022\030\n\020scene_generatio"
-    "n\030\005 \001(\004\022\033\n\023lighting_generation\030\006 \001(\004\022\032\n\022"
-    "published_revision\030\007 \001(\004\022\020\n\010capacity\030\010 \001"
-    "(\r\022\032\n\022active_probe_count\030\t \001(\r\022\031\n\021ready_"
-    "probe_count\030\n \001(\r\022\024\n\014worker_count\030\013 \001(\r\022"
-    "\027\n\017published_bytes\030\014 \001(\004\022\020\n\010coverage\030\r \001"
-    "(\002\022\022\n\nrefinement\030\016 \001(\002\022\022\n\ndiagnostic\030\017 \001"
-    "(\t\022F\n\016preview_budget\030\020 \001(\0162..sailor.edit"
-    "or.v1.RuntimeGIProbesPreviewBudget\"e\n#Ru"
-    "ntimeGIProbesPreviewBudgetRequest\022>\n\006bud"
-    "get\030\001 \001(\0162..sailor.editor.v1.RuntimeGIPr"
-    "obesPreviewBudget\"\376\001\n\034UpdateMaterialPrev"
-    "iewRequest\022\022\n\nsession_id\030\001 \001(\004\022\020\n\010revisi"
-    "on\030\002 \001(\004\022\025\n\rmaterial_yaml\030\003 \001(\t\022=\n\tprimi"
-    "tive\030\004 \001(\0162*.sailor.editor.v1.MaterialPr"
-    "eviewPrimitive\022\013\n\003yaw\030\005 \001(\002\022\r\n\005pitch\030\006 \001"
-    "(\002\022\020\n\010distance\030\007 \001(\002\022\r\n\005width\030\010 \001(\r\022\016\n\006h"
-    "eight\030\t \001(\r\022\025\n\rmodel_file_id\030\n \001(\t\"K\n\035Ma"
-    "terialPreviewSessionRequest\022\022\n\nsession_i"
-    "d\030\001 \001(\004\022\026\n\016after_revision\030\002 \001(\004\"\264\001\n\025Mate"
-    "rialPreviewResult\022\022\n\nsession_id\030\001 \001(\004\022\020\n"
-    "\010revision\030\002 \001(\004\0225\n\005state\030\003 \001(\0162&.sailor."
-    "editor.v1.MaterialPreviewState\022\r\n\005width\030"
-    "\004 \001(\r\022\016\n\006height\030\005 \001(\r\022\013\n\003png\030\006 \001(\014\022\022\n\ndi"
-    "agnostic\030\007 \001(\t*\360\001\n\032ViewportTransformOper"
-    "ation\022,\n(VIEWPORT_TRANSFORM_OPERATION_UN"
-    "SPECIFIED\020\000\022\'\n#VIEWPORT_TRANSFORM_OPERAT"
-    "ION_SELECT\020\001\022*\n&VIEWPORT_TRANSFORM_OPERA"
-    "TION_TRANSLATE\020\002\022\'\n#VIEWPORT_TRANSFORM_O"
-    "PERATION_ROTATE\020\003\022&\n\"VIEWPORT_TRANSFORM_"
-    "OPERATION_SCALE\020\004*\212\001\n\026ViewportTransformS"
-    "pace\022(\n$VIEWPORT_TRANSFORM_SPACE_UNSPECI"
-    "FIED\020\000\022\"\n\036VIEWPORT_TRANSFORM_SPACE_WORLD"
-    "\020\001\022\"\n\036VIEWPORT_TRANSFORM_SPACE_LOCAL\020\002*\236"
-    "\001\n\032ViewportTransformPivotMode\022-\n)VIEWPOR"
-    "T_TRANSFORM_PIVOT_MODE_UNSPECIFIED\020\000\022\'\n#"
-    "VIEWPORT_TRANSFORM_PIVOT_MODE_PIVOT\020\001\022(\n"
-    "$VIEWPORT_TRANSFORM_PIVOT_MODE_CENTER\020\002*"
-    "\244\001\n\017EditorStatsMode\022!\n\035EDITOR_STATS_MODE"
-    "_UNSPECIFIED\020\000\022\032\n\026EDITOR_STATS_MODE_NONE"
-    "\020\001\022\"\n\036EDITOR_STATS_MODE_RENDER_STATS\020\002\022."
-    "\n*EDITOR_STATS_MODE_RENDER_STATS_AND_QUE"
-    "RIES\020\003*\243\005\n\020EditorRenderMode\022\"\n\036EDITOR_RE"
-    "NDER_MODE_UNSPECIFIED\020\000\022\032\n\026EDITOR_RENDER"
-    "_MODE_LIT\020\001\022(\n$EDITOR_RENDER_MODE_AMBIEN"
-    "T_OCCLUSION\020\002\022\037\n\033EDITOR_RENDER_MODE_CASC"
-    "ADES\020\003\022\"\n\036EDITOR_RENDER_MODE_LIGHT_TILES"
-    "\020\004\022/\n+EDITOR_RENDER_MODE_GLOBAL_ILLUMINA"
-    "TION_ONLY\020\005\0221\n-EDITOR_RENDER_MODE_GLOBAL"
-    "_ILLUMINATION_PROBES\020\006\0221\n-EDITOR_RENDER_"
-    "MODE_GLOBAL_ILLUMINATION_BRICKS\020\007\0223\n/EDI"
-    "TOR_RENDER_MODE_GLOBAL_ILLUMINATION_VALI"
-    "DITY\020\010\0225\n1EDITOR_RENDER_MODE_GLOBAL_ILLU"
-    "MINATION_VISIBILITY\020\t\0224\n0EDITOR_RENDER_M"
-    "ODE_GLOBAL_ILLUMINATION_RESIDENCY\020\n\0229\n5E"
-    "DITOR_RENDER_MODE_GLOBAL_ILLUMINATION_AS"
-    "SET_IDENTITY\020\013\0223\n/EDITOR_RENDER_MODE_GLO"
-    "BAL_ILLUMINATION_FALLBACK\020\014\0227\n3EDITOR_RE"
-    "NDER_MODE_GLOBAL_ILLUMINATION_SUBDIVISIO"
-    "NS\020\r*\247\002\n\021GIProbesBakeState\022$\n GI_PROBES_"
-    "BAKE_STATE_UNSPECIFIED\020\000\022\035\n\031GI_PROBES_BA"
-    "KE_STATE_IDLE\020\001\022\"\n\036GI_PROBES_BAKE_STATE_"
-    "PREPARING\020\002\022\037\n\033GI_PROBES_BAKE_STATE_BAKI"
-    "NG\020\003\022\037\n\033GI_PROBES_BAKE_STATE_SAVING\020\004\022\"\n"
-    "\036GI_PROBES_BAKE_STATE_SUCCEEDED\020\005\022\037\n\033GI_"
-    "PROBES_BAKE_STATE_FAILED\020\006\022\"\n\036GI_PROBES_"
-    "BAKE_STATE_CANCELLED\020\007*\244\001\n\033GlobalIllumin"
-    "ationProbeMode\022.\n*GLOBAL_ILLUMINATION_PR"
-    "OBE_MODE_UNSPECIFIED\020\000\022(\n$GLOBAL_ILLUMIN"
-    "ATION_PROBE_MODE_BLEND\020\001\022+\n\'GLOBAL_ILLUM"
-    "INATION_PROBE_MODE_ADDITIVE\020\002*\260\001\n\026Global"
-    "IlluminationMode\022(\n$GLOBAL_ILLUMINATION_"
-    "MODE_UNSPECIFIED\020\000\022\"\n\036GLOBAL_ILLUMINATIO"
-    "N_MODE_NO_GI\020\001\022$\n GLOBAL_ILLUMINATION_MO"
-    "DE_RUNTIME\020\002\022\"\n\036GLOBAL_ILLUMINATION_MODE"
-    "_BAKED\020\003*\355\002\n\030RuntimeGIProbesLifecycle\022+\n"
-    "\'RUNTIME_GI_PROBES_LIFECYCLE_UNSPECIFIED"
-    "\020\000\022(\n$RUNTIME_GI_PROBES_LIFECYCLE_DISABL"
-    "ED\020\001\022/\n+RUNTIME_GI_PROBES_LIFECYCLE_PREP"
-    "ARING_SCENE\020\002\022\'\n#RUNTIME_GI_PROBES_LIFEC"
-    "YCLE_TRACING\020\003\022%\n!RUNTIME_GI_PROBES_LIFE"
-    "CYCLE_READY\020\004\022&\n\"RUNTIME_GI_PROBES_LIFEC"
-    "YCLE_PAUSED\020\005\022)\n%RUNTIME_GI_PROBES_LIFEC"
-    "YCLE_THROTTLED\020\006\022&\n\"RUNTIME_GI_PROBES_LI"
-    "FECYCLE_FAILED\020\007*\251\001\n\034RuntimeGIProbesPrev"
-    "iewBudget\0220\n,RUNTIME_GI_PROBES_PREVIEW_B"
-    "UDGET_UNSPECIFIED\020\000\022(\n$RUNTIME_GI_PROBES"
-    "_PREVIEW_BUDGET_ECO\020\001\022-\n)RUNTIME_GI_PROB"
-    "ES_PREVIEW_BUDGET_BALANCED\020\002*\234\002\n GlobalI"
-    "lluminationProbeResidency\0223\n/GLOBAL_ILLU"
-    "MINATION_PROBE_RESIDENCY_UNSPECIFIED\020\000\0220"
-    "\n,GLOBAL_ILLUMINATION_PROBE_RESIDENCY_UN"
-    "LOADED\020\001\022/\n+GLOBAL_ILLUMINATION_PROBE_RE"
-    "SIDENCY_LOADING\020\002\0220\n,GLOBAL_ILLUMINATION"
-    "_PROBE_RESIDENCY_RESIDENT\020\003\022.\n*GLOBAL_IL"
-    "LUMINATION_PROBE_RESIDENCY_FAILED\020\004*\267\001\n\030"
-    "MaterialPreviewPrimitive\022*\n&MATERIAL_PRE"
-    "VIEW_PRIMITIVE_UNSPECIFIED\020\000\022%\n!MATERIAL"
-    "_PREVIEW_PRIMITIVE_SPHERE\020\001\022$\n MATERIAL_"
-    "PREVIEW_PRIMITIVE_PLANE\020\002\022\"\n\036MATERIAL_PR"
-    "EVIEW_PRIMITIVE_BOX\020\003*\311\001\n\024MaterialPrevie"
-    "wState\022&\n\"MATERIAL_PREVIEW_STATE_UNSPECI"
-    "FIED\020\000\022\"\n\036MATERIAL_PREVIEW_STATE_PENDING"
-    "\020\001\022 \n\034MATERIAL_PREVIEW_STATE_READY\020\002\022 \n\034"
-    "MATERIAL_PREVIEW_STATE_ERROR\020\003\022!\n\035MATERI"
-    "AL_PREVIEW_STATE_CLOSED\020\004B\"\252\002\037SailorEdit"
-    "or.Protocol.Generatedb\006proto3"
+    "hold_degrees\030\n \001(\002\022\034\n\017camera_relative\030\013 "
+    "\001(\010H\000\210\001\001B\022\n\020_camera_relative\"0\n\035RuntimeG"
+    "IProbesPreviewRequest\022\017\n\007enabled\030\001 \001(\010\"-"
+    "\n\033RuntimeGIProbesPauseRequest\022\016\n\006paused\030"
+    "\001 \001(\010\"\334\003\n\024RuntimeGIProbesState\022=\n\tlifecy"
+    "cle\030\001 \001(\0162*.sailor.editor.v1.RuntimeGIPr"
+    "obesLifecycle\022\017\n\007enabled\030\002 \001(\010\022\016\n\006paused"
+    "\030\003 \001(\010\022\027\n\017preview_enabled\030\004 \001(\010\022\030\n\020scene"
+    "_generation\030\005 \001(\004\022\033\n\023lighting_generation"
+    "\030\006 \001(\004\022\032\n\022published_revision\030\007 \001(\004\022\020\n\010ca"
+    "pacity\030\010 \001(\r\022\032\n\022active_probe_count\030\t \001(\r"
+    "\022\031\n\021ready_probe_count\030\n \001(\r\022\024\n\014worker_co"
+    "unt\030\013 \001(\r\022\027\n\017published_bytes\030\014 \001(\004\022\020\n\010co"
+    "verage\030\r \001(\002\022\022\n\nrefinement\030\016 \001(\002\022\022\n\ndiag"
+    "nostic\030\017 \001(\t\022F\n\016preview_budget\030\020 \001(\0162..s"
+    "ailor.editor.v1.RuntimeGIProbesPreviewBu"
+    "dget\"e\n#RuntimeGIProbesPreviewBudgetRequ"
+    "est\022>\n\006budget\030\001 \001(\0162..sailor.editor.v1.R"
+    "untimeGIProbesPreviewBudget\"\376\001\n\034UpdateMa"
+    "terialPreviewRequest\022\022\n\nsession_id\030\001 \001(\004"
+    "\022\020\n\010revision\030\002 \001(\004\022\025\n\rmaterial_yaml\030\003 \001("
+    "\t\022=\n\tprimitive\030\004 \001(\0162*.sailor.editor.v1."
+    "MaterialPreviewPrimitive\022\013\n\003yaw\030\005 \001(\002\022\r\n"
+    "\005pitch\030\006 \001(\002\022\020\n\010distance\030\007 \001(\002\022\r\n\005width\030"
+    "\010 \001(\r\022\016\n\006height\030\t \001(\r\022\025\n\rmodel_file_id\030\n"
+    " \001(\t\"K\n\035MaterialPreviewSessionRequest\022\022\n"
+    "\nsession_id\030\001 \001(\004\022\026\n\016after_revision\030\002 \001("
+    "\004\"\264\001\n\025MaterialPreviewResult\022\022\n\nsession_i"
+    "d\030\001 \001(\004\022\020\n\010revision\030\002 \001(\004\0225\n\005state\030\003 \001(\016"
+    "2&.sailor.editor.v1.MaterialPreviewState"
+    "\022\r\n\005width\030\004 \001(\r\022\016\n\006height\030\005 \001(\r\022\013\n\003png\030\006"
+    " \001(\014\022\022\n\ndiagnostic\030\007 \001(\t*\360\001\n\032ViewportTra"
+    "nsformOperation\022,\n(VIEWPORT_TRANSFORM_OP"
+    "ERATION_UNSPECIFIED\020\000\022\'\n#VIEWPORT_TRANSF"
+    "ORM_OPERATION_SELECT\020\001\022*\n&VIEWPORT_TRANS"
+    "FORM_OPERATION_TRANSLATE\020\002\022\'\n#VIEWPORT_T"
+    "RANSFORM_OPERATION_ROTATE\020\003\022&\n\"VIEWPORT_"
+    "TRANSFORM_OPERATION_SCALE\020\004*\212\001\n\026Viewport"
+    "TransformSpace\022(\n$VIEWPORT_TRANSFORM_SPA"
+    "CE_UNSPECIFIED\020\000\022\"\n\036VIEWPORT_TRANSFORM_S"
+    "PACE_WORLD\020\001\022\"\n\036VIEWPORT_TRANSFORM_SPACE"
+    "_LOCAL\020\002*\236\001\n\032ViewportTransformPivotMode\022"
+    "-\n)VIEWPORT_TRANSFORM_PIVOT_MODE_UNSPECI"
+    "FIED\020\000\022\'\n#VIEWPORT_TRANSFORM_PIVOT_MODE_"
+    "PIVOT\020\001\022(\n$VIEWPORT_TRANSFORM_PIVOT_MODE"
+    "_CENTER\020\002*\244\001\n\017EditorStatsMode\022!\n\035EDITOR_"
+    "STATS_MODE_UNSPECIFIED\020\000\022\032\n\026EDITOR_STATS"
+    "_MODE_NONE\020\001\022\"\n\036EDITOR_STATS_MODE_RENDER"
+    "_STATS\020\002\022.\n*EDITOR_STATS_MODE_RENDER_STA"
+    "TS_AND_QUERIES\020\003*\243\005\n\020EditorRenderMode\022\"\n"
+    "\036EDITOR_RENDER_MODE_UNSPECIFIED\020\000\022\032\n\026EDI"
+    "TOR_RENDER_MODE_LIT\020\001\022(\n$EDITOR_RENDER_M"
+    "ODE_AMBIENT_OCCLUSION\020\002\022\037\n\033EDITOR_RENDER"
+    "_MODE_CASCADES\020\003\022\"\n\036EDITOR_RENDER_MODE_L"
+    "IGHT_TILES\020\004\022/\n+EDITOR_RENDER_MODE_GLOBA"
+    "L_ILLUMINATION_ONLY\020\005\0221\n-EDITOR_RENDER_M"
+    "ODE_GLOBAL_ILLUMINATION_PROBES\020\006\0221\n-EDIT"
+    "OR_RENDER_MODE_GLOBAL_ILLUMINATION_BRICK"
+    "S\020\007\0223\n/EDITOR_RENDER_MODE_GLOBAL_ILLUMIN"
+    "ATION_VALIDITY\020\010\0225\n1EDITOR_RENDER_MODE_G"
+    "LOBAL_ILLUMINATION_VISIBILITY\020\t\0224\n0EDITO"
+    "R_RENDER_MODE_GLOBAL_ILLUMINATION_RESIDE"
+    "NCY\020\n\0229\n5EDITOR_RENDER_MODE_GLOBAL_ILLUM"
+    "INATION_ASSET_IDENTITY\020\013\0223\n/EDITOR_RENDE"
+    "R_MODE_GLOBAL_ILLUMINATION_FALLBACK\020\014\0227\n"
+    "3EDITOR_RENDER_MODE_GLOBAL_ILLUMINATION_"
+    "SUBDIVISIONS\020\r*\247\002\n\021GIProbesBakeState\022$\n "
+    "GI_PROBES_BAKE_STATE_UNSPECIFIED\020\000\022\035\n\031GI"
+    "_PROBES_BAKE_STATE_IDLE\020\001\022\"\n\036GI_PROBES_B"
+    "AKE_STATE_PREPARING\020\002\022\037\n\033GI_PROBES_BAKE_"
+    "STATE_BAKING\020\003\022\037\n\033GI_PROBES_BAKE_STATE_S"
+    "AVING\020\004\022\"\n\036GI_PROBES_BAKE_STATE_SUCCEEDE"
+    "D\020\005\022\037\n\033GI_PROBES_BAKE_STATE_FAILED\020\006\022\"\n\036"
+    "GI_PROBES_BAKE_STATE_CANCELLED\020\007*\244\001\n\033Glo"
+    "balIlluminationProbeMode\022.\n*GLOBAL_ILLUM"
+    "INATION_PROBE_MODE_UNSPECIFIED\020\000\022(\n$GLOB"
+    "AL_ILLUMINATION_PROBE_MODE_BLEND\020\001\022+\n\'GL"
+    "OBAL_ILLUMINATION_PROBE_MODE_ADDITIVE\020\002*"
+    "\260\001\n\026GlobalIlluminationMode\022(\n$GLOBAL_ILL"
+    "UMINATION_MODE_UNSPECIFIED\020\000\022\"\n\036GLOBAL_I"
+    "LLUMINATION_MODE_NO_GI\020\001\022$\n GLOBAL_ILLUM"
+    "INATION_MODE_RUNTIME\020\002\022\"\n\036GLOBAL_ILLUMIN"
+    "ATION_MODE_BAKED\020\003*\355\002\n\030RuntimeGIProbesLi"
+    "fecycle\022+\n\'RUNTIME_GI_PROBES_LIFECYCLE_U"
+    "NSPECIFIED\020\000\022(\n$RUNTIME_GI_PROBES_LIFECY"
+    "CLE_DISABLED\020\001\022/\n+RUNTIME_GI_PROBES_LIFE"
+    "CYCLE_PREPARING_SCENE\020\002\022\'\n#RUNTIME_GI_PR"
+    "OBES_LIFECYCLE_TRACING\020\003\022%\n!RUNTIME_GI_P"
+    "ROBES_LIFECYCLE_READY\020\004\022&\n\"RUNTIME_GI_PR"
+    "OBES_LIFECYCLE_PAUSED\020\005\022)\n%RUNTIME_GI_PR"
+    "OBES_LIFECYCLE_THROTTLED\020\006\022&\n\"RUNTIME_GI"
+    "_PROBES_LIFECYCLE_FAILED\020\007*\251\001\n\034RuntimeGI"
+    "ProbesPreviewBudget\0220\n,RUNTIME_GI_PROBES"
+    "_PREVIEW_BUDGET_UNSPECIFIED\020\000\022(\n$RUNTIME"
+    "_GI_PROBES_PREVIEW_BUDGET_ECO\020\001\022-\n)RUNTI"
+    "ME_GI_PROBES_PREVIEW_BUDGET_BALANCED\020\002*\234"
+    "\002\n GlobalIlluminationProbeResidency\0223\n/G"
+    "LOBAL_ILLUMINATION_PROBE_RESIDENCY_UNSPE"
+    "CIFIED\020\000\0220\n,GLOBAL_ILLUMINATION_PROBE_RE"
+    "SIDENCY_UNLOADED\020\001\022/\n+GLOBAL_ILLUMINATIO"
+    "N_PROBE_RESIDENCY_LOADING\020\002\0220\n,GLOBAL_IL"
+    "LUMINATION_PROBE_RESIDENCY_RESIDENT\020\003\022.\n"
+    "*GLOBAL_ILLUMINATION_PROBE_RESIDENCY_FAI"
+    "LED\020\004*\267\001\n\030MaterialPreviewPrimitive\022*\n&MA"
+    "TERIAL_PREVIEW_PRIMITIVE_UNSPECIFIED\020\000\022%"
+    "\n!MATERIAL_PREVIEW_PRIMITIVE_SPHERE\020\001\022$\n"
+    " MATERIAL_PREVIEW_PRIMITIVE_PLANE\020\002\022\"\n\036M"
+    "ATERIAL_PREVIEW_PRIMITIVE_BOX\020\003*\311\001\n\024Mate"
+    "rialPreviewState\022&\n\"MATERIAL_PREVIEW_STA"
+    "TE_UNSPECIFIED\020\000\022\"\n\036MATERIAL_PREVIEW_STA"
+    "TE_PENDING\020\001\022 \n\034MATERIAL_PREVIEW_STATE_R"
+    "EADY\020\002\022 \n\034MATERIAL_PREVIEW_STATE_ERROR\020\003"
+    "\022!\n\035MATERIAL_PREVIEW_STATE_CLOSED\020\004B\"\252\002\037"
+    "SailorEditor.Protocol.Generatedb\006proto3"
 };
 static ::absl::once_flag descriptor_table_editor_5fengine_2eproto_once;
 PROTOBUF_CONSTINIT const ::_pbi::DescriptorTable descriptor_table_editor_5fengine_2eproto = {
     false,
     false,
-    18709,
+    18759,
     descriptor_table_protodef_editor_5fengine_2eproto,
     "editor_engine.proto",
     &descriptor_table_editor_5fengine_2eproto_once,
@@ -25877,6 +25891,10 @@ void ViewportEventBatchResult::InternalSwap(ViewportEventBatchResult* PROTOBUF_R
 
 class RuntimeGIProbesSettings::_Internal {
  public:
+  using HasBits =
+      decltype(std::declval<RuntimeGIProbesSettings>()._impl_._has_bits_);
+  static constexpr ::int32_t kHasBitsOffset =
+      8 * PROTOBUF_FIELD_OFFSET(RuntimeGIProbesSettings, _impl_._has_bits_);
 };
 
 RuntimeGIProbesSettings::RuntimeGIProbesSettings(::google::protobuf::Arena* arena)
@@ -25954,15 +25972,15 @@ const ::google::protobuf::internal::ClassData* RuntimeGIProbesSettings::GetClass
   return _class_data_.base();
 }
 PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1
-const ::_pbi::TcParseTable<4, 10, 0, 0, 2> RuntimeGIProbesSettings::_table_ = {
+const ::_pbi::TcParseTable<4, 11, 0, 0, 2> RuntimeGIProbesSettings::_table_ = {
   {
-    0,  // no _has_bits_
+    PROTOBUF_FIELD_OFFSET(RuntimeGIProbesSettings, _impl_._has_bits_),
     0, // no _extensions_
-    10, 120,  // max_field_number, fast_idx_mask
+    11, 120,  // max_field_number, fast_idx_mask
     offsetof(decltype(_table_), field_lookup_table),
-    4294966272,  // skipmap
+    4294965248,  // skipmap
     offsetof(decltype(_table_), field_entries),
-    10,  // num_field_entries
+    11,  // num_field_entries
     0,  // num_aux_entries
     offsetof(decltype(_table_), field_names),  // no aux_entries
     _class_data_.base(),
@@ -26003,7 +26021,9 @@ const ::_pbi::TcParseTable<4, 10, 0, 0, 2> RuntimeGIProbesSettings::_table_ = {
     // float sun_angle_threshold_degrees = 10;
     {::_pbi::TcParser::FastF32S1,
      {85, 63, 0, PROTOBUF_FIELD_OFFSET(RuntimeGIProbesSettings, _impl_.sun_angle_threshold_degrees_)}},
-    {::_pbi::TcParser::MiniParse, {}},
+    // optional bool camera_relative = 11;
+    {::_pbi::TcParser::SingularVarintNoZag1<bool, offsetof(RuntimeGIProbesSettings, _impl_.camera_relative_), 0>(),
+     {88, 0, 0, PROTOBUF_FIELD_OFFSET(RuntimeGIProbesSettings, _impl_.camera_relative_)}},
     {::_pbi::TcParser::MiniParse, {}},
     {::_pbi::TcParser::MiniParse, {}},
     {::_pbi::TcParser::MiniParse, {}},
@@ -26012,35 +26032,38 @@ const ::_pbi::TcParseTable<4, 10, 0, 0, 2> RuntimeGIProbesSettings::_table_ = {
     65535, 65535
   }}, {{
     // uint32 version = 1;
-    {PROTOBUF_FIELD_OFFSET(RuntimeGIProbesSettings, _impl_.version_), 0, 0,
+    {PROTOBUF_FIELD_OFFSET(RuntimeGIProbesSettings, _impl_.version_), -1, 0,
     (0 | ::_fl::kFcSingular | ::_fl::kUInt32)},
     // bool include_sky = 2;
-    {PROTOBUF_FIELD_OFFSET(RuntimeGIProbesSettings, _impl_.include_sky_), 0, 0,
+    {PROTOBUF_FIELD_OFFSET(RuntimeGIProbesSettings, _impl_.include_sky_), -1, 0,
     (0 | ::_fl::kFcSingular | ::_fl::kBool)},
     // bool include_emissive = 3;
-    {PROTOBUF_FIELD_OFFSET(RuntimeGIProbesSettings, _impl_.include_emissive_), 0, 0,
+    {PROTOBUF_FIELD_OFFSET(RuntimeGIProbesSettings, _impl_.include_emissive_), -1, 0,
     (0 | ::_fl::kFcSingular | ::_fl::kBool)},
     // bool include_direct_lighting = 4;
-    {PROTOBUF_FIELD_OFFSET(RuntimeGIProbesSettings, _impl_.include_direct_lighting_), 0, 0,
+    {PROTOBUF_FIELD_OFFSET(RuntimeGIProbesSettings, _impl_.include_direct_lighting_), -1, 0,
     (0 | ::_fl::kFcSingular | ::_fl::kBool)},
     // uint32 bounce_count = 5;
-    {PROTOBUF_FIELD_OFFSET(RuntimeGIProbesSettings, _impl_.bounce_count_), 0, 0,
+    {PROTOBUF_FIELD_OFFSET(RuntimeGIProbesSettings, _impl_.bounce_count_), -1, 0,
     (0 | ::_fl::kFcSingular | ::_fl::kUInt32)},
     // float min_probe_spacing = 6;
-    {PROTOBUF_FIELD_OFFSET(RuntimeGIProbesSettings, _impl_.min_probe_spacing_), 0, 0,
+    {PROTOBUF_FIELD_OFFSET(RuntimeGIProbesSettings, _impl_.min_probe_spacing_), -1, 0,
     (0 | ::_fl::kFcSingular | ::_fl::kFloat)},
     // float normal_bias = 7;
-    {PROTOBUF_FIELD_OFFSET(RuntimeGIProbesSettings, _impl_.normal_bias_), 0, 0,
+    {PROTOBUF_FIELD_OFFSET(RuntimeGIProbesSettings, _impl_.normal_bias_), -1, 0,
     (0 | ::_fl::kFcSingular | ::_fl::kFloat)},
     // float view_bias = 8;
-    {PROTOBUF_FIELD_OFFSET(RuntimeGIProbesSettings, _impl_.view_bias_), 0, 0,
+    {PROTOBUF_FIELD_OFFSET(RuntimeGIProbesSettings, _impl_.view_bias_), -1, 0,
     (0 | ::_fl::kFcSingular | ::_fl::kFloat)},
     // float max_ray_distance = 9;
-    {PROTOBUF_FIELD_OFFSET(RuntimeGIProbesSettings, _impl_.max_ray_distance_), 0, 0,
+    {PROTOBUF_FIELD_OFFSET(RuntimeGIProbesSettings, _impl_.max_ray_distance_), -1, 0,
     (0 | ::_fl::kFcSingular | ::_fl::kFloat)},
     // float sun_angle_threshold_degrees = 10;
-    {PROTOBUF_FIELD_OFFSET(RuntimeGIProbesSettings, _impl_.sun_angle_threshold_degrees_), 0, 0,
+    {PROTOBUF_FIELD_OFFSET(RuntimeGIProbesSettings, _impl_.sun_angle_threshold_degrees_), -1, 0,
     (0 | ::_fl::kFcSingular | ::_fl::kFloat)},
+    // optional bool camera_relative = 11;
+    {PROTOBUF_FIELD_OFFSET(RuntimeGIProbesSettings, _impl_.camera_relative_), _Internal::kHasBitsOffset + 0, 0,
+    (0 | ::_fl::kFcOptional | ::_fl::kBool)},
   }},
   // no aux_entries
   {{
@@ -26055,8 +26078,13 @@ PROTOBUF_NOINLINE void RuntimeGIProbesSettings::Clear() {
   (void) cached_has_bits;
 
   ::memset(&_impl_.version_, 0, static_cast<::size_t>(
+      reinterpret_cast<char*>(&_impl_.include_direct_lighting_) -
+      reinterpret_cast<char*>(&_impl_.version_)) + sizeof(_impl_.include_direct_lighting_));
+  _impl_.camera_relative_ = false;
+  ::memset(&_impl_.min_probe_spacing_, 0, static_cast<::size_t>(
       reinterpret_cast<char*>(&_impl_.sun_angle_threshold_degrees_) -
-      reinterpret_cast<char*>(&_impl_.version_)) + sizeof(_impl_.sun_angle_threshold_degrees_));
+      reinterpret_cast<char*>(&_impl_.min_probe_spacing_)) + sizeof(_impl_.sun_angle_threshold_degrees_));
+  _impl_._has_bits_.Clear();
   _internal_metadata_.Clear<::google::protobuf::UnknownFieldSet>();
 }
 
@@ -26145,6 +26173,14 @@ PROTOBUF_NOINLINE void RuntimeGIProbesSettings::Clear() {
                 10, this_._internal_sun_angle_threshold_degrees(), target);
           }
 
+          cached_has_bits = this_._impl_._has_bits_[0];
+          // optional bool camera_relative = 11;
+          if (cached_has_bits & 0x00000001u) {
+            target = stream->EnsureSpace(target);
+            target = ::_pbi::WireFormatLite::WriteBoolToArray(
+                11, this_._internal_camera_relative(), target);
+          }
+
           if (PROTOBUF_PREDICT_FALSE(this_._internal_metadata_.have_unknown_fields())) {
             target =
                 ::_pbi::WireFormat::InternalSerializeUnknownFieldsToArray(
@@ -26175,6 +26211,11 @@ PROTOBUF_NOINLINE void RuntimeGIProbesSettings::Clear() {
               total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(
                   this_._internal_version());
             }
+            // uint32 bounce_count = 5;
+            if (this_._internal_bounce_count() != 0) {
+              total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(
+                  this_._internal_bounce_count());
+            }
             // bool include_sky = 2;
             if (this_._internal_include_sky() != 0) {
               total_size += 2;
@@ -26187,11 +26228,15 @@ PROTOBUF_NOINLINE void RuntimeGIProbesSettings::Clear() {
             if (this_._internal_include_direct_lighting() != 0) {
               total_size += 2;
             }
-            // uint32 bounce_count = 5;
-            if (this_._internal_bounce_count() != 0) {
-              total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(
-                  this_._internal_bounce_count());
+          }
+           {
+            // optional bool camera_relative = 11;
+            cached_has_bits = this_._impl_._has_bits_[0];
+            if (cached_has_bits & 0x00000001u) {
+              total_size += 2;
             }
+          }
+           {
             // float min_probe_spacing = 6;
             if (::absl::bit_cast<::uint32_t>(this_._internal_min_probe_spacing()) != 0) {
               total_size += 5;
@@ -26228,6 +26273,9 @@ void RuntimeGIProbesSettings::MergeImpl(::google::protobuf::MessageLite& to_msg,
   if (from._internal_version() != 0) {
     _this->_impl_.version_ = from._impl_.version_;
   }
+  if (from._internal_bounce_count() != 0) {
+    _this->_impl_.bounce_count_ = from._impl_.bounce_count_;
+  }
   if (from._internal_include_sky() != 0) {
     _this->_impl_.include_sky_ = from._impl_.include_sky_;
   }
@@ -26237,8 +26285,9 @@ void RuntimeGIProbesSettings::MergeImpl(::google::protobuf::MessageLite& to_msg,
   if (from._internal_include_direct_lighting() != 0) {
     _this->_impl_.include_direct_lighting_ = from._impl_.include_direct_lighting_;
   }
-  if (from._internal_bounce_count() != 0) {
-    _this->_impl_.bounce_count_ = from._impl_.bounce_count_;
+  cached_has_bits = from._impl_._has_bits_[0];
+  if (cached_has_bits & 0x00000001u) {
+    _this->_impl_.camera_relative_ = from._impl_.camera_relative_;
   }
   if (::absl::bit_cast<::uint32_t>(from._internal_min_probe_spacing()) != 0) {
     _this->_impl_.min_probe_spacing_ = from._impl_.min_probe_spacing_;
@@ -26255,6 +26304,7 @@ void RuntimeGIProbesSettings::MergeImpl(::google::protobuf::MessageLite& to_msg,
   if (::absl::bit_cast<::uint32_t>(from._internal_sun_angle_threshold_degrees()) != 0) {
     _this->_impl_.sun_angle_threshold_degrees_ = from._impl_.sun_angle_threshold_degrees_;
   }
+  _this->_impl_._has_bits_[0] |= cached_has_bits;
   _this->_internal_metadata_.MergeFrom<::google::protobuf::UnknownFieldSet>(from._internal_metadata_);
 }
 
@@ -26269,6 +26319,7 @@ void RuntimeGIProbesSettings::CopyFrom(const RuntimeGIProbesSettings& from) {
 void RuntimeGIProbesSettings::InternalSwap(RuntimeGIProbesSettings* PROTOBUF_RESTRICT other) {
   using std::swap;
   _internal_metadata_.InternalSwap(&other->_internal_metadata_);
+  swap(_impl_._has_bits_[0], other->_impl_._has_bits_[0]);
   ::google::protobuf::internal::memswap<
       PROTOBUF_FIELD_OFFSET(RuntimeGIProbesSettings, _impl_.sun_angle_threshold_degrees_)
       + sizeof(RuntimeGIProbesSettings::_impl_.sun_angle_threshold_degrees_)

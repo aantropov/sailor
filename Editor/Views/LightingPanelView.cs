@@ -182,6 +182,7 @@ sealed partial class GlobalIlluminationEditorPanel : VerticalStackLayout
     Entry? runtimeViewBiasEntry;
     Entry? runtimeMaxDistanceEntry;
     Entry? runtimeSunAngleThresholdEntry;
+    CheckBox? runtimeCameraRelative;
     CheckBox? runtimeIncludeSky;
     CheckBox? runtimeIncludeEmissive;
     CheckBox? runtimeIncludeDirect;
@@ -621,7 +622,8 @@ sealed partial class GlobalIlluminationEditorPanel : VerticalStackLayout
             runtimeMaxDistanceEntry!,
             "Runtime maximum ray distance",
             positive: true),
-        ReadFloat(runtimeSunAngleThresholdEntry!, "Sun refresh angle (degrees)", positive: false));
+        ReadFloat(runtimeSunAngleThresholdEntry!, "Sun refresh angle (degrees)", positive: false),
+        runtimeCameraRelative?.IsChecked ?? false);
 
     View BuildRuntimeCard()
     {
@@ -646,6 +648,7 @@ sealed partial class GlobalIlluminationEditorPanel : VerticalStackLayout
         runtimeViewBiasEntry = FloatEntry(settings.ViewBias);
         runtimeMaxDistanceEntry = FloatEntry(settings.MaxRayDistance);
         runtimeSunAngleThresholdEntry = FloatEntry(settings.SunAngleThresholdDegrees);
+        runtimeCameraRelative = new CheckBox { IsChecked = settings.CameraRelative };
         runtimeIncludeSky = new CheckBox { IsChecked = settings.IncludeSky };
         runtimeIncludeEmissive = new CheckBox
         {
@@ -657,6 +660,7 @@ sealed partial class GlobalIlluminationEditorPanel : VerticalStackLayout
         };
         card.Children.Add(Labeled("Indirect bounces", runtimeBouncesEntry));
         card.Children.Add(Labeled("Minimum probe spacing", runtimeSpacingEntry));
+        card.Children.Add(Labeled("Follow camera", runtimeCameraRelative));
         card.Children.Add(Labeled("Normal bias", runtimeNormalBiasEntry));
         card.Children.Add(Labeled("View bias", runtimeViewBiasEntry));
         card.Children.Add(Labeled("Maximum ray distance", runtimeMaxDistanceEntry));

@@ -22,12 +22,23 @@ namespace Sailor
 		Failed
 	};
 
+	// A zero vertical FOV means that the caller has no camera frustum.
+	struct RuntimeGIProbeView
+	{
+		glm::quat m_rotation{1, 0, 0, 0};
+		float m_verticalFov = 0.0f;
+		float m_aspect = 1.0f;
+		float m_near = 0.1f;
+		float m_far = 1000.0f;
+	};
+
 	struct SAILOR_SHARED_API RuntimeGIProbesStartRequest final
 	{
 		RuntimeGIProbesSettings m_worldSettings{};
 		RuntimeGIProbesQualitySettings m_qualitySettings{};
 		TSharedPtr<IGIProbeBakeRaySampler> m_sampler{};
 		glm::vec3 m_priorityPosition{};
+		RuntimeGIProbeView m_view{};
 		Math::AABB m_geometryBounds{};
 		uint64_t m_geometryGeneration = 1u;
 		uint64_t m_lightingGeneration = 1u;
