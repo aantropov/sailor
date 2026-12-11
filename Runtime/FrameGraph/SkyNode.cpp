@@ -845,6 +845,8 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 		if (m_skyParams.m_sunShaftsIntensity > 0.0f)
 		{
 			commands->BeginDebugRegion(commandList, "Sun Shafts"_h, DebugContext::Color_CmdPostProcess);
+			commands->BindVertexBuffer(commandList, mesh->m_vertexBuffer, 0);
+			commands->BindIndexBuffer(commandList, mesh->m_indexBuffer, 0);
 			commands->BindMaterial(commandList, m_pSunShaftsMaterial);
 			if (commands->BindShaderBindings(commandList, m_pSunShaftsMaterial, { sceneView.m_frameBindings, m_pShaderBindings }))
 			{
@@ -903,6 +905,10 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 		if (cubemap)
 		{
 			commands->BeginDebugRegion(commandList, "Generate Environment Map"_h, DebugContext::Color_CmdGraphics);
+			// Stars replace both geometry bindings. Environment faces use the
+			// fullscreen quad even when no cloud overlay restored those bindings.
+			commands->BindVertexBuffer(commandList, mesh->m_vertexBuffer, 0);
+			commands->BindIndexBuffer(commandList, mesh->m_indexBuffer, 0);
 
 			const uint32_t facesThisFrame = bImmediateCapture ? EnvCubemapFaceCount : 1u;
 			const uint32_t endFace = glm::min(m_environmentCaptureStep + facesThisFrame, EnvCubemapFaceCount);

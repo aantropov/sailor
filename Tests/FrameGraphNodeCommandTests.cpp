@@ -1848,6 +1848,11 @@ frame:
 			return m_loadMeshTask->GetResult();
 		}
 
+		VulkanDescriptorSetPtr EnvironmentFaceDescriptor(uint32_t face) const
+		{
+			return m_pEnvCubemapBindings[face]->m_vulkan.m_descriptorSet;
+		}
+
 		using SkyNode::AreCloudsResourcesReady;
 		using SkyNode::ParseStarsMesh;
 
@@ -3370,6 +3375,14 @@ frame:
 					commands->EndCommandList(command);
 					Require(driver->SubmitCommandList_Immediate(command), "sky subresource readback must complete");
 					const auto pixels = static_cast<const uint16_t*>(buffer->GetPointer());
+					if (texture == maps[0] && mip == 0 && face == 2)
+					{
+						for (uint32_t i = 0; i < uint32_t(size.x * size.y); ++i)
+						{
+							Require(pixels[i * 4] != 0 || pixels[i * 4 + 1] != 0 || pixels[i * 4 + 2] != 0,
+								"the clear analytic zenith face must fill every pixel after stars replace geometry bindings");
+						}
+					}
 					for (uint32_t i = 0; i < uint32_t(size.x * size.y); ++i)
 						for (uint32_t channel = 0; channel < 3; ++channel)
 							peak = std::max(peak, glm::unpackHalf1x16(pixels[i * 4 + channel]));
@@ -3510,6 +3523,15 @@ frame:
 			onRender([&]() { process(false, true); }); // Warm BRDF independently of a completed sky.
 			App::GetSubmodule<Tasks::Scheduler>()->WaitIdle({ EThreadType::Worker, EThreadType::RHI });
 			onRender([&]() { process(false, true); });
+			Require(sky->LoadStars(), "the sky publication regression requires a real star mesh");
+			App::GetSubmodule<Tasks::Scheduler>()->WaitIdle({ EThreadType::Worker, EThreadType::RHI });
+			onRender([&]()
+			{
+				driver->WaitIdle();
+				driver->TrackResources_ThreadSafe();
+				Require(sky->WaitForStars() && sky->WaitForStars()->IsReady(),
+					"stars must replace the quad bindings from the first captured face");
+			});
 			const auto first = handoff(100);
 			onRender([&]()
 			{
@@ -3529,6 +3551,9 @@ frame:
 			std::vector<glm::vec3> originalPixels;
 			onRender([&]() { retained = maps(); originalPixels = ReadEnvironmentSamples(retained); });
 			const auto second = handoff(200);
+			Require(glm::all(glm::lessThan(glm::abs(second.m_groundRadiance - first.m_groundRadiance * 2.0f), glm::vec4(0.001f))),
+				"the component must double its derived ground radiance before GPU publication");
+			std::cout << "Sky CPU ground: " << first.m_groundRadiance.x << " -> " << second.m_groundRadiance.x << '\n';
 			onRender([&]()
 			{
 				for (uint32_t i = 0; i < 6; ++i)
@@ -3597,6 +3622,36 @@ frame:
 			{
 				for (const auto& map : retained) Require(map.NumRefs() == 1, "evicted maps must be owned only by the explicit retained consumer");
 				Require(ReadEnvironmentSamples(retained) == originalPixels, "eviction must not invalidate the retained consumer's images");
+				const auto beforeJump = maps();
+				SkyParameters previousSky;
+				Require(sky->GetEnvironmentSkyParams(previousSky), "sun jump needs a completed previous sky");
+				auto jumpedSky = sky->GetSkyParams();
+				jumpedSky.m_lightDirection = glm::vec4(0.0f, 1.0f, 0.0f, 0.0f);
+				jumpedSky.m_nightSkyLuminance = 0.03f;
+				sky->SetSkyParams(jumpedSky);
+				auto refusedFace = sky->EnvironmentFaceDescriptor(3);
+				Require(refusedFace && refusedFace->IsCompiled(), "the middle cube face must have a native descriptor");
+				const VkDescriptorSet retainedHandle = *refusedFace->GetHandle();
+				*refusedFace->GetHandle() = VK_NULL_HANDLE;
+				try
+				{
+					process(true, true);
+				}
+				catch (...)
+				{
+					*refusedFace->GetHandle() = retainedHandle;
+					throw;
+				}
+				*refusedFace->GetHandle() = retainedHandle;
+				SkyParameters capturedAfterRefusal;
+				Require(sky->GetEnvironmentSkyParams(capturedAfterRefusal) && capturedAfterRefusal == previousSky && maps() == beforeJump,
+					"an unavailable middle face must retain the previous sky bundle during an immediate sun jump");
+				process(true, true);
+				SkyParameters capturedAfterJump, filteredAfterJump;
+				Require(sky->GetEnvironmentSkyParams(capturedAfterJump) && capturedAfterJump == jumpedSky &&
+					environment->GetEnvironmentSkyParams(filteredAfterJump) && filteredAfterJump == jumpedSky && maps() != beforeJump,
+					"the immediate capture must retry the refused face and publish all six faces on the next successful frame");
+				ReadEnvironmentSamples(maps());
 				const auto beforeFallback = maps();
 				SkyParameters previous;
 				Require(environment->GetEnvironmentSkyParams(previous), "the fallback transition must start with a completed sky");
@@ -8966,6 +9021,13 @@ namespace Sailor::Tests
 		{
 			throw std::runtime_error(task->GetResult());
 		}
+	}
+
+	void RunSkyExposureCommandTests()
+	{
+		RunPostProcessingCommandTests();
+		RunShaderInterfaceCommandTests();
+		TestSkyEnvironmentPublication();
 	}
 
 	void RunFrameGraphNodeCommandTests(const std::filesystem::path& workspace)
