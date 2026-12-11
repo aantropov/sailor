@@ -65,6 +65,10 @@ Late results for a no-longer-requested representation are discarded. Failures
 retain an existing representation, log a diagnostic, and retry after 120 world
 frames. Main-thread instantiation is bounded by chunks per frame; choose smaller
 cells if an individual authored cell is too expensive.
+Pending GPU fences remain pending without a timeout. Terminal model, uniform-binding
+or sampler-image initialization failures release the load slot and keep the old
+representation; retries rebuild failed GPU resources through the existing importers.
+Material and texture object identities and texture sampler slots remain stable.
 
 `[WorldChunks]` logs every five seconds report resident full/proxy chunks, pending
 loads, live roots, publications, unloads and accepted model-cache retirements.
@@ -88,6 +92,13 @@ component destruction through the model importer's garbage collector.
 - Material assets and textures remain shared under their existing cache policies;
   geometry streaming does not promise texture eviction or proportional process-RAM
   reduction. World/prefab CPU descriptions may remain cached by their importers.
+- Both HLODs inherit CPU-buffer retention and BLAS generation independently when
+  any full-detail source model requests that capability. Missing source BLAS flags
+  use the engine default (`true`); CPU retention defaults to `false`. Explicitly
+  disabling both on all source models preserves a raster/NoGI project's lower
+  memory usage. `--path-tracing` forces both capabilities on both HLOD levels.
+  GI/path-tracing consumers require retained CPU geometry or BLAS; simplification
+  alone does not make a source without either capability usable by those consumers.
 - Streaming runs during gameplay. Open the original authored world for editing;
   this component does not populate transient chunks in editor-only ticks.
 - Transparent material batching can change sorting granularity; projects requiring

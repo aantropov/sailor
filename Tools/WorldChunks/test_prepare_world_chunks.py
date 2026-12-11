@@ -30,7 +30,8 @@ def run(library):
         model = asset_id("test/model")
         source = content/"BakedGrid.glb"
         write_glb(source, [(material, vertices, indices)])
-        write_yaml(Path(str(source)+".asset"), {"fileId": model, "materials": [material], "unitScale": 1})
+        write_yaml(Path(str(source)+".asset"), {"fileId": model, "materials": [material], "unitScale": 1,
+                                               "bGenerateBLAS": False, "bShouldKeepCpuBuffers": False})
         static = mesh_prefab("Static baked surface", model, "test/static")
         dynamic = copy.deepcopy(mesh_prefab("Moving object", model, "test/moving"))
         dynamic["gameObjects"][0]["mobilityType"] = "Dynamic"
@@ -44,7 +45,7 @@ def run(library):
         args = argparse.Namespace(world=world, content=content, engine_content=None, output=content/"Prepared",
             simplifier=library, cell_size=128, ratio=0.25, error=0.002, full_distance=256,
             proxy_switch_distance=768, proxy_distance=1600, far_ratio=0.1, far_error=0.008,
-            hysteresis=48, resident_name_prefix=["Parked"], reuse_from=None)
+            hysteresis=48, resident_name_prefix=["Parked"], reuse_from=None, path_tracing=False)
         report = prepare(args)
         assert world.read_bytes() == original, "preparation must preserve source bytes"
         assert report["streamedPrefabs"] == 1 and report["residentPrefabs"] == 3
@@ -62,6 +63,7 @@ def run(library):
         assert proxy["prefabs"][0]["gameObjects"][0]["instanceId"] != static["gameObjects"][0]["instanceId"]
         meta = yaml.safe_load((args.output/(chunk["name"]+".proxy.hlod.glb.asset")).read_text())
         assert meta["materials"] == [material] and meta["bGenerateLods"] is False
+        assert meta["bGenerateBLAS"] is False and meta["bShouldKeepCpuBuffers"] is False
         actor = proxy["prefabs"][0]["gameObjects"][0]
         from prepare_world_chunks import trs
         geometry = Gltf(args.output/(chunk["name"]+".proxy.hlod.glb")).geometry(trs(actor["position"]), meta)
@@ -109,6 +111,40 @@ def run(library):
         null_manifest = yaml.safe_load((null_args.output/"chunks.yaml").read_text())
         for representation in ("full", "proxy", "proxyFar"):
             assert null_manifest["chunks"][0][representation]["materials"] == [material], "unused null defaults must not poison a valid override's manifest"
+        for suffix in ("proxy", "proxyFar"):
+            null_meta = yaml.safe_load((null_args.output/(chunk["name"]+"."+suffix+".hlod.glb.asset")).read_text())
+            assert null_meta["bGenerateBLAS"] is True and null_meta["bShouldKeepCpuBuffers"] is False, "missing source capability flags must follow engine defaults"
+        capability_prefabs = []
+        for label, blas, cpu, offset in (("BLAS", True, False, 0), ("CPU", False, True, 512)):
+            cap_id = asset_id("test/capability/"+label)
+            (content/(label+".glb")).write_bytes(source.read_bytes())
+            write_yaml(content/(label+".glb.asset"), {"fileId": cap_id, "materials": [material], "unitScale": 1,
+                "bGenerateBLAS": blas, "bShouldKeepCpuBuffers": cpu})
+            cap_prefab = mesh_prefab(label, cap_id, "test/capability/"+label)
+            cap_prefab["gameObjects"][0]["position"] = [offset, 0, 0, 1]
+            capability_prefabs.append(cap_prefab)
+        for label, offset in (("BLAS", 1024), ("CPU", 1056)):
+            mixed = mesh_prefab("Mixed "+label, asset_id("test/capability/"+label), "test/capability/mixed/"+label)
+            mixed["gameObjects"][0]["position"] = [offset, 0, 0, 1]
+            capability_prefabs.append(mixed)
+        caps_world = content/"Capabilities.world"
+        write_yaml(caps_world, {"name": "Capabilities", "prefabs": capability_prefabs})
+        caps_args = copy.copy(args)
+        caps_args.world = caps_world
+        caps_args.output = content/"PreparedCapabilities"
+        caps_report = prepare(caps_args)
+        assert len(caps_report["chunks"]) == 3
+        for cell, blas, cpu in (("cell-2-0", True, False), ("cell-6-0", False, True), ("cell-10-0", True, True)):
+            for suffix in ("proxy", "proxyFar"):
+                cap_meta = yaml.safe_load((caps_args.output/(cell+"."+suffix+".hlod.glb.asset")).read_text())
+                assert cap_meta["bGenerateBLAS"] is blas and cap_meta["bShouldKeepCpuBuffers"] is cpu
+        forced_args = copy.copy(args)
+        forced_args.output = content/"PreparedPathTracing"
+        forced_args.path_tracing = True
+        prepare(forced_args)
+        for suffix in ("proxy", "proxyFar"):
+            forced_meta = yaml.safe_load((forced_args.output/(chunk["name"]+"."+suffix+".hlod.glb.asset")).read_text())
+            assert forced_meta["bGenerateBLAS"] is True and forced_meta["bShouldKeepCpuBuffers"] is True
         try:
             prepare(args)
         except ValueError:

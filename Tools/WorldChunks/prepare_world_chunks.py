@@ -368,12 +368,15 @@ def prepare(args):
             center = (minimum+maximum)/2
             cell = (math.floor(center[0]/args.cell_size), math.floor(center[2]/args.cell_size))
             chunk = chunks.setdefault(cell, {"prefabs": [], "geometry": collections.defaultdict(list),
-                                             "min": minimum, "max": maximum, "models": set(), "materials": set()})
+                                             "min": minimum, "max": maximum, "models": set(), "materials": set(),
+                                             "generateBLAS": False, "keepCpuBuffers": False})
             chunk["prefabs"].append(prefab)
             chunk["min"] = np.minimum(chunk["min"], minimum)
             chunk["max"] = np.maximum(chunk["max"], maximum)
             chunk["models"].add(model)
             chunk["materials"].update(value for value in default_materials if valid_material_id(value))
+            chunk["generateBLAS"] |= bool(meta.get("bGenerateBLAS", True))
+            chunk["keepCpuBuffers"] |= bool(meta.get("bShouldKeepCpuBuffers", False))
             for material, vertices, indices in geometries:
                 chunk["geometry"][material].append((vertices, indices))
                 chunk["materials"].add(material)
@@ -418,7 +421,8 @@ def prepare(args):
                 proxy_model = asset_id(key+"/"+suffix+"-model")
                 write_yaml(temporary/(proxy_name+".asset"), {"assetInfoType": "Sailor::ModelAssetInfo",
                     "fileId": proxy_model, "filename": proxy_name, "bShouldGenerateMaterials": False,
-                    "bShouldBatchByMaterial": True, "bShouldKeepCpuBuffers": False, "bGenerateBLAS": False,
+                    "bShouldBatchByMaterial": True, "bShouldKeepCpuBuffers": chunk["keepCpuBuffers"] or args.path_tracing,
+                    "bGenerateBLAS": chunk["generateBLAS"] or args.path_tracing,
                     "bGenerateLods": False, "unitScale": 1, "materials": [m for m, _, _ in geometry], "animations": None})
                 proxy_world = write_world(temporary/(name+"."+suffix+".world"), {"name": name+" "+suffix+" HLOD", "prefabs": [
                     mesh_prefab(name+" "+suffix+" HLOD", proxy_model, key+"/"+suffix+"-object", origin.tolist())]}, key+"/"+suffix+"-world")
@@ -431,7 +435,9 @@ def prepare(args):
             stats["proxyTriangles"] += after
             stats["farProxyTriangles"] += far_after
             stats["chunks"].append({"name": name, "prefabs": len(chunk["prefabs"]), "sourceTriangles": before,
-                                     "proxyTriangles": after, "farProxyTriangles": far_after, "materialBatches": len(proxies)})
+                                     "proxyTriangles": after, "farProxyTriangles": far_after, "materialBatches": len(proxies),
+                                     "generateBLAS": chunk["generateBLAS"] or args.path_tracing,
+                                     "keepCpuBuffers": chunk["keepCpuBuffers"] or args.path_tracing})
             print(f"{name}: {len(chunk['prefabs'])} roots; {before} -> {after} -> {far_after} triangles", flush=True)
         identity = object_id(prefix+"/controller")
         resident.append({"gameObjects": [{"name": "World chunk streaming", "mobilityType": "Stationary",
@@ -465,6 +471,8 @@ def arguments():
     parser.add_argument("--simplifier", type=Path, required=True)
     parser.add_argument("--reuse-from", type=Path,
                         help="hardlink byte-identical regenerated GLBs from a previous immutable preparation")
+    parser.add_argument("--path-tracing", action="store_true",
+                        help="retain CPU geometry and generate BLAS for both prepared HLOD levels")
     parser.add_argument("--cell-size", type=float, default=128)
     parser.add_argument("--ratio", type=float, default=0.25)
     parser.add_argument("--error", type=float, default=0.002)
