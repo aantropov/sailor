@@ -54,6 +54,14 @@ void EyeAdaptationNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 		m_bAverageLuminanceInitialized = false;
 	}
 
+	if (!m_bAverageLuminanceInitialized)
+	{
+		// A refused first compute binding must leave invalid history for its
+		// retry, even though Dispatch has no recording-success return value.
+		commands->ImageMemoryBarrier(commandList, averageLuminance, EImageLayout::TransferDstOptimal);
+		commands->ClearImage(commandList, averageLuminance, glm::vec4(-1.0f));
+	}
+
 	if (!m_computeHistogramShaderBindings)
 	{
 		m_computeHistogramShaderBindings = driver->CreateShaderBindings();
