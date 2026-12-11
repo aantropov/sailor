@@ -27,6 +27,8 @@
 #include "Core/Reflection.h"
 
 #include <limits>
+#include <mutex>
+#include <vector>
 
 namespace tinygltf
 {
@@ -152,6 +154,7 @@ namespace Sailor
 		// task completes, while their GPU uploads may still be in flight.
 		SAILOR_API bool IsStructurallyReady() const;
 		SAILOR_API virtual bool IsReady() const override;
+		SAILOR_API bool HasGpuInitializationFailed() const;
 		SAILOR_API virtual ~Model() = default;
 
 		SAILOR_API const Math::AABB& GetBoundsAABB() const
@@ -264,6 +267,10 @@ namespace Sailor
 		SAILOR_API Tasks::TaskPtr<bool> LoadDefaultMaterials(FileId uid, TVector<MaterialPtr>& outMaterials);
 
 		SAILOR_API virtual void CollectGarbage() override;
+		// Releases the importer's cache entry only when no task or consumer retains
+		// the model. Immutable render snapshots retain their own RHI resources.
+		SAILOR_API bool ReleaseUnusedModel(FileId uid);
+		SAILOR_API void RequestUnusedModelRelease(FileId uid);
 
 	  protected:
 		SAILOR_API bool GenerateMaterialAssets(ModelAssetInfoPtr assetInfo);
@@ -298,6 +305,8 @@ namespace Sailor
 		TConcurrentMap<FileId, ModelPtr> m_loadedModels;
 
 		ObjectAllocatorPtr m_allocator;
+		std::mutex m_modelEvictionMutex;
+		std::vector<FileId> m_pendingModelEvictions;
 
 	private:
 #if defined(SAILOR_MODEL_IMPORT_TEST_HOOKS)

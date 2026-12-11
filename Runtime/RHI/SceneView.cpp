@@ -554,14 +554,16 @@ const Math::AABB& RHIVisibleShadowCaster::GetWorldBounds() const
 }
 
 void RHISceneSpatialIndex::UpdatePartition(const RHISceneRecordRoot& records,
-	const RHISceneRecordRoot* previous, EMobilityType mobility, size_t partitionIndex)
+	const RHISceneRecordRoot* previous, EMobilityType mobility, size_t partitionIndex,
+	const TVector<TWeakPtr<const RHISceneRecordPage>>* previousSourcePages)
 {
 	const size_t numPages = (std::max)(records.m_pages.Num(), previous ? previous->m_pages.Num() : 0u);
 	for (size_t pageIndex = partitionIndex; pageIndex < numPages; pageIndex += m_partitions.Num())
 	{
 		const auto* page = pageIndex < records.m_pages.Num() ? records.m_pages[pageIndex].GetRawPtr() : nullptr;
 		const auto* oldPage = previous && pageIndex < previous->m_pages.Num() ? previous->m_pages[pageIndex].GetRawPtr() : nullptr;
-		if (page == oldPage)
+		if (page == oldPage || (page && previousSourcePages && pageIndex < previousSourcePages->Num() &&
+			(*previousSourcePages)[pageIndex].TryLock().GetRawPtr() == page))
 		{
 			continue;
 		}

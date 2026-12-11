@@ -124,6 +124,7 @@ namespace Sailor
 		{
 			TSharedPtr<RHI::RHISceneSpatialIndex> m_index;
 			RHI::RHISceneRecordRootPtr m_records;
+			TVector<TWeakPtr<const RHI::RHISceneRecordPage>> m_sourcePages;
 			uint64_t m_sceneRevision = 0u;
 			EMobilityType m_mobility = EMobilityType::Static;
 		};

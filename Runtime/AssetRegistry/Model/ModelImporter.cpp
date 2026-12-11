@@ -558,4 +558,53 @@ void ModelImporter::CollectGarbage()
 		}
 		m_promises.Unlock(id);
 	}
+	std::vector<FileId> pending;
+	{
+		std::lock_guard lock(m_modelEvictionMutex);
+		pending.swap(m_pendingModelEvictions);
+	}
+	for (const auto& id : pending)
+	{
+		if (!ReleaseUnusedModel(id))
+		{
+			RequestUnusedModelRelease(id);
+		}
+	}
+}
+
+void ModelImporter::RequestUnusedModelRelease(FileId uid)
+{
+	std::lock_guard lock(m_modelEvictionMutex);
+	if (std::find(m_pendingModelEvictions.begin(), m_pendingModelEvictions.end(), uid) == m_pendingModelEvictions.end())
+	{
+		m_pendingModelEvictions.push_back(uid);
+	}
+}
+
+bool ModelImporter::ReleaseUnusedModel(FileId uid)
+{
+	ModelPtr retired;
+	// Match LoadModel's lock order. Never retire an in-flight import or evict a
+	// model still referenced by a component, CPU preparation or loading caller.
+	auto& promise = m_promises.At_Lock(uid, nullptr);
+	if (promise && !promise->IsFinished())
+	{
+		m_promises.Unlock(uid);
+		return false;
+	}
+	promise = nullptr;
+	m_promises.ForcelyRemove(uid);
+	auto& model = m_loadedModels.At_Lock(uid, ModelPtr());
+	const bool unused = !model || ((model->IsReady() || model->HasGpuInitializationFailed()) &&
+		model.GetNumRetainedReferences() == 1u);
+	if (unused)
+	{
+		retired = std::move(model);
+		m_loadedModels.ForcelyRemove(uid);
+	}
+	m_loadedModels.Unlock(uid);
+	m_promises.Unlock(uid);
+	// Resource destructors may touch other subsystems; run them outside stripes.
+	retired.Clear();
+	return unused;
 }

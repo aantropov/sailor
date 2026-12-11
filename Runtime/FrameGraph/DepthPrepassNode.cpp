@@ -265,8 +265,8 @@ void DepthPrepassNode::BuildStableArenas(const RHISceneViewSnapshot& sceneView,
 			sceneView.m_submissionContext->GetMaterialRevision(), sceneView.GetMobilityRevision(mobility));
 		size_t arenaCacheSlot = Fnv1aOffsetBasis;
 		HashCombine(arenaCacheSlot, 0u, arenaPayloadIndex);
-		auto packetPayload = m_pagedArenaCache.Find(arenaCacheSlot, payloadRevision, sceneView.m_frame);
-		auto customPayload = m_customPagedArenaCache.Find(arenaCacheSlot, payloadRevision, sceneView.m_frame);
+		auto packetPayload = m_pagedArenaCache.Find(arenaCacheSlot, payloadRevision, sceneView.m_frame, &sceneState);
+		auto customPayload = m_customPagedArenaCache.Find(arenaCacheSlot, payloadRevision, sceneView.m_frame, &sceneState);
 		const bool bBuildPacketPayload = !packetPayload;
 		const bool bBuildCustomPayload = !customPayload;
 		if (packetPayload) packet.UseSharedArenaPayload(mobility, std::move(packetPayload));

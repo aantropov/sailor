@@ -448,3 +448,15 @@ bool Model::IsStructurallyReady() const
 {
 	return m_bIsReady.load(std::memory_order_acquire);
 }
+
+bool Model::HasGpuInitializationFailed() const
+{
+	for (const auto& mesh : m_meshes)
+	{
+		if (mesh && mesh->HasInitializationFailed())
+		{
+			return true;
+		}
+	}
+	return false;
+}

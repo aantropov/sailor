@@ -285,6 +285,7 @@ void StaticMeshRendererECS::PublishSceneVersion(uint8_t spatialChangeMask)
 					cached.m_index = TSharedPtr<RHI::RHISceneSpatialIndex>::Make(
 						glm::ivec3(0), 16536 * 16, 4, numPartitions, (std::max)(size_t(64u), partitionSize));
 					cached.m_records.Clear();
+					cached.m_sourcePages.Clear();
 				}
 				cached.m_mobility = mobility;
 				auto index = cached.m_index;
@@ -296,7 +297,7 @@ void StaticMeshRendererECS::PublishSceneVersion(uint8_t spatialChangeMask)
 					{
 						SAILOR_PROFILE_SCOPE("Update scene spatial partition");
 						index->UpdatePartition(*version->m_sceneVersion->m_recordsRoot,
-							cached.m_records.GetRawPtr(), mobility, partition);
+							cached.m_records.GetRawPtr(), mobility, partition, &cached.m_sourcePages);
 					};
 				if (numPartitions == 1u)
 				{
@@ -317,7 +318,46 @@ void StaticMeshRendererECS::PublishSceneVersion(uint8_t spatialChangeMask)
 						task->Wait();
 					}
 				}
-				cached.m_records = version->m_sceneVersion->m_recordsRoot;
+				// Spatial comparisons need bounds, generation and mobility, never
+				// render topology. Keeping a whole scene root here pins meshes from
+				// other mobility classes even when this index never changes again.
+				const auto& records = *version->m_sceneVersion->m_recordsRoot;
+				auto history = TRefPtr<RHI::RHISceneRecordRoot>::Make();
+				if (cached.m_records)
+				{
+					history->m_pages = cached.m_records->m_pages;
+				}
+				history->m_pages.Resize(records.m_pages.Num());
+				cached.m_sourcePages.Resize(records.m_pages.Num());
+				for (size_t pageIndex = 0; pageIndex < records.m_pages.Num(); ++pageIndex)
+				{
+					const auto& source = records.m_pages[pageIndex];
+					if (source && cached.m_sourcePages[pageIndex].TryLock() == source)
+					{
+						continue;
+					}
+					if (source)
+					{
+						auto page = TSharedPtr<RHI::RHISceneRecordPage>::Make();
+						for (size_t slotIndex = 0; slotIndex < RHI::RHISceneRecordPage::NumRecords; ++slotIndex)
+						{
+							const auto& original = source->m_slots[slotIndex];
+							auto& slot = page->m_slots[slotIndex];
+							slot.m_generation = original.m_generation;
+							slot.m_bActive = original.m_bActive;
+							slot.m_record.m_mobility = original.m_record.m_mobility;
+							slot.m_record.m_worldBounds = original.m_record.m_worldBounds;
+						}
+						history->m_pages[pageIndex] = std::move(page);
+						cached.m_sourcePages[pageIndex] = source;
+					}
+					else
+					{
+						history->m_pages[pageIndex].Clear();
+						cached.m_sourcePages[pageIndex] = TWeakPtr<const RHI::RHISceneRecordPage>{};
+					}
+				}
+				cached.m_records = std::move(history);
 				cached.m_sceneRevision = version->m_sceneVersion->m_sceneRevision;
 				return index;
 			};

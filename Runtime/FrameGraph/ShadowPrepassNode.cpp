@@ -337,7 +337,7 @@ void ShadowPrepassNode::BuildStableArenas(const RHISceneViewSnapshot& sceneView,
 			sceneView.m_submissionContext->GetMaterialRevision(), sceneView.GetMobilityRevision(mobility));
 		size_t arenaCacheSlot = Fnv1aOffsetBasis;
 		HashCombine(arenaCacheSlot, static_cast<uint32_t>(shadowPass.m_shadowType), arenaPayloadIndex);
-		if (auto payload = m_pagedArenaCache.Find(arenaCacheSlot, payloadRevision, sceneView.m_frame))
+		if (auto payload = m_pagedArenaCache.Find(arenaCacheSlot, payloadRevision, sceneView.m_frame, &sceneState))
 		{
 			viewResources.m_packet.UseSharedArenaPayload(mobility, std::move(payload));
 			continue;

@@ -258,7 +258,8 @@ namespace Sailor::RHI
 		}
 
 		SAILOR_API void UpdatePartition(const RHISceneRecordRoot& records,
-			const RHISceneRecordRoot* previous, EMobilityType mobility, size_t partitionIndex);
+			const RHISceneRecordRoot* previous, EMobilityType mobility, size_t partitionIndex,
+			const TVector<TWeakPtr<const RHISceneRecordPage>>* previousSourcePages = nullptr);
 		size_t GetNumPartitions() const { return m_partitions.Num(); }
 
 		size_t Num() const

@@ -628,7 +628,7 @@ void RenderSceneNode::BuildStableArenas(const RHISceneViewSnapshot& sceneView,
 			sceneView.m_previousMotionFrame->m_mobilityRevisions[static_cast<size_t>(mobility)] : 0ull);
 		size_t arenaCacheSlot = Fnv1aOffsetBasis;
 		HashCombine(arenaCacheSlot, 0u, arenaPayloadIndex);
-		if (auto payload = m_pagedArenaCache.Find(arenaCacheSlot, payloadRevision, sceneView.m_frame))
+		if (auto payload = m_pagedArenaCache.Find(arenaCacheSlot, payloadRevision, sceneView.m_frame, &sceneState))
 		{
 			packet.UseSharedArenaPayload(mobility, std::move(payload));
 			continue;
