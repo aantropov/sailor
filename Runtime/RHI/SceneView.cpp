@@ -796,9 +796,13 @@ void RHISceneView::PrepareDebugDrawCommandLists(
 	WorldPtr world,
 	const glm::ivec2& renderExtent)
 {
-	m_debugDraw.Reserve(m_cameras.Num());
 	const DebugContext::DrawSnapshot debugDrawSnapshot = world->GetDebugContext()->GetDrawSnapshot();
+	if (debugDrawSnapshot.m_numVertices == 0)
+	{
+		return;
+	}
 
+	m_debugDraw.Reserve(m_cameras.Num());
 	for (uint32_t index = 0; index < m_cameras.Num(); ++index)
 	{
 		const auto& camera = m_cameras[index];

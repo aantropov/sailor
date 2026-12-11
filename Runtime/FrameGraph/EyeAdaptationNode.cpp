@@ -54,13 +54,6 @@ void EyeAdaptationNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 		m_bAverageLuminanceInitialized = false;
 	}
 
-	if (!m_bAverageLuminanceInitialized)
-	{
-		commands->ImageMemoryBarrier(commandList, averageLuminance, EImageLayout::TransferDstOptimal);
-		commands->ClearImage(commandList, averageLuminance, glm::vec4(-1.0f));
-		m_bAverageLuminanceInitialized = true;
-	}
-
 	if (!m_computeHistogramShaderBindings)
 	{
 		m_computeHistogramShaderBindings = driver->CreateShaderBindings();
@@ -147,7 +140,7 @@ void EyeAdaptationNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 			std::max(sceneView.m_deltaTime, 0.0f),
 			speedUp,
 			speedDown,
-			0.0f,
+			m_bAverageLuminanceInitialized ? 0.0f : 1.0f,
 			0.0f,
 			0.0f
 		};
@@ -172,6 +165,7 @@ void EyeAdaptationNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 			1, 1, 1,
 			{ m_computeAverageShaderBindings },
 			&pushConstantsAverage, sizeof(pushConstantsAverage));
+		m_bAverageLuminanceInitialized = true;
 		commands->ImageMemoryBarrier(commandList, averageLuminance, EImageLayout::ShaderReadOnlyOptimal);
 	}
 

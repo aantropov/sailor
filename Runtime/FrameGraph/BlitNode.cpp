@@ -86,6 +86,17 @@ void BlitNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr trans
 	SAILOR_PROFILE_FUNCTION();
 	ResetDrawCallStats();
 
+	std::string debugDrawCondition;
+	if (TryGetString("DebugDrawCondition"_h, debugDrawCondition))
+	{
+		const bool bHasDebugDraw = static_cast<bool>(sceneView.m_debugDrawSecondaryCmdList);
+		if ((debugDrawCondition == "Present" && !bHasDebugDraw) ||
+			(debugDrawCondition == "Absent" && bHasDebugDraw))
+		{
+			return;
+		}
+	}
+
 	auto& driver = App::GetSubmodule<RHI::Renderer>()->GetDriver();
 	auto commands = App::GetSubmodule<RHI::Renderer>()->GetDriverCommands();
 	commands->BeginDebugRegion(commandList, GetName(), DebugContext::Color_CmdTransfer);
