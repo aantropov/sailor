@@ -987,7 +987,7 @@ public sealed class SettingsPanelView : ContentView
             _shadowDistance = CreateEntry(draft.ShadowDistance);
             _distantShadowDistance = CreateEntry(draft.DistantShadowDistance);
             _shadowCascadeCount = CreatePicker(
-                new object[] { 1, 2, 3, 4 },
+                new object[] { 1, 2, 3, 4, 5 },
                 draft.ShadowCascadeCount);
             _shadowCascadeResolutions = CreateEntry(
                 draft.ShadowCascadeResolutions);
