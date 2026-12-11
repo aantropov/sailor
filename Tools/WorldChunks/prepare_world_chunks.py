@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import copy
 import ctypes
 import hashlib
 import json
@@ -298,6 +299,16 @@ def mesh_prefab(name, model, key, position=(0, 0, 0)):
                 "fileId": "NullFileId", "instanceId": component}}]}
 
 
+def retained_instance_prefab(source, key):
+    """Keep source rendering semantics; only replace scene-local object identities."""
+    result = copy.deepcopy(source)
+    identity = object_id(key)
+    result["gameObjects"][0]["instanceId"] = identity
+    result["components"][0]["overrideProperties"]["instanceId"] = \
+        uuid.uuid5(NAMESPACE, key+"/component").hex.upper()+"_"+identity
+    return result
+
+
 def prepare(args):
     content = args.content.resolve()
     output = args.output.resolve()
@@ -312,10 +323,15 @@ def prepare(args):
             or args.proxy_switch_distance <= args.full_distance + args.hysteresis \
             or args.proxy_distance <= args.proxy_switch_distance + args.hysteresis:
         raise ValueError("invalid chunk loading distances")
+    preserve_count = getattr(args, "preserve_instancing_min_count", 0)
+    preserve_queues = set(getattr(args, "preserve_render_queue", []))
+    if preserve_count < 0 or preserve_count == 1 or not preserve_queues <= {"Opaque", "Masked", "Transparent"}:
+        raise ValueError("instance preservation needs a zero/at-least-two count and known render queues")
     simplifier = Simplifier(args.simplifier)
     world_text = args.world.read_bytes()
     world = yaml.safe_load(world_text)
     metadata = {}
+    material_queues = {}
     for root in [args.engine_content, content]:
         if not root:
             continue
@@ -323,6 +339,12 @@ def prepare(args):
             if path.name.endswith((".glb.asset", ".gltf.asset")):
                 record = yaml.safe_load(path.read_text(encoding="utf-8"))
                 metadata[record.get("fileId")] = (Path(str(path)[:-6]), record)
+            elif preserve_queues and path.name.endswith(".mat.asset"):
+                record = yaml.safe_load(path.read_text(encoding="utf-8"))
+                material_path = Path(str(path)[:-6])
+                if material_path.is_file():
+                    material = yaml.safe_load(material_path.read_text(encoding="utf-8"))
+                    material_queues[record.get("fileId")] = material.get("renderQueue", "Opaque")
     resident = []
     chunks = {}
     reasons = collections.Counter()
@@ -330,7 +352,9 @@ def prepare(args):
              "cellSize": args.cell_size, "targetRatio": args.ratio, "relativeError": args.error,
              "sourcePrefabs": len(world["prefabs"]), "streamedPrefabs": 0, "sourceTriangles": 0,
              "proxyTriangles": 0, "farProxyTriangles": 0, "farTargetRatio": args.far_ratio,
-             "farRelativeError": args.far_error, "reusedGeometryFiles": 0, "reusedGeometryBytes": 0, "chunks": []}
+             "farRelativeError": args.far_error, "reusedGeometryFiles": 0, "reusedGeometryBytes": 0, "chunks": [],
+             "preserveInstancingMinCount": preserve_count, "preserveRenderQueues": sorted(preserve_queues),
+             "preservedInstancePrefabs": 0, "preservedInstanceTriangles": 0, "pureInstanceChunks": 0}
     for prefab in world["prefabs"]:
         try:
             objects, components = prefab.get("gameObjects", []), prefab.get("components", [])
@@ -347,6 +371,8 @@ def prepare(args):
             if model not in metadata:
                 raise ValueError("missing model metadata")
             path, meta = metadata[model]
+            if not valid_material_id(model):
+                raise ValueError("invalid source model asset identity remains resident")
             default_materials = list(meta.get("materials") or [])
             if any(value not in (None, "", "NullFileId") and not valid_material_id(value) for value in default_materials):
                 raise ValueError("invalid default material metadata remains resident")
@@ -354,6 +380,8 @@ def prepare(args):
                 effective_materials = list(default_materials)
                 for i, value in enumerate(props["overrideMaterials"]):
                     if value and value != "NullFileId":
+                        if not valid_material_id(value):
+                            raise ValueError("invalid override material identity remains resident")
                         while len(effective_materials) <= i:
                             effective_materials.append(effective_materials[-1] if effective_materials else value)
                         effective_materials[i] = value
@@ -369,7 +397,7 @@ def prepare(args):
             cell = (math.floor(center[0]/args.cell_size), math.floor(center[2]/args.cell_size))
             chunk = chunks.setdefault(cell, {"prefabs": [], "geometry": collections.defaultdict(list),
                                              "min": minimum, "max": maximum, "models": set(), "materials": set(),
-                                             "generateBLAS": False, "keepCpuBuffers": False})
+                                             "generateBLAS": False, "keepCpuBuffers": False, "entries": []})
             chunk["prefabs"].append(prefab)
             chunk["min"] = np.minimum(chunk["min"], minimum)
             chunk["max"] = np.maximum(chunk["max"], maximum)
@@ -377,15 +405,30 @@ def prepare(args):
             chunk["materials"].update(value for value in default_materials if valid_material_id(value))
             chunk["generateBLAS"] |= bool(meta.get("bGenerateBLAS", True))
             chunk["keepCpuBuffers"] |= bool(meta.get("bShouldKeepCpuBuffers", False))
+            entry_materials = {value for value in default_materials + list(props.get("overrideMaterials") or [])
+                               if valid_material_id(value)}
             for material, vertices, indices in geometries:
-                chunk["geometry"][material].append((vertices, indices))
                 chunk["materials"].add(material)
+                entry_materials.add(material)
+            chunk["entries"].append({"prefab": prefab, "model": model, "geometry": geometries,
+                                     "materials": entry_materials})
             stats["streamedPrefabs"] += 1
         except (ValueError, KeyError, IndexError, OSError, np.linalg.LinAlgError) as error:
             resident.append(prefab)
             reasons[str(error)] += 1
     if not chunks:
         raise ValueError("no eligible static meshes; no output written")
+    model_counts = collections.Counter(entry["model"] for chunk in chunks.values() for entry in chunk["entries"])
+    for chunk in chunks.values():
+        chunk["preserved"] = []
+        for entry in chunk.pop("entries"):
+            preserve = (preserve_count > 0 and model_counts[entry["model"]] >= preserve_count) or \
+                any(material_queues.get(material) in preserve_queues for material, _, _ in entry["geometry"])
+            if preserve:
+                chunk["preserved"].append(entry)
+            else:
+                for material, vertices, indices in entry["geometry"]:
+                    chunk["geometry"][material].append((vertices, indices))
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = Path(tempfile.mkdtemp(prefix=output.name+".preparing-", dir=output.parent))
     prefix = output.relative_to(content).as_posix()
@@ -411,34 +454,55 @@ def prepare(args):
                 far_vertices, far_indices = simplifier.reduce(vertices, indices, args.far_ratio, args.far_error)
                 far_after += len(far_indices)//3
                 far_proxies.append((material, far_vertices, far_indices))
+            preserved = chunk["preserved"]
+            preserved_triangles = sum(len(indices)//3 for entry in preserved for _, _, indices in entry["geometry"])
+            preserved_models = {entry["model"] for entry in preserved}
+            preserved_materials = {material for entry in preserved for material in entry["materials"]}
+            stats["preservedInstancePrefabs"] += len(preserved)
+            stats["preservedInstanceTriangles"] += preserved_triangles
+            stats["pureInstanceChunks"] += not proxies
             representations = {}
             for suffix, geometry in (("proxy", proxies), ("proxyFar", far_proxies)):
-                proxy_name = name + "." + suffix + ".hlod.glb"
-                reuse_path = args.reuse_from/proxy_name if args.reuse_from else None
-                if write_glb(temporary/proxy_name, geometry, reuse_path):
-                    stats["reusedGeometryFiles"] += 1
-                    stats["reusedGeometryBytes"] += (temporary/proxy_name).stat().st_size
-                proxy_model = asset_id(key+"/"+suffix+"-model")
-                write_yaml(temporary/(proxy_name+".asset"), {"assetInfoType": "Sailor::ModelAssetInfo",
-                    "fileId": proxy_model, "filename": proxy_name, "bShouldGenerateMaterials": False,
-                    "bShouldBatchByMaterial": True, "bShouldKeepCpuBuffers": chunk["keepCpuBuffers"] or args.path_tracing,
-                    "bGenerateBLAS": chunk["generateBLAS"] or args.path_tracing,
-                    "bGenerateLods": False, "unitScale": 1, "materials": [m for m, _, _ in geometry], "animations": None})
-                proxy_world = write_world(temporary/(name+"."+suffix+".world"), {"name": name+" "+suffix+" HLOD", "prefabs": [
-                    mesh_prefab(name+" "+suffix+" HLOD", proxy_model, key+"/"+suffix+"-object", origin.tolist())]}, key+"/"+suffix+"-world")
-                representations[suffix] = {"world": proxy_world, "models": [proxy_model], "materials": [m for m, _, _ in geometry]}
+                proxy_prefabs = [retained_instance_prefab(entry["prefab"], key+"/"+suffix+"-instance/"+
+                    entry["prefab"]["gameObjects"][0]["instanceId"]) for entry in preserved]
+                representation_models = set(preserved_models)
+                representation_materials = set(preserved_materials)
+                if geometry:
+                    proxy_name = name + "." + suffix + ".hlod.glb"
+                    reuse_path = args.reuse_from/proxy_name if args.reuse_from else None
+                    if write_glb(temporary/proxy_name, geometry, reuse_path):
+                        stats["reusedGeometryFiles"] += 1
+                        stats["reusedGeometryBytes"] += (temporary/proxy_name).stat().st_size
+                    proxy_model = asset_id(key+"/"+suffix+"-model")
+                    write_yaml(temporary/(proxy_name+".asset"), {"assetInfoType": "Sailor::ModelAssetInfo",
+                        "fileId": proxy_model, "filename": proxy_name, "bShouldGenerateMaterials": False,
+                        "bShouldBatchByMaterial": True, "bShouldKeepCpuBuffers": chunk["keepCpuBuffers"] or args.path_tracing,
+                        "bGenerateBLAS": chunk["generateBLAS"] or args.path_tracing,
+                        "bGenerateLods": False, "unitScale": 1, "materials": [m for m, _, _ in geometry], "animations": None})
+                    proxy_prefabs.append(mesh_prefab(name+" "+suffix+" HLOD", proxy_model, key+"/"+suffix+"-object", origin.tolist()))
+                    representation_models.add(proxy_model)
+                    representation_materials.update(material for material, _, _ in geometry)
+                proxy_world = write_world(temporary/(name+"."+suffix+".world"),
+                    {"name": name+" "+suffix+" HLOD", "prefabs": proxy_prefabs}, key+"/"+suffix+"-world")
+                representations[suffix] = {"world": proxy_world, "models": sorted(representation_models),
+                                           "materials": sorted(representation_materials)}
             near = write_world(temporary/(name+".full.world"), {"name": name+" full", "prefabs": chunk["prefabs"]}, key+"/full-world")
             manifest["chunks"].append({"name": name, "min": chunk["min"].tolist(), "max": chunk["max"].tolist(),
                 "full": {"world": near, "models": sorted(chunk["models"]), "materials": sorted(chunk["materials"])},
                 **representations})
-            stats["sourceTriangles"] += before
-            stats["proxyTriangles"] += after
-            stats["farProxyTriangles"] += far_after
-            stats["chunks"].append({"name": name, "prefabs": len(chunk["prefabs"]), "sourceTriangles": before,
-                                     "proxyTriangles": after, "farProxyTriangles": far_after, "materialBatches": len(proxies),
+            stats["sourceTriangles"] += before + preserved_triangles
+            stats["proxyTriangles"] += after + preserved_triangles
+            stats["farProxyTriangles"] += far_after + preserved_triangles
+            stats["chunks"].append({"name": name, "prefabs": len(chunk["prefabs"]), "sourceTriangles": before + preserved_triangles,
+                                     "proxyTriangles": after + preserved_triangles, "farProxyTriangles": far_after + preserved_triangles,
+                                     "materialBatches": len(proxies), "preservedInstances": len(preserved),
+                                     "preservedInstanceModels": len(preserved_models), "preservedInstanceTriangles": preserved_triangles,
+                                     "solidSourceTriangles": before, "solidProxyTriangles": after, "solidFarProxyTriangles": far_after,
                                      "generateBLAS": chunk["generateBLAS"] or args.path_tracing,
                                      "keepCpuBuffers": chunk["keepCpuBuffers"] or args.path_tracing})
-            print(f"{name}: {len(chunk['prefabs'])} roots; {before} -> {after} -> {far_after} triangles", flush=True)
+            print(f"{name}: {len(chunk['prefabs'])} roots; {before+preserved_triangles} -> "
+                  f"{after+preserved_triangles} -> {far_after+preserved_triangles} triangles; "
+                  f"{len(preserved)} source instances retained", flush=True)
         identity = object_id(prefix+"/controller")
         resident.append({"gameObjects": [{"name": "World chunk streaming", "mobilityType": "Stationary",
             "position": [0, 0, 0, 1], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1, 1],
@@ -449,6 +513,10 @@ def prepare(args):
         streamed = dict(world, name=world.get("name", "World")+" streamed", prefabs=resident)
         write_world(temporary/"Streamed.world", streamed, prefix+"/streamed-world")
         write_yaml(temporary/"chunks.yaml", manifest)
+        stats["preservedInstanceModels"] = len({entry["model"] for chunk in chunks.values() for entry in chunk["preserved"]})
+        stats["solidSourceTriangles"] = sum(chunk["solidSourceTriangles"] for chunk in stats["chunks"])
+        stats["solidProxyTriangles"] = sum(chunk["solidProxyTriangles"] for chunk in stats["chunks"])
+        stats["solidFarProxyTriangles"] = sum(chunk["solidFarProxyTriangles"] for chunk in stats["chunks"])
         stats["residentPrefabs"] = len(resident)-1
         stats["residentReasons"] = dict(reasons)
         stats["proxyTriangleRatio"] = stats["proxyTriangles"]/stats["sourceTriangles"]
@@ -484,6 +552,10 @@ def arguments():
     parser.add_argument("--hysteresis", type=float, default=48)
     parser.add_argument("--resident-name-prefix", action="append", default=[],
                         help="keep project-owned gameplay/physics meshes resident even if mesh-only")
+    parser.add_argument("--preserve-instancing-min-count", type=int, default=0,
+                        help="keep source instances and runtime LODs inside both proxy tiers when a model repeats this many times; zero disables")
+    parser.add_argument("--preserve-render-queue", action="append", default=[], choices=["Opaque", "Masked", "Transparent"],
+                        help="keep source instances using this effective material render queue instead of merging; opt-in and repeatable")
     return parser.parse_args()
 
 

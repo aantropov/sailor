@@ -77,6 +77,43 @@ model consumers release them. Immutable scene/submission snapshots retain their
 own GPU geometry until their submitted frames finish. Pending retirements survive
 component destruction through the model importer's garbage collector.
 
+## Preserve shared source instances inside chunk ownership
+
+The default continues to merge all eligible geometry by material. Large forests
+or repeated props can batch better as shared source meshes than as unique merged
+cell meshes. Enable these independent preparation policies when appropriate:
+
+```sh
+# Add to the preparation command; neither policy is enabled implicitly.
+--preserve-instancing-min-count 8 --preserve-render-queue Masked
+```
+
+The count covers eligible static actors using the same model asset throughout the
+source world. The queue policy examines the effective materials after component
+overrides; `--preserve-render-queue Transparent` is a separate explicit option.
+A selected actor remains owned by its chunk and is copied into both proxy worlds
+with its exact source transform, model reference, mesh selection, material
+properties and runtime LOD policy. Each tier gets distinct object/component IDs.
+These actors unload with the chunk, and their original model assets can remain
+shared and instanced across multiple cells. They are not moved into the resident
+world. Models, defaults and overrides are declared as representation dependencies.
+
+The other actors still produce two actual merged, simplified geometry levels.
+Mixed chunks contain both source instances and a simplified solid mesh. A chunk
+containing only selected instances has no generated GLB: its two distant tiers
+retain source rendering and do **not** claim additional geometry reduction. The
+report separately records preserved instances/models, their full-detail triangle
+baseline, pure-instance chunks, and both baked-solid triangle reductions. Counts
+for preserved geometry are a baseline; actual runtime source LOD selection may
+reduce them further. Merged solid proxies still have no additional per-model LOD
+chain, so a whole-chunk HLOD is not guaranteed to beat a source model's selected
+runtime LOD. Material/border constraints may also limit simplification.
+
+These policies preserve rendering semantics; `--path-tracing` still only forces
+capabilities on generated meshes. Retained source models keep their own CPU/BLAS
+settings. Unsupported or invalid material/model identities remain resident as
+before; the policies do not bypass eligibility checks.
+
 ## Authoring and ownership boundaries
 
 - Gameplay, physics components, linked/multi-object prefabs, animated/skinned
@@ -101,8 +138,9 @@ component destruction through the model importer's garbage collector.
   alone does not make a source without either capability usable by those consumers.
 - Streaming runs during gameplay. Open the original authored world for editing;
   this component does not populate transient chunks in editor-only ticks.
-- Transparent material batching can change sorting granularity; projects requiring
-  per-object transparency sorting should keep those roots resident.
+- Transparent material merging can change sorting granularity. Use explicit
+  `--preserve-render-queue Transparent` to keep source actors within their chunks,
+  or keep those roots resident when the whole chunk must never unload.
 
 ## Validation
 

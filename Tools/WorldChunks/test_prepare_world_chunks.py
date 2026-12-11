@@ -145,6 +145,146 @@ def run(library):
         for suffix in ("proxy", "proxyFar"):
             forced_meta = yaml.safe_load((forced_args.output/(chunk["name"]+"."+suffix+".hlod.glb.asset")).read_text())
             assert forced_meta["bGenerateBLAS"] is True and forced_meta["bShouldKeepCpuBuffers"] is True
+        # Preserve shared/alpha rendering inside chunk ownership, while the
+        # remaining solid geometry still goes through both real simplifications.
+        local_vertices = vertices.copy()
+        local_vertices[:, :3] -= (300, 0, 20)
+        reusable_id = asset_id("test/reusable-model")
+        reusable_path = content/"Reusable.glb"
+        write_glb(reusable_path, [(material, local_vertices, indices)])
+        reusable_meta = {"fileId": reusable_id, "materials": [material], "unitScale": 1.5,
+                         "bGenerateLods": True, "bGenerateBLAS": True, "bShouldKeepCpuBuffers": True}
+        write_yaml(Path(str(reusable_path)+".asset"), reusable_meta)
+        reusable_bytes = reusable_path.read_bytes()
+        reusable_metadata_bytes = Path(str(reusable_path)+".asset").read_bytes()
+        masked = asset_id("test/masked-material")
+        transparent = asset_id("test/transparent-material")
+        for label, identity, queue in (("Opaque", material, "Opaque"), ("Masked", masked, "Masked"),
+                                        ("Transparent", transparent, "Transparent")):
+            write_yaml(content/(label+".mat"), {"renderQueue": queue})
+            write_yaml(content/(label+".mat.asset"), {"fileId": identity})
+        repeated_a = mesh_prefab("Shared rotated", reusable_id, "test/reuse/a", (280, 0, 64))
+        repeated_a["gameObjects"][0]["rotation"] = [0, np.sqrt(0.5).item(), 0, np.sqrt(0.5).item()]
+        repeated_a["gameObjects"][0]["scale"] = [2, 1, 0.5, 1]
+        repeated_b = mesh_prefab("Shared mirrored", reusable_id, "test/reuse/b", (600, 10, 500))
+        repeated_b["gameObjects"][0]["rotation"] = [0, 1, 0, 0]
+        repeated_b["gameObjects"][0]["scale"] = [-1, 2, 0.75, 1]
+        alpha_id = asset_id("test/alpha-override-model")
+        write_glb(content/"Alpha.glb", [(material, local_vertices, indices)])
+        alpha_meta = {"fileId": alpha_id, "materials": [material], "unitScale": 1,
+                      "bGenerateLods": True, "bGenerateBLAS": False, "bShouldKeepCpuBuffers": False}
+        write_yaml(content/"Alpha.glb.asset", alpha_meta)
+        alpha = mesh_prefab("Unique alpha override", alpha_id, "test/reuse/alpha", (300, 0, 20))
+        alpha["components"][0]["overrideProperties"]["overrideMaterials"] = [masked]
+        alpha["components"][0]["overrideProperties"]["meshIndex"] = 0
+        glass = mesh_prefab("Explicit transparent policy", alpha_id, "test/reuse/glass", (900, 0, 500))
+        glass["components"][0]["overrideProperties"]["overrideMaterials"] = [transparent]
+        reuse_world = content/"InstancePolicy.world"
+        original_prefabs = [static, repeated_a, repeated_b, alpha, glass]
+        write_yaml(reuse_world, {"name": "Instancing policy", "prefabs": original_prefabs})
+        reuse_source_bytes = reuse_world.read_bytes()
+        instance_args = copy.copy(args)
+        instance_args.world = reuse_world
+        instance_args.output = content/"PreparedInstances"
+        instance_args.preserve_instancing_min_count = 2
+        instance_args.preserve_render_queue = ["Masked"]
+        instance_report = prepare(instance_args)
+        assert instance_report["preservedInstancePrefabs"] == 4, "both reusable models meet the count policy independently of queues"
+        # Threshold three leaves the alpha/glass pair below the reuse threshold;
+        # only effective Masked override is preserved, Transparent remains baked.
+        instance_args.preserve_instancing_min_count = 3
+        instance_args.output = content/"PreparedQueuePolicy"
+        queue_report = prepare(instance_args)
+        assert queue_report["preservedInstancePrefabs"] == 1, "render queue must use effective override, not opaque model default"
+        instance_args.preserve_render_queue = ["Masked", "Transparent"]
+        instance_args.output = content/"PreparedQueuePolicyTransparent"
+        assert prepare(instance_args)["preservedInstancePrefabs"] == 2, "Transparent preservation must be an explicit queue opt-in"
+        instance_args.preserve_instancing_min_count = 2
+        instance_args.preserve_render_queue = ["Masked", "Transparent"]
+        instance_args.output = content/"PreparedInstancesExplicit"
+        instance_report = prepare(instance_args)
+        instance_manifest = yaml.safe_load((instance_args.output/"chunks.yaml").read_text())
+        assert instance_report["pureInstanceChunks"] == 2
+        assert instance_report["streamedPrefabs"] == len(original_prefabs)
+        assert instance_report["residentPrefabs"] == 0 and instance_report["sourceTriangles"] == 5*len(indices)//3
+        originals_by_name = {p["gameObjects"][0]["name"]: p for p in original_prefabs}
+        all_full = []
+        seen_actor_ids = {p["gameObjects"][0]["instanceId"] for p in original_prefabs}
+        seen_component_ids = {p["components"][0]["overrideProperties"]["instanceId"] for p in original_prefabs}
+        for item in instance_manifest["chunks"]:
+            full_doc = yaml.safe_load((instance_args.output/(item["name"]+".full.world")).read_text())
+            all_full.extend(full_doc["prefabs"])
+            chunk_report = next(r for r in instance_report["chunks"] if r["name"] == item["name"])
+            if chunk_report["solidSourceTriangles"]:
+                assert chunk_report["solidProxyTriangles"] < chunk_report["solidSourceTriangles"]
+                assert chunk_report["solidFarProxyTriangles"] <= chunk_report["solidProxyTriangles"]
+            else:
+                assert chunk_report["proxyTriangles"] == chunk_report["sourceTriangles"], "pure-instance chunks must not claim baked reduction"
+            for suffix in ("proxy", "proxyFar"):
+                representation = item[suffix]
+                proxy_doc = yaml.safe_load((instance_args.output/(item["name"]+"."+suffix+".world")).read_text())
+                declared_models = set(representation["models"])
+                declared_materials = set(representation["materials"])
+                for prefab in proxy_doc["prefabs"]:
+                    actor = prefab["gameObjects"][0]
+                    props = prefab["components"][0]["overrideProperties"]
+                    assert actor["instanceId"] not in seen_actor_ids
+                    assert props["instanceId"] not in seen_component_ids
+                    seen_actor_ids.add(actor["instanceId"])
+                    seen_component_ids.add(props["instanceId"])
+                    assert props["model"]["fileId"] in declared_models
+                    original = originals_by_name.get(actor["name"])
+                    if original:
+                        expected = copy.deepcopy(original)
+                        expected["gameObjects"][0]["instanceId"] = actor["instanceId"]
+                        expected["components"][0]["overrideProperties"]["instanceId"] = props["instanceId"]
+                        assert prefab == expected, "retained instance preserves exact source TRS, mesh selection and material overrides"
+                        model_meta = reusable_meta if props["model"]["fileId"] == reusable_id else alpha_meta
+                        effective = dict(model_meta, materials=props.get("overrideMaterials", model_meta["materials"]))
+                        model_path = reusable_path if props["model"]["fileId"] == reusable_id else content/"Alpha.glb"
+                        geometry = Gltf(model_path).geometry(trs(actor["position"], actor["rotation"], actor["scale"]), effective, props.get("meshIndex", -1))
+                        source_actor = original["gameObjects"][0]
+                        expected_geometry = Gltf(model_path).geometry(trs(source_actor["position"], source_actor["rotation"], source_actor["scale"]), effective, props.get("meshIndex", -1))
+                        for (actual_mat, actual_v, actual_i), (expected_mat, expected_v, expected_i) in zip(geometry, expected_geometry):
+                            assert actual_mat == expected_mat and actual_mat in declared_materials
+                            assert np.array_equal(actual_v, expected_v) and np.array_equal(actual_i, expected_i)
+                            assert np.all(actual_v[:, :3].min(axis=0) >= np.array(item["min"])-1e-4)
+                            assert np.all(actual_v[:, :3].max(axis=0) <= np.array(item["max"])+1e-4)
+                        assert set(model_meta["materials"]) <= declared_materials, "unused source defaults remain declared for runtime dependency validation"
+                    else:
+                        metadata = yaml.safe_load((instance_args.output/(item["name"]+"."+suffix+".hlod.glb.asset")).read_text())
+                        geometry = Gltf(instance_args.output/(item["name"]+"."+suffix+".hlod.glb")).geometry(trs(actor["position"]), metadata)
+                        assert sum(len(indices)//3 for _, _, indices in geometry) == chunk_report["solidProxyTriangles" if suffix == "proxy" else "solidFarProxyTriangles"]
+                        assert metadata["materials"] == [material] and metadata["bGenerateBLAS"] and metadata["bShouldKeepCpuBuffers"]
+                        for _, reduced_v, reduced_i in geometry:
+                            assert reduced_i.max() < len(reduced_v)
+                            assert np.allclose(reduced_v[:, 6:8], reduced_v[:, [0, 2]]/16)
+                if not chunk_report["solidSourceTriangles"]:
+                    assert not (instance_args.output/(item["name"]+"."+suffix+".hlod.glb")).exists()
+        assert sorted(all_full, key=lambda p:p["gameObjects"][0]["name"]) == sorted(original_prefabs, key=lambda p:p["gameObjects"][0]["name"])
+        assert reuse_world.read_bytes() == reuse_source_bytes and reusable_path.read_bytes() == reusable_bytes
+        assert Path(str(reusable_path)+".asset").read_bytes() == reusable_metadata_bytes, "source runtime LOD and independent CPU/BLAS capabilities stay unchanged"
+        invalid_material = copy.deepcopy(repeated_a)
+        invalid_material["gameObjects"][0]["name"] = "Bad unused override remains resident"
+        invalid_material["components"][0]["overrideProperties"]["overrideMaterials"] = [material, "not-a-file-id"]
+        invalid_world = content/"InvalidPreservedMaterial.world"
+        write_yaml(invalid_world, {"name": "Invalid identity", "prefabs": [static, invalid_material]})
+        invalid_material_args = copy.copy(instance_args)
+        invalid_material_args.world = invalid_world
+        invalid_material_args.output = content/"PreparedInvalidMaterial"
+        invalid_report = prepare(invalid_material_args)
+        assert invalid_report["residentPrefabs"] == 1 and invalid_report["streamedPrefabs"] == 1
+        assert yaml.safe_load((invalid_material_args.output/"Streamed.world").read_text())["prefabs"][0] == invalid_material
+        invalid_args = copy.copy(instance_args)
+        invalid_args.output = content/"InvalidInstancePolicy"
+        invalid_args.preserve_instancing_min_count = 1
+        try:
+            prepare(invalid_args)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("count one would preserve everything, not reusable instancing")
+        assert not invalid_args.output.exists()
         try:
             prepare(args)
         except ValueError:
