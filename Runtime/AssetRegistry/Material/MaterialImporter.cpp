@@ -134,6 +134,86 @@ bool Material::IsReady() const
 		m_commonShaderBindings.IsValid() && m_commonShaderBindings->IsReady();
 }
 
+bool Material::HasGpuInitializationFailed() const
+{
+	bool failed = m_commonShaderBindings && m_commonShaderBindings->HasInitializationFailed();
+	if (m_commonShaderBindings)
+	{
+		for (const auto& binding : m_commonShaderBindings->GetShaderBindings())
+		{
+			if (binding.m_second)
+			{
+				for (const auto& texture : binding.m_second->GetTextureBindings())
+				{
+					failed = failed || (texture && texture->HasInitializationFailed());
+				}
+			}
+		}
+	}
+	TVector<uint32_t> indices;
+	auto* textures = App::GetSubmodule<TextureImporter>();
+	for (const auto& sampler : m_samplers)
+	{
+		if (sampler.m_second)
+		{
+			indices.Emplace(textures->GetTextureIndex(sampler.m_second->GetFileId()));
+		}
+	}
+	const auto snapshot = textures->GetTextureSamplersSnapshot(indices);
+	for (const auto& slot : snapshot.m_slots)
+	{
+		failed = failed || (slot.m_texture && slot.m_texture->HasInitializationFailed());
+	}
+	if (failed)
+	{
+		m_bGpuInitializationFailed.store(true, std::memory_order_release);
+	}
+	return failed;
+}
+
+bool Material::AreGpuDependenciesReady() const
+{
+	if (IsDirty() || !IsReady() || HasGpuInitializationFailed())
+	{
+		return false;
+	}
+	for (const auto& binding : m_commonShaderBindings->GetShaderBindings())
+	{
+		if (binding.m_second)
+		{
+			for (const auto& texture : binding.m_second->GetTextureBindings())
+			{
+				if (texture && !texture->IsReady())
+				{
+					return false;
+				}
+			}
+		}
+	}
+	TVector<uint32_t> indices;
+	auto* textures = App::GetSubmodule<TextureImporter>();
+	for (const auto& sampler : m_samplers)
+	{
+		if (sampler.m_second)
+		{
+			const auto index = textures->GetTextureIndex(sampler.m_second->GetFileId());
+			if (!index)
+			{
+				return false;
+			}
+			indices.Emplace(index);
+		}
+	}
+	for (const auto& slot : textures->GetTextureSamplersSnapshot(indices).m_slots)
+	{
+		if (!slot.m_texture || !slot.m_texture->IsReady())
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
 MaterialPtr Material::CreateInstance(WorldPtr world, const MaterialPtr& material)
 {
 	auto allocator = world->GetAllocator();
@@ -157,15 +237,16 @@ MaterialPtr Material::CreateInstance(WorldPtr world, const MaterialPtr& material
 Tasks::ITaskPtr Material::OnHotReload()
 {
 	m_bIsDirty = true;
+	// Invalidate completed probes before this dependency update enters Render.
+	AdvanceContentRevision();
 
 	auto updateRHI = Tasks::CreateTask("Update material RHI resource"_h, [=, this]
 		{
-			// Dependency hot reload tasks are joined before this task executes, so
-			// publish the revision only after their material-visible data is ready.
-			AdvanceContentRevision();
 			AdvanceRenderMetadataRevision();
 			UpdateRHIResource();
 			ForcelyUpdateUniforms();
+			// Consumers observing the scheduling revision must also see publication.
+			AdvanceContentRevision();
 		}, EThreadType::Render);
 
 	return updateRHI;
@@ -498,6 +579,7 @@ void Material::ForcelyUpdateUniforms()
 		return;
 	}
 	m_commonShaderBindings = std::move(nextBindings);
+	m_bGpuInitializationFailed.store(false, std::memory_order_release);
 
 	RHI::RHICommandListPtr cmdList;
 	{
@@ -846,6 +928,7 @@ Tasks::TaskPtr<MaterialPtr> MaterialImporter::CreateMaterialTask(
 			material->m_uniformsVec4 = std::move(prepared.m_uniformsVec4);
 			material->m_uniformsFloat = std::move(prepared.m_uniformsFloat);
 			material->m_commonShaderBindings = std::move(prepared.m_commonShaderBindings);
+			material->m_bGpuInitializationFailed.store(false, std::memory_order_release);
 			material->m_rhiMaterials = std::move(prepared.m_rhiMaterials);
 			material->m_bIsDirty = false;
 			material->AdvanceContentRevision();
@@ -901,7 +984,8 @@ Tasks::TaskPtr<MaterialPtr> MaterialImporter::LoadMaterial(FileId uid, MaterialP
 		m_promises.Unlock(uid);
 		return task;
 	}
-	if (material && material->GetShaderBindings())
+	if (material && material->m_bIsInitialized.load(std::memory_order_acquire) &&
+		!material->m_bGpuInitializationFailed.load(std::memory_order_acquire))
 	{
 		outMaterial = material;
 		auto task = Tasks::TaskPtr<MaterialPtr>::Make(material);

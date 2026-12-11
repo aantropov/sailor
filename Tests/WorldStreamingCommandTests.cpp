@@ -2,6 +2,9 @@
 #include "AssetRegistry/AssetRegistry.h"
 #include "AssetRegistry/World/WorldPrefabImporter.h"
 #include "AssetRegistry/Model/ModelImporter.h"
+#include "AssetRegistry/Material/MaterialImporter.h"
+#include "AssetRegistry/Texture/TextureImporter.h"
+#include "TextureCommandFixtures.h"
 #include "Components/CameraComponent.h"
 #include "Components/MeshRendererComponent.h"
 #include "Components/WorldStreamingComponent.h"
@@ -17,6 +20,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <iostream>
 #include <stdexcept>
 
@@ -46,6 +50,25 @@ namespace
 		scheduler->WaitIdle({ EThreadType::Worker, EThreadType::Render, EThreadType::RHI });
 		App::GetSubmodule<RHI::Renderer>()->WaitIdle();
 		RHI::Renderer::GetDriver()->TrackResources_ThreadSafe();
+	}
+
+	struct MaterialInspection
+	{
+		bool m_failed = false;
+		bool m_ready = false;
+		RHI::RHIShaderBindingSetPtr m_bindings;
+	};
+
+	MaterialInspection InspectMaterial(MaterialPtr material)
+	{
+		auto task = Tasks::CreateTask<MaterialInspection>("Inspect streamed material"_h, [material]()
+		{
+			return MaterialInspection{ material->HasGpuInitializationFailed(),
+				material->AreGpuDependenciesReady(), material->GetShaderBindings() };
+		}, EThreadType::Render);
+		task->Run();
+		task->Wait();
+		return task->GetResult();
 	}
 
 	YAML::Node MakePrefab(std::string_view name, FileId model)
@@ -149,6 +172,28 @@ namespace
 		Require(registry->GetOrLoadFile(Workspace::PathToUtf8(worldPath)) == result.m_world,
 			"chunk world must register with its own identity");
 		return result;
+	}
+
+	FileId MakeMaterial(const std::filesystem::path& workspace, std::string_view name,
+		FileId source, FileId texture = FileId::Invalid)
+	{
+		auto* importer = App::GetSubmodule<MaterialImporter>();
+		auto asset = importer->LoadMaterialAsset(source);
+		Require(static_cast<bool>(asset), "material dependency fixture requires the source material asset");
+		MaterialAsset::Data data;
+		data.m_shader = asset->GetShader();
+		data.m_renderState = asset->GetRenderState();
+		data.m_renderQueue = asset->GetRenderQueue();
+		data.m_shaderDefines = asset->GetShaderDefines();
+		data.m_samplers = asset->GetSamplers();
+		data.m_uniformsVec4 = asset->GetUniformsVec4();
+		data.m_uniformsFloat = asset->GetUniformsFloat();
+		if (texture)
+		{
+			data.m_samplers["baseColorSampler"] = texture;
+		}
+		return importer->CreateMaterialAsset(Workspace::PathToUtf8(workspace / "Content" / (std::string(name) + ".mat")),
+			std::move(data));
 	}
 
 	void TestPolicy()
@@ -398,6 +443,155 @@ namespace Sailor::Tests
 		}
 		settle({ 0, 0, 0 }, EChunkDetail::Full);
 		Require(streamer.GetDiagnostic().empty(), "retry must recover with fresh GPU geometry after a completion failure");
+		const auto testMaterialFailure = [&](bool textureFailure)
+		{
+			auto* materials = App::GetSubmodule<MaterialImporter>();
+			auto* textures = App::GetSubmodule<TextureImporter>();
+			std::unique_ptr<TextureFixture> textureFixture;
+			TexturePtr texture;
+			RHI::RHITexturePtr originalTexture;
+			size_t samplerIndex = 0;
+			if (textureFailure)
+			{
+				textureFixture = std::make_unique<TextureFixture>(workspace, "ChunkTextureFailure");
+				auto task = textures->LoadTexture(textureFixture->m_id, texture);
+				task->Wait();
+				Drain();
+				Require(texture && texture->IsReady(), "sampler fixture must initially own a ready uploaded texture");
+				originalTexture = texture->GetRHI();
+				samplerIndex = textures->GetTextureIndex(textureFixture->m_id);
+			}
+			const std::string name = textureFailure ? "Chunk sampler failure" : "Chunk uniform failure";
+			const auto materialId = MakeMaterial(workspace, name, source->GetDefaultMaterials()[0],
+				textureFixture ? textureFixture->m_id : FileId::Invalid);
+			Manifest faulty = manifest;
+			faulty.m_chunks[0].m_full = MakeRepresentation(workspace, name, TVector<FileId>{ materialId });
+			ModelPtr warm;
+			auto warmTask = models->LoadModel(faulty.m_chunks[0].m_full.m_models[0], warm);
+			warmTask->Wait();
+			Drain();
+			warmTask = nullptr;
+			warm.Clear();
+			streamer.SetManifest(faulty);
+			settle({ 30, 0, 0 }, EChunkDetail::Proxy);
+			MaterialPtr observed;
+			RHI::RHIShaderBindingSetPtr failedBindings;
+			RequirePendingMeshUpload([&]()
+			{
+				streamer.Update({ 0, 0, 0 });
+			}, [&]()
+			{
+				observed = materials->GetLoadedMaterial(materialId);
+				const auto pendingInspection = InspectMaterial(observed);
+				Require(observed && pendingInspection.m_bindings && !pendingInspection.m_ready,
+					"material must publish before its own uniform-upload completion");
+				failedBindings = pendingInspection.m_bindings;
+				auto failure = RHI::RHIFencePtr::Make();
+				if (textureFailure)
+				{
+					RHI::Renderer::GetDriver()->TrackDelayedInitialization(originalTexture.GetRawPtr(), failure);
+				}
+				else
+				{
+					RHI::Renderer::GetDriver()->TrackDelayedInitialization(failedBindings.GetRawPtr(), failure);
+				}
+				failure->MarkSubmissionFailed();
+				Require(InspectMaterial(observed).m_failed, "material must expose terminal binding or sampler initialization failure");
+				for (uint32_t attempt = 0; attempt < 8 && streamer.GetStatistics().m_pendingChunks != 0; ++attempt)
+				{
+					App::GetSubmodule<Tasks::Scheduler>()->WaitIdle({ EThreadType::Render });
+					streamer.Update({ 0, 0, 0 });
+				}
+				Require(streamer.GetStatistics().m_pendingChunks == 0 && streamer.GetStatistics().m_proxyChunks == 1 &&
+					streamer.GetDiagnostic().find("material GPU initialization failed") != std::string::npos,
+					"failed material dependencies must release the load slot and retain the old proxy");
+			});
+			Drain();
+			for (uint32_t i = 0; i < 125; ++i)
+			{
+				streamer.Update({ 0, 0, 0 });
+				tick();
+			}
+			settle({ 0, 0, 0 }, EChunkDetail::Full);
+			const auto recoveredInspection = InspectMaterial(observed);
+			Require(materials->GetLoadedMaterial(materialId) == observed && recoveredInspection.m_bindings != failedBindings &&
+				recoveredInspection.m_ready && !recoveredInspection.m_failed,
+				"material retry must preserve asset identity and publish fresh complete GPU bindings");
+			if (textureFailure)
+			{
+				TexturePtr reloaded;
+				auto task = textures->LoadTexture(textureFixture->m_id, reloaded);
+				task->Wait();
+				Require(reloaded == texture && reloaded->GetRHI() != originalTexture && reloaded->IsReady() &&
+					textures->GetTextureIndex(textureFixture->m_id) == samplerIndex,
+					"sampler retry must replace failed GPU storage while preserving texture object and sampler slot identities");
+			}
+			// A completed readiness probe must be invalidated immediately when a
+			// dependency reload queues its Render publication, before that task runs.
+			settle({ 30, 0, 0 }, EChunkDetail::Proxy);
+			streamer.Update({ 0, 0, 0 });
+			Drain();
+			streamer.Update({ 0, 0, 0 });
+			Drain();
+			std::promise<void> entered;
+			std::promise<void> release;
+			auto released = release.get_future().share();
+			auto enteredFuture = entered.get_future();
+			auto gate = Tasks::CreateTask("Hold material publication"_h, [&entered, released]()
+			{
+				entered.set_value();
+				released.wait();
+			}, EThreadType::Render);
+			gate->Run();
+			ScopeExit releaseGate([&]() { release.set_value(); gate->Wait(); });
+			Require(enteredFuture.wait_for(std::chrono::seconds(5)) == std::future_status::ready,
+				"controlled Render gate must start");
+			if (textureFailure)
+			{
+				const auto beforeSlot = textures->GetTextureSamplersSnapshot({ static_cast<uint32_t>(samplerIndex) });
+				textureFixture->Clamp(RHI::ETextureClamping::Clamp);
+				textures->OnUpdateAssetInfo(textureFixture->m_info, true);
+				auto textureReload = textures->GetLoadPromise(textureFixture->m_id);
+				Require(static_cast<bool>(textureReload), "RHI texture reload must expose its publication task");
+				textureReload->Wait();
+				const auto afterSlot = textures->GetTextureSamplersSnapshot({ static_cast<uint32_t>(samplerIndex) });
+				Require(beforeSlot.m_slots[0].m_texture != afterSlot.m_slots[0].m_texture &&
+					beforeSlot.m_slots[0].m_contentRevision != afterSlot.m_slots[0].m_contentRevision,
+					"RHI publication must replace the retained used-slot snapshot while Render is held");
+			}
+			const auto revision = observed->GetContentRevision();
+			auto reload = observed->OnHotReload();
+			reload->Run();
+			const auto queuedRevision = observed->GetContentRevision();
+			Require(observed->GetContentRevision() != revision && observed->IsDirty(),
+				"queued dependency reload must invalidate completed probes before Render publication");
+			MaterialPtr cached;
+			auto cachedTask = materials->LoadMaterial(materialId, cached);
+			Require(cached == observed && cachedTask && cachedTask->IsFinished(),
+				"Main cache lookup during standalone dependency reload must use published atomics");
+			streamer.Update({ 0, 0, 0 });
+			Require(streamer.GetStatistics().m_fullChunks == 0 && streamer.GetStatistics().m_proxyChunks == 1,
+				"stale ready result must retain the old proxy while reload is queued");
+			const auto beforeFrame = world->GetCurrentFrame();
+			FrameState cpuFrame(world.GetRawPtr(), previous.GetTime() + 16, {}, { 32, 24 }, &previous);
+			engine->ProcessCpuFrame(cpuFrame);
+			cpuFrame.GetDrawImGuiTask()->Wait();
+			Require(world->GetCurrentFrame() > beforeFrame,
+				"Main world simulation must advance while Render readiness probe is queued");
+			previous = std::move(cpuFrame);
+			releaseGate.Run();
+			Drain();
+			Require(observed->GetContentRevision() > queuedRevision,
+				"Render publication must advance revision again for consumers of the queued state");
+			settle({ 0, 0, 0 }, EChunkDetail::Full);
+			Require(InspectMaterial(observed).m_ready,
+				"queued dependency reload must recover to a ready published chunk");
+			std::cout << "World streaming queued material reload kept Main simulation live and rejected stale probe\n";
+
+			std::cout << "World streaming material failure recovered: " << (textureFailure ? "sampler texture" : "uniform bindings") << '\n';
+		};
+		testMaterialFailure(false);
+		testMaterialFailure(true);
 		streamer.Clear();
 		tick();
 		const auto controllerManifest = ManifestDocument(manifest);

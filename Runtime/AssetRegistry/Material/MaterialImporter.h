@@ -33,6 +33,10 @@ namespace Sailor
 		SAILOR_API Material(FileId uid) : Object(uid) {}
 
 		SAILOR_API virtual bool IsReady() const override;
+		// Imported material dependency inspection is Render-only; publication mutates
+		// binding maps there. Texture images are retained through importer snapshots.
+		SAILOR_API bool HasGpuInitializationFailed() const;
+		SAILOR_API bool AreGpuDependenciesReady() const;
 		SAILOR_API bool IsDirty() const { return m_bIsDirty.load(); }
 		SAILOR_API uint64_t GetContentRevision() const { return m_contentRevision.load(std::memory_order_acquire); }
 		SAILOR_API uint64_t GetSurfaceRevision() const { return m_surfaceRevision.load(std::memory_order_acquire); }
@@ -84,6 +88,7 @@ namespace Sailor
 
 		// Publishes initial CPU state; GPU readiness is checked separately.
 		std::atomic<bool> m_bIsInitialized{ false };
+		mutable std::atomic<bool> m_bGpuInitializationFailed{ false };
 		std::atomic<bool> m_bIsDirty{};
 		std::atomic<uint64_t> m_contentRevision{};
 		// Emission RGB changes lighting, but leaves the transport surface intact.

@@ -2,6 +2,7 @@
 #include "AssetRegistry/World/WorldPrefabImporter.h"
 #include "AssetRegistry/Model/ModelImporter.h"
 #include "AssetRegistry/Material/MaterialImporter.h"
+#include "AssetRegistry/Texture/TextureImporter.h"
 #include "Components/MeshRendererComponent.h"
 #include "Engine/GameObject.h"
 #include "Engine/World.h"
@@ -14,6 +15,14 @@ namespace Sailor::WorldStreaming
 {
 	struct WorldChunkStreamer::State final
 	{
+		struct GpuReadiness final
+		{
+			enum class Status { Pending, Ready, Failed };
+			Status m_status = Status::Pending;
+			std::vector<uint64_t> m_materialRevisions;
+			TextureImporter::TextureSamplersSnapshot m_textures;
+		};
+
 		struct Instance final
 		{
 			EChunkDetail m_resident = EChunkDetail::Unloaded;
@@ -25,6 +34,7 @@ namespace Sailor::WorldStreaming
 			std::vector<Tasks::TaskPtr<ModelPtr>> m_modelTasks;
 			std::vector<MaterialPtr> m_materials;
 			std::vector<Tasks::TaskPtr<MaterialPtr>> m_materialTasks;
+			Tasks::TaskPtr<GpuReadiness> m_gpuProbe;
 			uint64_t m_retryFrame = 0;
 		};
 
@@ -101,6 +111,7 @@ namespace Sailor::WorldStreaming
 			instance.m_world = nullptr;
 			instance.m_modelTasks.clear();
 			instance.m_models.clear();
+			instance.m_gpuProbe = nullptr;
 			instance.m_materialTasks.clear();
 			instance.m_materials.clear();
 			instance.m_loading = EChunkDetail::Unloaded;
@@ -181,7 +192,7 @@ namespace Sailor::WorldStreaming
 
 		bool Ready(size_t index)
 		{
-			const auto& instance = m_instances[index];
+			auto& instance = m_instances[index];
 			if (!instance.m_world || !instance.m_world->IsReady())
 			{
 				Fail(index, "chunk world did not load");
@@ -211,12 +222,106 @@ namespace Sailor::WorldStreaming
 					Fail(index, "chunk material did not load");
 					return false;
 				}
-				if (!instance.m_materials[i] || !instance.m_materials[i]->IsReady())
+			}
+			if (!instance.m_gpuProbe)
+			{
+				// Bindings and material maps belong to Render. Capture retained assets,
+				// never State/World: cancellation may outlive this streamer instance.
+				instance.m_gpuProbe = Tasks::CreateTask<GpuReadiness>("Probe chunk GPU dependencies"_h,
+					[materials = instance.m_materials]()
+					{
+						GpuReadiness result;
+						TVector<uint32_t> indices;
+						auto* textures = App::GetSubmodule<TextureImporter>();
+						for (const auto& material : materials)
+						{
+							if (!material)
+							{
+								return result;
+							}
+							const auto promise = App::GetSubmodule<MaterialImporter>()->GetLoadPromise(material->GetFileId());
+							if ((promise && !promise->IsFinished()) || material->IsDirty())
+							{
+								return result;
+							}
+							result.m_materialRevisions.push_back(material->GetContentRevision());
+							for (const auto& sampler : material->GetSamplers())
+							{
+								if (sampler.m_second)
+								{
+									const auto slot = textures->GetTextureIndex(sampler.m_second->GetFileId());
+									if (!slot)
+									{
+										return result;
+									}
+									indices.Emplace(slot);
+								}
+							}
+						}
+						// Snapshot BEFORE inspection: publication during the inspection is
+						// rejected by Main's used-slot identity/revision comparison.
+						result.m_textures = textures->GetTextureSamplersSnapshot(indices);
+						result.m_status = GpuReadiness::Status::Ready;
+						for (const auto& material : materials)
+						{
+							if (material->HasGpuInitializationFailed())
+							{
+								result.m_status = GpuReadiness::Status::Failed;
+								break;
+							}
+							if (!material->AreGpuDependenciesReady())
+							{
+								result.m_status = GpuReadiness::Status::Pending;
+							}
+						}
+						return result;
+					}, EThreadType::Render);
+				instance.m_gpuProbe->Run();
+				return false;
+			}
+			if (!instance.m_gpuProbe->IsFinished())
+			{
+				return false;
+			}
+			const auto result = instance.m_gpuProbe->GetResult();
+			instance.m_gpuProbe = nullptr;
+			if (result.m_materialRevisions.size() != instance.m_materials.size())
+			{
+				return false;
+			}
+			for (size_t i = 0; i < instance.m_materials.size(); ++i)
+			{
+				if (instance.m_materials[i]->IsDirty() ||
+					instance.m_materials[i]->GetContentRevision() != result.m_materialRevisions[i])
 				{
 					return false;
 				}
 			}
-			return true;
+			TVector<uint32_t> indices;
+			for (const auto& slot : result.m_textures.m_slots)
+			{
+				indices.Emplace(slot.m_index);
+			}
+			const auto current = App::GetSubmodule<TextureImporter>()->GetTextureSamplersSnapshot(indices);
+			if (current.m_slots.Num() != result.m_textures.m_slots.Num())
+			{
+				return false;
+			}
+			for (size_t i = 0; i < current.m_slots.Num(); ++i)
+			{
+				const auto& before = result.m_textures.m_slots[i];
+				const auto& after = current.m_slots[i];
+				if (before.m_contentRevision != after.m_contentRevision || before.m_texture != after.m_texture)
+				{
+					return false;
+				}
+			}
+			if (result.m_status == GpuReadiness::Status::Failed)
+			{
+				Fail(index, "chunk material GPU initialization failed");
+				return false;
+			}
+			return result.m_status == GpuReadiness::Status::Ready;
 		}
 
 		bool Publish(size_t index)

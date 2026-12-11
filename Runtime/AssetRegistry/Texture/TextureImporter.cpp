@@ -1067,7 +1067,7 @@ Tasks::TaskPtr<TexturePtr> TextureImporter::LoadTexture(FileId uid, TexturePtr& 
 		}
 		bCpuOnly = true;
 	}
-	else if (texture && texture->GetRHI())
+	else if (texture && texture->GetRHI() && !texture->GetRHI()->HasInitializationFailed())
 	{
 		if (!bKeepCpu || texture->HasCpuData())
 		{

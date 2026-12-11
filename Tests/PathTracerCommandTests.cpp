@@ -1512,6 +1512,10 @@ namespace Sailor::Tests
 			{
 				RunPackedArenaCommandTests(workspace.Get());
 			}
+			else if (argc > 1 && std::string_view(argv[1]) == "--gpu-material-importer")
+			{
+				RunMaterialImporterCommandTests(workspace.Get());
+			}
 			else if (bTestPathTracer)
 			{
 				TestHdrCompositing();
