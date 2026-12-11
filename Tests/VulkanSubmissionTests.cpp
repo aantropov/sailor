@@ -8437,7 +8437,7 @@ int main(int argc, const char** argv)
 #endif
 		if (mode == "--gpu-bootstrap-submit") return RunBootstrapGpu(argc, argv, false, false);
 		if (mode == "--gpu-editor-simulation") return Tests::RunEditorSimulationTests(argc, argv);
-		if (mode == "--gpu-render-contracts" || mode == "--gpu-render-contracts-msaa2" || mode == "--gpu-shader-lifecycle" ||
+		if (mode == "--gpu-render-contracts" || mode == "--gpu-render-contracts-msaa2" || mode == "--gpu-shadow-readiness" || mode == "--gpu-shader-lifecycle" ||
 			mode == "--gpu-release-shaders" ||
 			mode == "--gpu-depth-occlusion" || mode == "--gpu-depth-occlusion-msaa4" || mode == "--gpu-default-depth-msaa2")
 		{

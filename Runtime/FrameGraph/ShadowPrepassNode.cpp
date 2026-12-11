@@ -875,23 +875,6 @@ void ShadowPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 		}
 	}
 
-	bool bAreResourcesReady = !bHasBlur || m_pBlurShaderBindings;
-	for (const auto& payload : submissionResources->m_shadowPayloadComplete)
-	{
-		bAreResourcesReady &= std::all_of(payload.begin(), payload.end(), [](bool bReady) { return bReady; });
-	}
-	if (!bAreResourcesReady)
-	{
-		for (const auto& shadowPass : sceneView.m_shadowMapsToUpdate)
-		{
-			if (shadowPass.m_payloadCompletionToken)
-			{
-				shadowPass.m_payloadCompletionToken->Complete(false);
-			}
-		}
-		return;
-	}
-
 	if (bHasBlur && !blurShaderBindings && m_pBlurShaderBindings)
 	{
 		auto candidateBindings = driver->CreateShaderBindings();
@@ -1129,6 +1112,21 @@ void ShadowPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 					{
 						return false;
 					}
+					const auto& token = sceneView.m_shadowMapsToUpdate[packetIndex].m_payloadCompletionToken;
+					const auto& payload = submissionResources->m_shadowPayloadComplete[packetIndex];
+					if (!std::all_of(payload.begin(), payload.end(), [](bool ready) { return ready; }) ||
+						(requiresBlur(sceneView.m_shadowMapsToUpdate[packetIndex]) && !blurShaderBindings))
+					{
+						// The map is bound with this submission's light matrix. Clear it
+						// even when a newly visible caster is still preparing, rather
+						// than sampling old pixels using the new camera projection.
+						// Other cascades remain independently renderable.
+						if (token)
+						{
+							token->Complete(false);
+						}
+						return false;
+					}
 					auto& viewResources = *submissionResources->m_activeShadowViews[packetIndex];
 					DrawCallStats stats{};
 					if (!viewResources.m_packet.GetGroups().IsEmpty() && viewResources.m_perInstanceData &&
@@ -1178,7 +1176,6 @@ void ShadowPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 					}
 					m_drawCallStats += stats;
 					const bool bComplete = stats.m_numInstances == viewResources.m_packet.GetNumDrawInstances();
-					const auto& token = sceneView.m_shadowMapsToUpdate[packetIndex].m_payloadCompletionToken;
 					if (!bComplete && token)
 					{
 						token->Complete(false);

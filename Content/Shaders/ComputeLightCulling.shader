@@ -131,6 +131,26 @@ glslCompute: |
       return true;
   }
 
+  bool SpotConeOverlapsTile(vec3 position, vec3 axis, float radius, float outerCosine,
+                           ViewFrustum frustum)
+  {
+      // The cone is clipped by the light's radial falloff. For each plane,
+      // find the farthest point on that spherical sector along its normal.
+      const float outerSine = sqrt(max(0.0, 1.0 - outerCosine * outerCosine));
+      for (int i = 0; i < 4; ++i)
+      {
+          const vec3 normal = frustum.planes[i].xyz;
+          const float axial = clamp(dot(normal, axis), -1.0, 1.0);
+          const float support = axial >= outerCosine ? 1.0 :
+              max(0.0, axial * outerCosine + sqrt(max(0.0, 1.0 - axial * axial)) * outerSine);
+          if (dot(normal, position) - frustum.planes[i].w + radius * support < -0.01)
+          {
+              return false;
+          }
+      }
+      return true;
+  }
+
   void main()
   {
       ivec2 location = ivec2(gl_GlobalInvocationID.xy);
@@ -214,17 +234,25 @@ glslCompute: |
 
           // Cull against the tile's view frustum and the exact depth interval
           // occupied by this tile.
-          if (SphereTileOverlaps(
-              lightPosViewSpace.xyz, radius, tileFrustum, zNear, zFar))
+          if (!SphereTileOverlaps(lightPosViewSpace.xyz, radius, tileFrustum, zNear, zFar))
           {
-              // Add index to the shared array of visible indices
-              uint offset = atomicAdd(lightCountForTile, 1);
-              if(offset < LIGHTS_PER_TILE)
+              continue;
+          }
+          if (light.instance[lightIndex].type == 2u)
+          {
+              vec3 axis = normalize(mat3(frame.view) * light.instance[lightIndex].direction);
+              axis.z *= -1.0;
+              if (!SpotConeOverlapsTile(lightPosViewSpace.xyz, axis, radius,
+                  light.instance[lightIndex].cutOff.y, tileFrustum))
               {
-                  culledLights.indices[
-                      tileIndex * LIGHTS_PER_TILE + offset] =
-                      lightIndex;
+                  continue;
               }
+          }
+
+          uint offset = atomicAdd(lightCountForTile, 1);
+          if (offset < LIGHTS_PER_TILE)
+          {
+              culledLights.indices[tileIndex * LIGHTS_PER_TILE + offset] = lightIndex;
           }
       }
       barrier();

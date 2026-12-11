@@ -9,7 +9,11 @@ struct PerInstanceData
   uint isCulled;
   uint reflectionProbeIndex;
   vec4 bakedVolumeScale;
+#ifdef PACKED_SHADOW_CASTER
+  vec4 shadowCoverage;
+#else
   ObjectMotionData motion;
+#endif
 };
 
 layout(set = 0, binding = 0) uniform FrameData
@@ -229,7 +233,7 @@ float CalculateCascadedDirectionalShadow(
   vec3 surfaceNormal)
 {
   const uint activeCascadeCount = clamp(
-    lightData.activeCascadeCount,
+    DecodeDirectionalCascadeCount(lightData.activeCascadeCount),
     1u,
     uint(NUM_CSM_CASCADES));
   const int cascadeLayer = SelectCascade(
@@ -247,6 +251,7 @@ float CalculateCascadedDirectionalShadow(
     lightData.shadowType,
     cascadeLayer);
   const mat4 cascadeLightMatrix = lightsMatrices.instance[cascadeLayer];
+  const bool hardPcf = UsesHardDirectionalPcf(lightData.activeCascadeCount);
   float shadow = CalculateDirectionalShadow(
     cascadeShadowType,
     shadowMaps[cascadeLayer],
@@ -254,6 +259,7 @@ float CalculateCascadedDirectionalShadow(
     worldPosition,
     surfaceNormal,
     lightData.shadowBias,
+    hardPcf,
     cascadeLayer);
 
   const float cascadeBlend = CalculateCascadeBlend(
@@ -278,6 +284,7 @@ float CalculateCascadedDirectionalShadow(
       worldPosition,
       surfaceNormal,
       lightData.shadowBias,
+      hardPcf,
       nextCascadeLayer);
     shadow = mix(shadow, nextShadow, cascadeBlend);
   }

@@ -65,6 +65,7 @@ namespace Sailor::Tests
 	void RunLandscapeCommandTests(const std::filesystem::path& workspace);
 	void RunPrefabImporterCommandTests(const std::filesystem::path& workspace);
 	void RunFrameGraphNodeCommandTests(const std::filesystem::path& workspace);
+	void RunShadowReadinessCommandTests(const std::filesystem::path& workspace);
 	void RunDepthOcclusionCommandTests(const std::filesystem::path& workspace);
 	void RunDefaultDepthCommandTests(const std::filesystem::path& workspace);
 	void RunShaderLifecycleCommandTests(const std::filesystem::path& workspace);
@@ -1491,6 +1492,10 @@ namespace Sailor::Tests
 			else if (argc > 1 && std::string_view(argv[1]) == "--gpu-default-depth-msaa2")
 			{
 				RunDefaultDepthCommandTests(workspace.Get());
+			}
+			else if (argc > 1 && std::string_view(argv[1]) == "--gpu-shadow-readiness")
+			{
+				RunShadowReadinessCommandTests(workspace.Get());
 			}
 			else if (bTestPathTracer)
 			{

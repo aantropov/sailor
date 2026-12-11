@@ -6903,6 +6903,37 @@ frame:
 			auto draw = driver->CreateCommandList(false, ECommandListQueue::Graphics);
 			commands->BeginCommandList(upload, true);
 			commands->BeginCommandList(draw, true);
+			if (frame == 2)
+			{
+				// A newly visible caster may still be preparing its shadow shader.
+				// Its map is already bound with this frame's light matrix; stale
+				// pixels from a different projection must not survive that refusal.
+				auto resources = node->GetResources(snapshot);
+				resources->m_shadowPayloadComplete[0][0] = false;
+				snapshot.m_shadowMapsToUpdate[0].m_payloadCompletionToken->Complete(false);
+				for (const auto& pass : snapshot.m_shadowMapsToUpdate)
+				{
+					commands->ImageMemoryBarrier(draw, pass.m_shadowMap, EImageLayout::TransferDstOptimal);
+					commands->ClearImage(draw, pass.m_shadowMap, glm::vec4(0.875f));
+					commands->ImageMemoryBarrier(draw, pass.m_shadowMap, EImageLayout::ShaderReadOnlyOptimal);
+				}
+				node->Process(graph, upload, draw, snapshot);
+				auto failedPixels = ReadColor(draw, snapshot.m_shadowMapsToUpdate[0].m_shadowMap);
+				CompleteCommands(upload, draw);
+				const auto values = static_cast<const glm::vec4*>(failedPixels->GetPointer());
+				Require(std::all_of(values, values + Side * Side,
+					[](glm::vec4 value) { return value == glm::vec4(0); }),
+					"a pending caster must clear stale shadow pixels before the new projection is sampled");
+				Require(node->GetDrawCallStats().m_numInstances == 2 * instanceCount,
+					"one pending caster must not suppress the other cascades");
+				auto retry = node->Prepare(graph, snapshot);
+				retry->Run();
+				retry->Wait();
+				upload = driver->CreateCommandList(false, ECommandListQueue::Graphics);
+				draw = driver->CreateCommandList(false, ECommandListQueue::Graphics);
+				commands->BeginCommandList(upload, true);
+				commands->BeginCommandList(draw, true);
+			}
 #if defined(__APPLE__)
 			const bool bRetryStorage = frame == 1 || frame == 3;
 			if (bRetryStorage)
@@ -8871,6 +8902,57 @@ namespace Sailor::Tests
 					{
 						TestDepthPrepassOcclusion(depthShader, indexReadback, depthReadback, false, paged, false, customShader);
 					}
+					return {};
+				}
+				catch (const std::exception& error)
+				{
+					return error.what();
+				}
+			}, EThreadType::Render);
+		task->Run();
+		task->Wait();
+		if (!task->GetResult().empty())
+		{
+			throw std::runtime_error(task->GetResult());
+		}
+	}
+
+	void RunShadowReadinessCommandTests(const std::filesystem::path& workspace)
+	{
+		const auto shader = WriteCustomDepthShader(workspace)[0];
+		std::array<ShaderSetPtr, 4> blurShaders;
+		for (uint32_t i = 0; i < blurShaders.size(); ++i)
+		{
+			const auto info = App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr(
+				i < 2 ? "Tests/Shaders/ShadowDrawCompletion.shader" : "Shaders/Blur.shader");
+			TVector<std::string> defines;
+			if (i % 2 == 0)
+			{
+				defines.Add("HORIZONTAL");
+			}
+			else if (i >= 2)
+			{
+				defines.Add("VERTICAL");
+			}
+			if (i >= 2)
+			{
+				defines.Add("EVSM");
+			}
+			Require(info && App::GetSubmodule<ShaderCompiler>()->LoadShader_Immediate(
+				info->GetFileId(), blurShaders[i], defines) && blurShaders[i]->IsReady(),
+				"shadow publication shaders must compile before recording");
+		}
+		auto task = Tasks::CreateTaskWithResult<std::string>("Shadow readiness regression"_h, [shader, blurShaders]() -> std::string
+			{
+				try
+				{
+					for (bool paged : { false, true })
+					{
+						TestCustomShadowCache(shader, paged);
+					}
+					TestShadowVerticalPublication(blurShaders);
+					TestShadowAttachmentRefusal(blurShaders);
+					TestShadowBlitInitialization();
 					return {};
 				}
 				catch (const std::exception& error)
