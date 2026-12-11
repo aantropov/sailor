@@ -213,6 +213,10 @@ namespace Sailor::RuntimeGIProbesInternal
 
 	uint64_t GetPublicationUploadBytes(uint32_t probeCount, uint32_t brickCount) noexcept
 	{
+		if (brickCount == 0u)
+		{
+			return sizeof(RHI::RHIGlobalIlluminationGpuHeader);
+		}
 		return PublicationFixedBytes + probeCount * PublicationProbeBytes +
 			(brickCount - 1u) * (sizeof(RHI::RHIGlobalIlluminationGpuBrick) + 2u * sizeof(RHI::RHIGlobalIlluminationGpuBvhNode));
 	}

@@ -376,6 +376,20 @@ namespace
 			"invalid current data must fail without publishing a partial payload");
 	}
 
+	void TestEmptyPublicationRejectedWithoutBudgetUnderflow()
+	{
+		RuntimeGIProbesService service;
+		WarmGrid(service, MakeRequest());
+		auto pending = Access::Capture(service);
+		pending.m_snapshot->m_bricks.Clear();
+		pending.m_snapshot->m_probes.Clear();
+		const auto diagnostic = Access::Prepare(pending);
+		Require(!diagnostic.empty() && pending.m_uploadBytes == sizeof(RHI::RHIGlobalIlluminationGpuHeader),
+			"an invalid empty grid must be rejected without overflowing the upload byte calculation");
+		Access::Commit(service, pending, diagnostic);
+		Require(!service.GetPublishedData(), "an empty captured grid must never replace the published data");
+	}
+
 	uint64_t PackedUploadBytes(const GIProbesDataPtr& data)
 	{
 		RHI::RHIGlobalIlluminationGpuLayout layout;
@@ -522,6 +536,7 @@ int main()
 		TestOutOfOrderPublication();
 		TestReplacedAndDisabledPublication();
 		TestFailedPublication();
+		TestEmptyPublicationRejectedWithoutBudgetUnderflow();
 		TestMovingGrid();
 		TestFrustumLayout();
 		TestPackedPublicationBudget();
