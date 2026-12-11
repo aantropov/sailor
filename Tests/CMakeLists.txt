@@ -388,6 +388,7 @@ add_executable(VulkanSubmissionTests
     VulkanSubmissionTests.cpp
     AnimationShadowCommandTests.cpp
     WorldLifecycleCommandTests.cpp
+    WorldStreamingCommandTests.cpp
     PathTracerCommandTests.cpp
     GIProbesCommandTests.cpp
     RuntimeGIProbesTaskTests.cpp

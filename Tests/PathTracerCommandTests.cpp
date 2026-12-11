@@ -66,6 +66,8 @@ namespace Sailor::Tests
 	void RunPrefabImporterCommandTests(const std::filesystem::path& workspace);
 	void RunFrameGraphNodeCommandTests(const std::filesystem::path& workspace);
 	void RunShadowReadinessCommandTests(const std::filesystem::path& workspace);
+	void RunWorldStreamingCommandTests(const std::filesystem::path& workspace);
+	void RunPackedArenaCommandTests(const std::filesystem::path& workspace);
 	void RunSkyExposureCommandTests();
 	void RunDepthOcclusionCommandTests(const std::filesystem::path& workspace);
 	void RunDefaultDepthCommandTests(const std::filesystem::path& workspace);
@@ -1501,6 +1503,14 @@ namespace Sailor::Tests
 			else if (argc > 1 && std::string_view(argv[1]) == "--gpu-shadow-readiness")
 			{
 				RunShadowReadinessCommandTests(workspace.Get());
+			}
+			else if (argc > 1 && std::string_view(argv[1]) == "--gpu-world-streaming")
+			{
+				RunWorldStreamingCommandTests(workspace.Get());
+			}
+			else if (argc > 1 && std::string_view(argv[1]) == "--gpu-packed-arenas")
+			{
+				RunPackedArenaCommandTests(workspace.Get());
 			}
 			else if (bTestPathTracer)
 			{

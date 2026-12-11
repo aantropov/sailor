@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.24)
+project(SailorChunkSimplifier LANGUAGES CXX)
+find_package(meshoptimizer CONFIG REQUIRED)
+add_library(SailorChunkSimplifier SHARED ChunkSimplifier.cpp)
+target_compile_features(SailorChunkSimplifier PRIVATE cxx_std_17)
+target_link_libraries(SailorChunkSimplifier PRIVATE meshoptimizer::meshoptimizer)

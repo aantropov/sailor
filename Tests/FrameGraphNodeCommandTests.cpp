@@ -9029,6 +9029,83 @@ namespace Sailor::Tests
 		}
 	}
 
+	void RunPackedArenaCommandTests(const std::filesystem::path& workspace)
+	{
+		const auto customShaders = WriteCustomDepthShader(workspace);
+		const auto depthReadback = WriteDepthReadbackShader(workspace);
+		const auto depthInfo = App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr("Shaders/DepthOnly.shader");
+		std::array<ShaderSetPtr, 4> genericDepthShaders;
+		for (uint32_t permutation = 0; permutation < genericDepthShaders.size(); ++permutation)
+		{
+			TVector<std::string> defines;
+			if (permutation & 1u)
+			{
+				defines.Add("MASKED");
+			}
+			if (permutation & 2u)
+			{
+				defines.Add("SKINNING");
+			}
+			Require(depthInfo && App::GetSubmodule<ShaderCompiler>()->LoadShader_Immediate(
+				depthInfo->GetFileId(), genericDepthShaders[permutation], defines) && genericDepthShaders[permutation]->IsReady(),
+				"generic depth permutations must finish loading before packet assertions");
+		}
+		auto task = Tasks::CreateTaskWithResult<std::string>("Paged arena regressions"_h,
+			[customShaders, depthReadback]() -> std::string
+			{
+				try
+				{
+					TestPagedArenaUploadFlights<RenderSceneNode::PerInstanceData>("main");
+					TestPagedArenaUploadFlights<DepthPrepassNode::PerInstanceData>("depth");
+					TestPagedArenaUploadFlights<ShadowPrepassNode::PerInstanceData>("shadow");
+					for (bool paged : { false, true })
+					{
+						for (bool instanced : { false, true })
+						{
+							TestTransparentPacketOrder(customShaders[0], paged, instanced);
+							for (bool skinned : { false, true })
+							{
+								for (auto mobility : { EMobilityType::Static, EMobilityType::Stationary, EMobilityType::Dynamic })
+								{
+									TestCustomDepthSilhouette(customShaders[skinned ? 1 : 0], depthReadback,
+										paged, instanced, skinned, mobility);
+								}
+							}
+							for (bool masked : { false, true })
+							{
+								for (auto mobility : { EMobilityType::Static, EMobilityType::Stationary, EMobilityType::Dynamic })
+								{
+									try
+									{
+										TestDepthPacketParameters(customShaders[0], paged, instanced, masked, mobility);
+									}
+									catch (const std::exception& error)
+									{
+										throw std::runtime_error("Depth packet paged=" + std::to_string(paged) +
+											" instanced=" + std::to_string(instanced) + " masked=" + std::to_string(masked) +
+											" mobility=" + std::to_string(static_cast<uint32_t>(mobility)) + ": " + error.what());
+									}
+								}
+							}
+						}
+						TestCustomShadowCache(customShaders[0], paged);
+					}
+					std::cout << "Packed arena main/depth/shadow native regressions passed\n";
+					return {};
+				}
+				catch (const std::exception& error)
+				{
+					return error.what();
+				}
+			}, EThreadType::Render);
+		task->Run();
+		task->Wait();
+		if (!task->GetResult().empty())
+		{
+			throw std::runtime_error(task->GetResult());
+		}
+	}
+
 	void RunSkyExposureCommandTests()
 	{
 		RunPostProcessingCommandTests();
