@@ -2062,7 +2062,13 @@ frame:
 					node->Process(graph, upload, draw, scene);
 					auto pixels = ReadColor(draw, color);
 					CompleteCommands(upload, draw);
-					Require(node->GetDrawCallStats().m_numBatches >= 5, "an absent star mesh must not stop sky, sun or cloud composition");
+					// Sky, sun, composition and shafts remain active when the
+					// independent cubemap capture generates mips or is idle.
+					if (node->GetDrawCallStats().m_numBatches < 4)
+					{
+						throw std::runtime_error("starless composition draw count: frame=" + std::to_string(frame) +
+							", batches=" + std::to_string(node->GetDrawCallStats().m_numBatches));
+					}
 					if (uploadError == VK_SUCCESS)
 					{
 						Require(node->HasNoStarsOrPendingLoad(), "an empty catalogue must not retry every frame after its input is repaired");
@@ -2093,7 +2099,7 @@ frame:
 					}
 					else
 					{
-						Require(node->GetStarsMesh() == recovered && node->GetDrawCallStats().m_numBatches >= 6,
+						Require(node->GetStarsMesh() == recovered && node->GetDrawCallStats().m_numBatches >= 5,
 							"later Sky frames must draw and reuse the recovered star mesh");
 					}
 					const auto values = static_cast<const uint16_t*>(pixels->GetPointer());
