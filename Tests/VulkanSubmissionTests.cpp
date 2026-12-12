@@ -271,6 +271,13 @@ namespace Sailor::RHI
 	class RendererSubmissionTestAccess
 	{
 	public:
+		static FrameGraphPtr CameraGraph(Renderer& renderer, WorldPtr world, const CameraData& camera)
+		{
+			RHIRenderTargetPtr output;
+			glm::ivec2 extent{};
+			return renderer.ResolveCameraGraph(world, camera, 0, output, extent);
+		}
+
 		static void LockSceneViews(Renderer& renderer, WorldPtr world)
 		{
 			renderer.m_cachedSceneViews.At_Lock(world);
@@ -3283,13 +3290,11 @@ frame: []
 		auto device = VulkanApi::GetInstance()->GetMainDevice();
 		auto renderer = App::GetSubmodule<Renderer>();
 		auto scheduler = App::GetSubmodule<Tasks::Scheduler>();
-		Require(Tests::WaitForRendererGraph(), "the lighting fixture requires its empty renderer graph");
-		auto observer = TRefPtr<LightingPublicationNode>::Make();
-		renderer->GetFrameGraph()->GetRHI()->GetGraph().Add(observer);
 		for (auto error : { VK_ERROR_OUT_OF_HOST_MEMORY, VK_ERROR_OUT_OF_DEVICE_MEMORY })
 		{
 			auto world = App::GetSubmodule<EngineLoop>()->CreateEmptyWorld("Default shadow initialization",
 				static_cast<uint8_t>(EWorldBehaviourBit::EcsTickable));
+			world->GetGameObjects()[0]->GetComponent<CameraComponent>()->SetEditorRole(true);
 			Sailor::FrameState first(world.GetRawPtr(), 16, {}, { 32, 24 });
 			{
 				SubmitOverride refusal(VulkanSubmissionTestAccess::UploadQueue(*device), error);
@@ -3297,6 +3302,13 @@ frame: []
 				world->Tick(first);
 				Require(nativeSubmitAttempts == before + 1, "world startup must encounter the refused default shadow initialization");
 			}
+			// Prepare the actual camera output before refusing the shadow upload.
+			const auto& cameras = world->GetECS<CameraECS>()->GetActiveCameras();
+			Require(cameras.Num() == 1, "the lighting fixture requires one active camera");
+			auto graph = RendererSubmissionTestAccess::CameraGraph(*renderer, world.GetRawPtr(), cameras[0]);
+			Require(graph.IsValid(), "the lighting fixture requires its empty camera graph");
+			auto observer = TRefPtr<LightingPublicationNode>::Make();
+			graph->GetRHI()->GetGraph().Add(observer);
 			auto push = [&](Sailor::FrameState& frame)
 			{
 				const auto before = observer->frames;
