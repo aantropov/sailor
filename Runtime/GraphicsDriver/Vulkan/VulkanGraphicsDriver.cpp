@@ -2405,10 +2405,10 @@ TSharedPtr<VulkanBufferAllocator>& VulkanGraphicsDriver::GetGeneralSsboAllocator
 {
 	if (!m_generalSsboAllocator)
 	{
-		// 1 mb should be starting point
-		const size_t StorageBufferBlockSize = 1024 * 1024u;
-
-		m_generalSsboAllocator = TSharedPtr<VulkanBufferAllocator>::Make(StorageBufferBlockSize, 1024 * 1024u, StorageBufferBlockSize);
+		// Keep zero-based bindings in separate buffers. A shadow view can need
+		// just a few indices. Larger requests already grow to fit their payload.
+		constexpr size_t blockSize = 4u * 1024u;
+		m_generalSsboAllocator = TSharedPtr<VulkanBufferAllocator>::Make(blockSize, blockSize, blockSize);
 		m_generalSsboAllocator->GetGlobalAllocator().SetUsage(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
 		m_generalSsboAllocator->GetGlobalAllocator().SetMemoryProperties(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 
