@@ -6,37 +6,37 @@
 
 namespace
 {
-	thread_local std::vector<Sailor::Tests::VulkanBufferWrite>* g_bufferWrites = nullptr;
-	thread_local std::vector<VkImageMemoryBarrier>* g_imageBarriers = nullptr;
-	thread_local std::vector<Sailor::Tests::VulkanBufferCreation>* g_bufferCreations = nullptr;
-	thread_local std::vector<VkCommandBuffer>* g_commandBufferReleases = nullptr;
-	thread_local std::vector<Sailor::Tests::VulkanComputeInputEvent>* g_computeInputs = nullptr;
+	thread_local Sailor::TVector<Sailor::Tests::VulkanBufferWrite>* g_bufferWrites = nullptr;
+	thread_local Sailor::TVector<VkImageMemoryBarrier>* g_imageBarriers = nullptr;
+	thread_local Sailor::TVector<Sailor::Tests::VulkanBufferCreation>* g_bufferCreations = nullptr;
+	thread_local Sailor::TVector<VkCommandBuffer>* g_commandBufferReleases = nullptr;
+	thread_local Sailor::TVector<Sailor::Tests::VulkanComputeInputEvent>* g_computeInputs = nullptr;
 	thread_local Sailor::Tests::VulkanDescriptorAllocationFailure* g_descriptorFailure = nullptr;
 }
 
 namespace Sailor::Tests
 {
-	std::vector<VkCommandBuffer> CaptureVulkanCommandBufferReleases(const std::function<void()>& release)
+	TVector<VkCommandBuffer> CaptureVulkanCommandBufferReleases(const std::function<void()>& release)
 	{
-		std::vector<VkCommandBuffer> buffers;
+		TVector<VkCommandBuffer> buffers;
 		auto* previous = std::exchange(g_commandBufferReleases, &buffers);
 		ScopeExit restore([previous]() { g_commandBufferReleases = previous; });
 		release();
 		return buffers;
 	}
 
-	std::vector<VulkanBufferCreation> CaptureVulkanBufferCreations(const std::function<void()>& create)
+	TVector<VulkanBufferCreation> CaptureVulkanBufferCreations(const std::function<void()>& create)
 	{
-		std::vector<VulkanBufferCreation> buffers;
+		TVector<VulkanBufferCreation> buffers;
 		auto* previous = std::exchange(g_bufferCreations, &buffers);
 		ScopeExit restore([previous]() { g_bufferCreations = previous; });
 		create();
 		return buffers;
 	}
 
-	std::vector<VkImageMemoryBarrier> CaptureVulkanImageBarriers(const std::function<void()>& record)
+	TVector<VkImageMemoryBarrier> CaptureVulkanImageBarriers(const std::function<void()>& record)
 	{
-		std::vector<VkImageMemoryBarrier> barriers;
+		TVector<VkImageMemoryBarrier> barriers;
 		auto* previous = std::exchange(g_imageBarriers, &barriers);
 		ScopeExit restore([previous]() { g_imageBarriers = previous; });
 		record();
@@ -60,9 +60,9 @@ namespace Sailor::Tests
 		return failure;
 	}
 
-	std::vector<VulkanComputeInputEvent> CaptureVulkanComputeInputs(const std::function<void()>& record)
+	TVector<VulkanComputeInputEvent> CaptureVulkanComputeInputs(const std::function<void()>& record)
 	{
-		std::vector<VulkanComputeInputEvent> events;
+		TVector<VulkanComputeInputEvent> events;
 		auto previous = std::exchange(g_computeInputs, &events);
 		try { record(); }
 		catch (...)
@@ -74,9 +74,9 @@ namespace Sailor::Tests
 		return events;
 	}
 
-	std::vector<VulkanBufferWrite> CaptureVulkanBufferWrites(const std::function<void()>& record)
+	TVector<VulkanBufferWrite> CaptureVulkanBufferWrites(const std::function<void()>& record)
 	{
-		std::vector<VulkanBufferWrite> writes;
+		TVector<VulkanBufferWrite> writes;
 		auto previous = std::exchange(g_bufferWrites, &writes);
 		try { record(); }
 		catch (...)
@@ -324,7 +324,7 @@ namespace
 			++GetVulkanCapabilityOverrides().bufferCreateCalls;
 			if (g_bufferCreations)
 			{
-				g_bufferCreations->push_back({ *buffer, info->size, info->usage, info->sharingMode });
+				g_bufferCreations->Add({ *buffer, info->size, info->usage, info->sharingMode });
 			}
 		}
 		return result;
@@ -335,7 +335,7 @@ namespace
 	{
 		if (g_commandBufferReleases)
 		{
-			g_commandBufferReleases->insert(g_commandBufferReleases->end(), buffers, buffers + count);
+			g_commandBufferReleases->AddRange(buffers, count);
 		}
 		vkFreeCommandBuffers(device, pool, count, buffers);
 	}
@@ -388,19 +388,25 @@ namespace
 	{
 		if (g_computeInputs)
 			for (uint32_t i = 0; i < count; ++i)
-				g_computeInputs->push_back({ Sailor::Tests::VulkanComputeInputEvent::Kind::Copy,
+				g_computeInputs->Add({ Sailor::Tests::VulkanComputeInputEvent::Kind::Copy,
 					command, destination, regions[i].dstOffset, regions[i].size });
 		if (g_bufferWrites)
 			for (uint32_t i = 0; i < count; ++i)
-				g_bufferWrites->push_back({ destination, regions[i].dstOffset, regions[i].size });
+				g_bufferWrites->Add({ destination, regions[i].dstOffset, regions[i].size });
 		vkCmdCopyBuffer(command, source, destination, count, regions);
 	}
 
 	VKAPI_ATTR void VKAPI_CALL UpdateBuffer(VkCommandBuffer command, VkBuffer destination,
 		VkDeviceSize offset, VkDeviceSize size, const void* data)
 	{
-		if (g_computeInputs) g_computeInputs->push_back({ Sailor::Tests::VulkanComputeInputEvent::Kind::Copy, command, destination, offset, size });
-		if (g_bufferWrites) g_bufferWrites->push_back({ destination, offset, size });
+		if (g_computeInputs)
+		{
+			g_computeInputs->Add({ Sailor::Tests::VulkanComputeInputEvent::Kind::Copy, command, destination, offset, size });
+		}
+		if (g_bufferWrites)
+		{
+			g_bufferWrites->Add({ destination, offset, size });
+		}
 		vkCmdUpdateBuffer(command, destination, offset, size, data);
 	}
 
@@ -411,15 +417,15 @@ namespace
 	{
 		if (g_imageBarriers && imageCount > 0)
 		{
-			g_imageBarriers->insert(g_imageBarriers->end(), images, images + imageCount);
+			g_imageBarriers->AddRange(images, imageCount);
 		}
 		if (g_computeInputs)
 		{
 			for (uint32_t i = 0; i < memoryCount; ++i)
-				g_computeInputs->push_back({ Sailor::Tests::VulkanComputeInputEvent::Kind::Barrier, command,
+				g_computeInputs->Add({ Sailor::Tests::VulkanComputeInputEvent::Kind::Barrier, command,
 					VK_NULL_HANDLE, 0, 0, sourceStage, destinationStage, memory[i].srcAccessMask, memory[i].dstAccessMask });
 			for (uint32_t i = 0; i < bufferCount; ++i)
-				g_computeInputs->push_back({ Sailor::Tests::VulkanComputeInputEvent::Kind::Barrier, command,
+				g_computeInputs->Add({ Sailor::Tests::VulkanComputeInputEvent::Kind::Barrier, command,
 					buffers[i].buffer, buffers[i].offset, buffers[i].size, sourceStage, destinationStage,
 					buffers[i].srcAccessMask, buffers[i].dstAccessMask });
 		}
@@ -428,7 +434,10 @@ namespace
 
 	VKAPI_ATTR void VKAPI_CALL Dispatch(VkCommandBuffer command, uint32_t x, uint32_t y, uint32_t z)
 	{
-		if (g_computeInputs) g_computeInputs->push_back({ Sailor::Tests::VulkanComputeInputEvent::Kind::Dispatch, command });
+		if (g_computeInputs)
+		{
+			g_computeInputs->Add({ Sailor::Tests::VulkanComputeInputEvent::Kind::Dispatch, command });
+		}
 		vkCmdDispatch(command, x, y, z);
 	}
 

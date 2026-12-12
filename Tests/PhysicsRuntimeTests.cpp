@@ -15,6 +15,8 @@
 #include "Engine/World.h"
 #include "Physics/JoltRuntime.h"
 #include "Physics/PhysicsWorld.h"
+#include "Physics/RagdollSimulationBudget.h"
+#include <array>
 #include "Math/Transform.h"
 #include <Jolt/Jolt.h>
 #include <Jolt/Physics/Body/BodyID.h>
@@ -1712,6 +1714,111 @@ namespace
 		}
 	}
 
+	void TestRagdollSimulationBudget()
+	{
+		using Budget = Physics::RagdollSimulationBudget;
+		constexpr uint32_t parts = 13u;
+		constexpr uint32_t capacity = 32u * parts;
+		const Budget budget(capacity);
+		Require(budget.CanAdmit(0u, capacity) && !budget.CanAdmit(capacity, 1u) &&
+			!budget.CanAdmit(0u, 0u) && !budget.CanAdmit(~0u, parts),
+			"body admission must respect the budget without integer overflow");
+		std::array<Budget::State, 4> states{
+			Budget::State{ true, false, 2.0f }, Budget::State{ true, true, 0.1f },
+			Budget::State{ false, true, 9.0f }, Budget::State{ true, false, 3.0f } };
+		const auto choose = [&]()
+			{
+				return budget.SelectReleaseCandidate(states.size(), [&](size_t i) { return states[i]; });
+			};
+		Require(choose() == 1u, "sleeping simulation must be recycled before an older moving fall");
+		states[1].m_sleeping = false;
+		Require(choose() == 3u, "the oldest moving fall must be recycled after its minimum simulation time");
+		for (auto& state : states)
+		{
+			state.m_simulatedSeconds = 0.5f;
+		}
+		Require(choose() == Budget::NoCandidate, "young falls must defer new impacts rather than be cut short");
+
+		Physics::PhysicsWorld world;
+		struct Fall
+		{
+			Budget::State m_state;
+			std::array<uint32_t, parts> m_bodies{};
+			std::array<Physics::PhysicsBodyPose, parts> m_frozenPose{};
+			bool m_pending = true;
+			bool m_started = false;
+		};
+		std::array<Fall, 64> falls{};
+		uint32_t activeBodies = 0u;
+		uint32_t peakBodies = 0u;
+		uint32_t started = 0u;
+		uint32_t frozen = 0u;
+		bool deferred = false;
+		for (uint32_t frame = 0; frame < 125u; ++frame)
+		{
+			for (size_t index = 0; index < falls.size(); ++index)
+			{
+				auto& fall = falls[index];
+				if (!fall.m_pending)
+				{
+					continue;
+				}
+				if (!budget.CanAdmit(activeBodies, parts))
+				{
+					const auto victim = budget.SelectReleaseCandidate(falls.size(),
+						[&](size_t i) { return falls[i].m_state; });
+					if (victim == Budget::NoCandidate)
+					{
+						deferred = true;
+						continue;
+					}
+					auto& released = falls[victim];
+					for (uint32_t part = 0; part < parts; ++part)
+					{
+						Require(world.GetBodyPose(released.m_bodies[part], released.m_frozenPose[part]),
+							"real Jolt body poses must be captured before residency eviction");
+						world.DestroyBody(released.m_bodies[part]);
+					}
+					released.m_state.m_simulated = false;
+					activeBodies -= parts;
+					++frozen;
+				}
+				for (uint32_t part = 0; part < parts; ++part)
+				{
+					const glm::vec3 position(float(index % 8) * 2.0f,
+						10.0f + float(part) * 0.3f, float(index / 8) * 2.0f);
+					Require(world.CreateBody(MakeSphere(InstanceId::GenerateNewInstanceId(),
+						Physics::ERigidBodyMotionType::Dynamic, position, 0.1f), fall.m_bodies[part]),
+						"admitted multi-body falls must allocate actual Jolt bodies");
+				}
+				fall.m_state.m_simulated = true;
+				fall.m_pending = false;
+				fall.m_started = true;
+				activeBodies += parts;
+				peakBodies = (std::max)(peakBodies, activeBodies);
+				++started;
+			}
+			Require(world.Step(c_fixedDeltaTime), "budgeted multi-body simulation must step without Jolt capacity errors");
+			for (auto& fall : falls)
+			{
+				if (fall.m_state.m_simulated)
+				{
+					fall.m_state.m_simulatedSeconds += c_fixedDeltaTime;
+				}
+			}
+		}
+		Require(deferred && started == 64u && frozen == 32u && activeBodies == capacity && peakBodies == capacity,
+			"all 64 queued impacts must be admitted with at most 32 simulated 13-body falls");
+		for (const auto& fall : falls)
+		{
+			Require(fall.m_started && !fall.m_pending, "capacity pressure must never consume a pending impact");
+			if (!fall.m_state.m_simulated)
+			{
+				Require(std::isfinite(fall.m_frozenPose[0].m_position.y), "evicted fall must retain its final finite pose");
+			}
+		}
+	}
+
 	void TestStaticTriangleMeshSupportsDynamicBodies()
 	{
 		Physics::PhysicsWorld world;
@@ -1788,6 +1895,7 @@ int main()
 		{ "ForceAtPositionAppliesLinearAndAngularImpulse", TestForceAtPositionAppliesLinearAndAngularImpulse },
 		{ "FlatWaterBuoyancy", TestFlatWaterBuoyancy },
 		{ "StaticTriangleMeshSupportsDynamicBodies", TestStaticTriangleMeshSupportsDynamicBodies },
+		{ "RagdollSimulationBudget", TestRagdollSimulationBudget },
 	};
 
 	for (const auto& test : tests)

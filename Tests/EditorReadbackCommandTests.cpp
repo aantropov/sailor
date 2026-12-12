@@ -11,7 +11,6 @@
 #include <format>
 #include <iostream>
 #include <stdexcept>
-#include <vector>
 
 using namespace Sailor;
 using namespace Sailor::RHI;
@@ -37,8 +36,8 @@ namespace
 		auto& driver = Renderer::GetDriver();
 		if (kind == SourceKind::Texture)
 		{
-			const std::vector<uint32_t> pixels(static_cast<size_t>(extent.x) * extent.y, 0);
-			auto texture = driver->CreateImage_Immediate(pixels.data(), pixels.size() * sizeof(uint32_t),
+			const TVector<uint32_t> pixels(static_cast<size_t>(extent.x) * extent.y, 0);
+			auto texture = driver->CreateImage_Immediate(pixels.GetData(), pixels.Num() * sizeof(uint32_t),
 				glm::ivec3(extent, 1), 1, ETextureType::Texture2D, format);
 			Require(texture.IsValid(), "readback source texture must upload");
 			return { texture, texture };

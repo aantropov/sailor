@@ -161,7 +161,7 @@ namespace Sailor
 		void StopRuntimeProvider(bool bClearSnapshot);
 		bool HasRuntimeProviderState() const;
 		bool ShouldRunRuntimeProvider() const noexcept;
-		bool TryGetRuntimePriorityPosition(glm::vec3& outPosition) const;
+		bool TryGetRuntimePriorityPosition(glm::vec3& outPosition, RuntimeGIProbeView* view = nullptr) const;
 		bool StartLoad(
 			const std::string& name,
 			RuntimeBinding& binding,
@@ -199,6 +199,8 @@ namespace Sailor
 		uint64_t m_runtimeScenePreparationRequestId = 0u;
 		uint64_t m_runtimePublishedRevision = 0u;
 		uint64_t m_runtimeStartedPublishedRevision = 0u;
+		glm::vec3 m_runtimeGridAnchor{};
+		RuntimeGIProbeView m_runtimeGridView{};
 		std::string m_runtimePreparationDiagnostic{};
 		bool m_bRuntimeObservedQualityValid = false;
 		bool m_bRuntimePreviewEnabled = false;

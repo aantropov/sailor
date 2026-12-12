@@ -34,7 +34,6 @@
 #include <barrier>
 #include <chrono>
 #include <thread>
-#include <vector>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -1502,10 +1501,10 @@ renderTargets:
 		}
 		std::barrier sync(4);
 		std::atomic<bool> valid{ true };
-		std::vector<std::thread> renderWorkers;
+		TVector<std::thread> renderWorkers;
 		for (size_t frame = 0u; frame < versions.size(); ++frame)
 		{
-			renderWorkers.emplace_back([&, frame]()
+			renderWorkers.Emplace([&, frame]()
 				{
 					RHI::RHIMaterialPreparationCache preparedMaterials(400ull + frame);
 					for (size_t nextFrame = 0u; nextFrame < 32u; ++nextFrame)
@@ -1582,10 +1581,10 @@ renderTargets:
 			};
 		const auto extentsFor = [](size_t i) { return glm::ivec3(i % 11u == 0u ? 9 : 1); };
 		auto spatial = TSharedPtr<RHI::RHISceneSpatialIndex>::Make(glm::ivec3(0), 4096u, 4u, NumPartitions);
-		std::vector<std::thread> workers;
+		TVector<std::thread> workers;
 		for (size_t partition = 0u; partition < NumPartitions; ++partition)
 		{
-			workers.emplace_back([&, partition]()
+			workers.Emplace([&, partition]()
 				{
 					for (size_t i = partition; i < NumElements; i += NumPartitions)
 					{
@@ -1603,17 +1602,17 @@ renderTargets:
 			Math::Frustum frustum;
 			frustum.ExtractFrustumPlanes(glm::translate(glm::mat4(1.0f), glm::vec3(cameraX, 0.0f, 0.0f)),
 				1.0f, 60.0f, 0.1f, 150.0f);
-			std::vector<uint32_t> expected, visible;
+			TVector<uint32_t> expected, visible;
 			for (size_t i = 0u; i < NumElements; ++i)
 			{
 				if (frustum.OverlapsAABB(Math::AABB(centerFor(i), extentsFor(i))))
 				{
-					expected.push_back(uint32_t(i));
+					expected.Add(uint32_t(i));
 				}
 			}
-			spatial->Trace(frustum, [&](const RHI::RenderInstanceHandle& handle) { visible.push_back(handle.m_slot); });
+			spatial->Trace(frustum, [&](const RHI::RenderInstanceHandle& handle) { visible.Add(handle.m_slot); });
 			std::sort(visible.begin(), visible.end());
-			Require(!expected.empty() && expected.size() < NumElements && visible == expected,
+			Require(!expected.IsEmpty() && expected.Num() < NumElements && visible == expected,
 				"partitioned culling must match brute-force bounds with no missing or duplicated handles");
 		}
 	}
@@ -1636,10 +1635,10 @@ renderTargets:
 		auto update = [&](RHI::RHISceneSpatialIndex& index, const RHI::RHISceneVersion& version,
 			const RHI::RHISceneRecordRoot* oldRecords, EMobilityType mobility)
 			{
-				std::vector<std::thread> workers;
+				TVector<std::thread> workers;
 				for (size_t partition = 0; partition < NumPartitions; ++partition)
 				{
-					workers.emplace_back([&, partition]()
+					workers.Emplace([&, partition]()
 						{
 							index.UpdatePartition(*version.m_recordsRoot, oldRecords, mobility, partition);
 						});
@@ -1653,7 +1652,7 @@ renderTargets:
 			{
 				Math::Frustum frustum;
 				frustum.ExtractFrustumPlanes(glm::mat4(1), 1.0f, 60.0f, 0.1f, 150.0f);
-				std::vector<uint32_t> expected, visible;
+				TVector<uint32_t> expected, visible;
 				size_t count = 0;
 				for (const auto handle : handles)
 				{
@@ -1663,7 +1662,7 @@ renderTargets:
 						++count;
 						if (frustum.OverlapsAABB(record->m_worldBounds))
 						{
-							expected.push_back(handle.m_slot);
+							expected.Add(handle.m_slot);
 						}
 					}
 				}
@@ -1671,7 +1670,7 @@ renderTargets:
 					{
 						const RHI::RHISceneInstanceRecord* record = nullptr;
 						Require(version.Resolve(handle, record), "spatial indices must not return a retired generation");
-						visible.push_back(handle.m_slot);
+						visible.Add(handle.m_slot);
 					});
 				std::sort(expected.begin(), expected.end());
 				std::sort(visible.begin(), visible.end());

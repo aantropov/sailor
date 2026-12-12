@@ -2,9 +2,21 @@
 #include "EditorEngineProtocolInternal.h"
 #include "EditorEngineWebSocketServer.h"
 #include <cstdint>
+#include <cstddef>
+#include <meshoptimizer.h>
 
 extern "C"
 {
+	// Offline HLOD geometry uses interleaved position3, normal3, UV2 and color4.
+	SAILOR_API size_t SailorSimplifyWorldChunk(uint32_t* destination, const uint32_t* indices,
+		size_t indexCount, const float* vertices, size_t vertexCount, size_t targetIndexCount, float error) noexcept
+	{
+		constexpr size_t stride = 12 * sizeof(float);
+		constexpr float weights[] = { 0.2f, 0.2f, 0.2f, 0.1f, 0.1f, 0.1f, 0.1f, 0.1f, 0.1f };
+		return meshopt_simplifyWithAttributes(destination, indices, indexCount, vertices, vertexCount,
+			stride, vertices + 3, stride, weights, 9, nullptr, targetIndexCount, error, meshopt_SimplifyLockBorder, nullptr);
+	}
+
 	SAILOR_API int32_t SailorProtocolStartLocalHost(
 		const uint8_t* initializeRequestData,
 		uint32_t initializeRequestSize,

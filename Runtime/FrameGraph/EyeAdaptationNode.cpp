@@ -56,9 +56,10 @@ void EyeAdaptationNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 
 	if (!m_bAverageLuminanceInitialized)
 	{
+		// A refused first compute binding must leave invalid history for its
+		// retry, even though Dispatch has no recording-success return value.
 		commands->ImageMemoryBarrier(commandList, averageLuminance, EImageLayout::TransferDstOptimal);
 		commands->ClearImage(commandList, averageLuminance, glm::vec4(-1.0f));
-		m_bAverageLuminanceInitialized = true;
 	}
 
 	if (!m_computeHistogramShaderBindings)
@@ -147,7 +148,7 @@ void EyeAdaptationNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 			std::max(sceneView.m_deltaTime, 0.0f),
 			speedUp,
 			speedDown,
-			0.0f,
+			m_bAverageLuminanceInitialized ? 0.0f : 1.0f,
 			0.0f,
 			0.0f
 		};
@@ -172,6 +173,7 @@ void EyeAdaptationNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 			1, 1, 1,
 			{ m_computeAverageShaderBindings },
 			&pushConstantsAverage, sizeof(pushConstantsAverage));
+		m_bAverageLuminanceInitialized = true;
 		commands->ImageMemoryBarrier(commandList, averageLuminance, EImageLayout::ShaderReadOnlyOptimal);
 	}
 

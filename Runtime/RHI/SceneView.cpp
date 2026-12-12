@@ -554,14 +554,16 @@ const Math::AABB& RHIVisibleShadowCaster::GetWorldBounds() const
 }
 
 void RHISceneSpatialIndex::UpdatePartition(const RHISceneRecordRoot& records,
-	const RHISceneRecordRoot* previous, EMobilityType mobility, size_t partitionIndex)
+	const RHISceneRecordRoot* previous, EMobilityType mobility, size_t partitionIndex,
+	const TVector<TWeakPtr<const RHISceneRecordPage>>* previousSourcePages)
 {
 	const size_t numPages = (std::max)(records.m_pages.Num(), previous ? previous->m_pages.Num() : 0u);
 	for (size_t pageIndex = partitionIndex; pageIndex < numPages; pageIndex += m_partitions.Num())
 	{
 		const auto* page = pageIndex < records.m_pages.Num() ? records.m_pages[pageIndex].GetRawPtr() : nullptr;
 		const auto* oldPage = previous && pageIndex < previous->m_pages.Num() ? previous->m_pages[pageIndex].GetRawPtr() : nullptr;
-		if (page == oldPage)
+		if (page == oldPage || (page && previousSourcePages && pageIndex < previousSourcePages->Num() &&
+			(*previousSourcePages)[pageIndex].TryLock().GetRawPtr() == page))
 		{
 			continue;
 		}
@@ -796,9 +798,13 @@ void RHISceneView::PrepareDebugDrawCommandLists(
 	WorldPtr world,
 	const glm::ivec2& renderExtent)
 {
-	m_debugDraw.Reserve(m_cameras.Num());
 	const DebugContext::DrawSnapshot debugDrawSnapshot = world->GetDebugContext()->GetDrawSnapshot();
+	if (debugDrawSnapshot.m_numVertices == 0)
+	{
+		return;
+	}
 
+	m_debugDraw.Reserve(m_cameras.Num());
 	for (uint32_t index = 0; index < m_cameras.Num(); ++index)
 	{
 		const auto& camera = m_cameras[index];

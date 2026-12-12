@@ -388,6 +388,7 @@ add_executable(VulkanSubmissionTests
     VulkanSubmissionTests.cpp
     AnimationShadowCommandTests.cpp
     WorldLifecycleCommandTests.cpp
+    WorldStreamingCommandTests.cpp
     PathTracerCommandTests.cpp
     GIProbesCommandTests.cpp
     RuntimeGIProbesTaskTests.cpp
@@ -668,6 +669,8 @@ target_compile_definitions(WorkspaceModuleMissingEntryFixture PRIVATE
 )
 target_link_libraries(WorkspaceModuleFixture PRIVATE Sailor::Runtime)
 target_link_libraries(WorkspaceModuleIncompatibleFixture PRIVATE Sailor::Runtime)
+target_link_libraries(RemoteViewportFoundationTests PRIVATE Sailor::Runtime)
+target_link_libraries(RemoteViewportContractTests PRIVATE Sailor::Runtime)
 target_link_libraries(RemoteViewportRuntimeTests PRIVATE Sailor::Runtime)
 target_link_libraries(EditorEngineProtocolTests PRIVATE Sailor::Runtime)
 target_link_libraries(EditorEngineWebSocketServerTests PRIVATE

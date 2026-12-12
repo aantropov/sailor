@@ -8,6 +8,9 @@ defines:
 - AGX
 - UNCHARTED2
 - LUMINANCE
+- FILM
+- FILM_NEAR_DOF
+- FILM_LENS_DIRT
 
 glslCommon: |
   #version 460
@@ -54,11 +57,37 @@ glslFragment: |
   {
     vec4 whitePoint;
     vec4 exposureCompensation;
+  #ifdef FILM
+    vec4 filmGrade; // Contrast, saturation, split tone strength, vignette.
+    vec4 filmGrain; // Grain amplitude in display code values.
+  #ifdef FILM_LENS_DIRT
+    vec4 filmLensDirt; // Mask intensity in metered light.
+  #endif
+  #endif
   } data;
   
   layout(set=1, binding=1) uniform sampler2D colorSampler;
   layout(set=1, binding=2) uniform sampler2D averageLuminanceSampler;
+  #if defined(FILM) && defined(FILM_NEAR_DOF)
+  layout(set=1, binding=3) uniform sampler2D nearBlurSampler;
+  #endif
   
+  #if defined(FILM) && defined(FILM_LENS_DIRT)
+  layout(set=1, binding=4) uniform sampler2D lensDirtSampler;
+
+  vec3 LensDirt(vec2 uv)
+  {
+    // Main's coarsest bloom levels contain metered light. Use the broad
+    // illumination here so the lens marks extend beyond the tight bloom core.
+    float mip = float(clamp(textureQueryLevels(colorSampler) - 1, 0, 7));
+    vec3 flare = max(textureLod(colorSampler, uv, mip).rgb, vec3(0.0)) * data.filmLensDirt.x;
+    // Cap the added light around extremely bright emitters without changing its hue.
+    flare *= min(1.0, 0.18 / max(max(flare.r, flare.g), max(flare.b, 0.0001)));
+    vec3 mask = sqrt(max(textureLod(lensDirtSampler, uv, 0.0).rgb, vec3(0.0)));
+    return flare * mask;
+  }
+  #endif
+
   layout(location=0) in vec2 fragTexcoord;
   layout(location=0) out vec4 outColor;
   
@@ -118,7 +147,7 @@ glslFragment: |
           vec2(0.06711056f, 0.00583715f))));
   }
 
-  #ifdef AGX
+  #if defined(AGX) || defined(FILM)
   // AgX maps a wide scene-linear range into SDR while keeping saturated
   // highlights inside the display gamut. The constants and default contrast
   // approximation follow the reference implementation used by Filament.
@@ -149,6 +178,38 @@ glslFragment: |
         0.002857f;
   }
 
+  #ifdef FILM
+  vec3 ApplyFilmGrade(vec3 color, vec2 uv, vec2 pixel)
+  {
+      color = clamp(color, vec3(0.0f), vec3(1.0f));
+      float contrast = clamp(data.filmGrade.x, 0.0f, 1.0f);
+      // Keep the endpoints fixed while adding contrast through the middle tones.
+      color += contrast * (color - 0.5f) * (4.0f * color * (1.0f - color));
+      float luma = dot(color, vec3(0.2126f, 0.7152f, 0.0722f));
+      float shadows = 1.0f - smoothstep(0.10f, 0.48f, luma);
+      float highlights = smoothstep(0.55f, 0.95f, luma);
+      float saturation = clamp(data.filmGrade.y, 0.0f, 1.25f) *
+          (1.0f - 0.10f * shadows - 0.12f * highlights);
+      color = mix(vec3(luma), color, saturation);
+
+      // Split the color temperature gently without raising the black level.
+      float splitTone = clamp(data.filmGrade.z, 0.0f, 1.0f);
+      const vec3 cool = vec3(-0.10f, 0.015f, 0.085f);
+      const vec3 warm = vec3(0.045f, 0.005f, -0.055f);
+      color *= 1.0f + splitTone * (shadows * cool + highlights * warm);
+      vec2 edge = uv * 2.0f - 1.0f;
+      float vignette = smoothstep(0.28f, 1.0f, dot(edge, edge) * 0.5f);
+      color *= 1.0f - clamp(data.filmGrade.w, 0.0f, 0.5f) * vignette;
+
+      float grainFrame = mod(floor(frame.currentTime * 24.0f), 256.0f);
+      vec2 grainPixel = pixel + vec2(19.27f, 7.37f) * grainFrame;
+      float grain = interleavedGradientNoise(grainPixel) +
+          interleavedGradientNoise(grainPixel.yx + vec2(97.0f, 19.0f)) - 1.0f;
+      float grainWeight = smoothstep(0.04f, 0.24f, luma) * (1.0f - smoothstep(0.6f, 0.98f, luma));
+      return color + grain * grainWeight * clamp(data.filmGrain.x, 0.0f, 0.1f);
+  }
+  #endif
+
   vec3 AGX_tonemap(vec3 color, float displayDither)
   {
       const float minEV = -12.47393f;
@@ -159,6 +220,9 @@ glslFragment: |
       color = clamp((color - minEV) / (maxEV - minEV), 0.0f, 1.0f);
       color = AGX_default_contrast(color);
       color = AGX_outset_matrix * color;
+  #ifdef FILM
+      color = ApplyFilmGrade(color, fragTexcoord, gl_FragCoord.xy);
+  #endif
 
       // Dither in AgX display space before the final 8-bit conversion. This
       // reuses the existing display-to-linear power operation below.
@@ -206,6 +270,10 @@ glslFragment: |
   {
       outColor = texture(colorSampler, fragTexcoord);
       vec3 hdrColor = outColor.xyz;
+  #if defined(FILM) && defined(FILM_NEAR_DOF)
+      vec4 foreground = textureLod(nearBlurSampler, fragTexcoord, 0.0f);
+      hdrColor = hdrColor * (1.0f - foreground.a) + foreground.rgb;
+  #endif
       hdrColor = mix(hdrColor, vec3(0.0f), isnan(hdrColor));
       hdrColor = mix(hdrColor, vec3(0.0f), isinf(hdrColor));
       hdrColor = min(max(hdrColor, vec3(0.0f)), vec3(65504.0f));
@@ -231,6 +299,9 @@ glslFragment: |
       const float meteredExposure =
         photographicExposureKey / max(avgLum, 0.000001f);
       vec3 color = hdrColor * exposureScale * meteredExposure;
+  #if defined(FILM) && defined(FILM_LENS_DIRT)
+      color += LensDirt(fragTexcoord) * exposureScale;
+  #endif
       
   #if defined(LUMINANCE)
       // Yxy.x is Y, the luminance
@@ -245,7 +316,7 @@ glslFragment: |
       color = vec3(lp);
   #endif
 
-  #if defined(AGX)
+  #if defined(AGX) || defined(FILM)
       const float displayDither =
         (interleavedGradientNoise(gl_FragCoord.xy) - 0.5f) / 255.0f;
       color = AGX_tonemap(color, displayDither);

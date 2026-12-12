@@ -19,7 +19,6 @@
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
-#include <vector>
 
 using namespace Sailor;
 
@@ -228,9 +227,9 @@ namespace Sailor::Tests
 			manifest["logicModuleName"] = "EditorSimulationTest";
 			Write(workspace.Path("workspace.sailor"), manifest);
 			const auto root = Workspace::PathToUtf8(workspace.Get());
-			std::vector<const char*> arguments(argv, argv + argc);
-			arguments.insert(arguments.end(), { "--workspace", root.c_str(), "--editor", "--port", "0", "--world", "", "--new-world" });
-			App::Initialize(arguments.data(), static_cast<int>(arguments.size()));
+			TVector<const char*> arguments(argv, static_cast<size_t>(argc));
+			arguments.AddRange({ "--workspace", root.c_str(), "--editor", "--port", "0", "--world", "", "--new-world" });
+			App::Initialize(arguments.GetData(), static_cast<int>(arguments.Num()));
 			Require(App::IsRendererInitialized(), "simulation tests require the real initialized native App");
 			App::GetSubmodule<Tasks::Scheduler>()->WaitIdle({ EThreadType::Main, EThreadType::Worker, EThreadType::RHI, EThreadType::Render });
 			TestSimulationRestoration();

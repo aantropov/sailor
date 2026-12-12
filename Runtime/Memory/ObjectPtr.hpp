@@ -238,6 +238,13 @@ namespace Sailor
 			m_pAllocator.Clear();
 		}
 
+		// Includes this retained handle. The object allocator owns object lifetime;
+		// cache eviction may release its handle only when no consumer retains one.
+		uint32_t GetNumRetainedReferences() const noexcept
+		{
+			return m_pControlBlock ? m_pControlBlock->m_weakPtrCounter.load() : 0u;
+		}
+
 		SAILOR_API ~TObjectPtr()
 		{
 			DecrementRefCounter();

@@ -845,6 +845,8 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 		if (m_skyParams.m_sunShaftsIntensity > 0.0f)
 		{
 			commands->BeginDebugRegion(commandList, "Sun Shafts"_h, DebugContext::Color_CmdPostProcess);
+			commands->BindVertexBuffer(commandList, mesh->m_vertexBuffer, 0);
+			commands->BindIndexBuffer(commandList, mesh->m_indexBuffer, 0);
 			commands->BindMaterial(commandList, m_pSunShaftsMaterial);
 			if (commands->BindShaderBindings(commandList, m_pSunShaftsMaterial, { sceneView.m_frameBindings, m_pShaderBindings }))
 			{
@@ -863,8 +865,15 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 	}
 	commands->EndDebugRegion(commandList);
 
-	// Keep the published cubemap intact until this capture's faces and mipmaps are ready.
-	if (m_bIsDirty && m_environmentCaptureStep > EnvCubemapFaceCount)
+	// A large sun elevation jump makes the published sky lighting visibly stale.
+	// Finish that capture immediately and keep ordinary updates spread across frames.
+	constexpr float ImmediateCaptureElevationDelta = 0.25f;
+	const bool bImmediateCapture = m_bEnvironmentReady &&
+		glm::abs(m_skyParams.m_lightDirection.y - m_readyEnvironmentParams.m_lightDirection.y) >
+			ImmediateCaptureElevationDelta;
+	const bool bRestartStaleCapture = bImmediateCapture &&
+		!(m_skyParams.GetEnvironmentKey() == m_capturedEnvironmentParams.GetEnvironmentKey());
+	if (m_bIsDirty && (m_environmentCaptureStep > EnvCubemapFaceCount || bRestartStaleCapture))
 	{
 		m_capturedEnvironmentParams = m_skyParams;
 		m_environmentCaptureStep = 0;
@@ -896,10 +905,17 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 		if (cubemap)
 		{
 			commands->BeginDebugRegion(commandList, "Generate Environment Map"_h, DebugContext::Color_CmdGraphics);
+			// Stars replace both geometry bindings. Environment faces use the
+			// fullscreen quad even when no cloud overlay restored those bindings.
+			commands->BindVertexBuffer(commandList, mesh->m_vertexBuffer, 0);
+			commands->BindIndexBuffer(commandList, mesh->m_indexBuffer, 0);
 
-			const uint32_t face = m_environmentCaptureStep;
-			if (face < EnvCubemapFaceCount)
+			const uint32_t facesThisFrame = bImmediateCapture ? EnvCubemapFaceCount : 1u;
+			const uint32_t endFace = glm::min(m_environmentCaptureStep + facesThisFrame, EnvCubemapFaceCount);
+			const bool bReadyToPublish = m_environmentCaptureStep == EnvCubemapFaceCount;
+			for (; m_environmentCaptureStep < endFace; ++m_environmentCaptureStep)
 			{
+				const uint32_t face = m_environmentCaptureStep;
 				RHITexturePtr targetFace = cubemap->GetFace(face, 0);
 
 				commands->ImageMemoryBarrier(commandList, targetFace, EImageLayout::ColorAttachmentOptimal);
@@ -916,7 +932,9 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 					false);
 
 				commands->BindMaterial(commandList, m_pSkyEnvMaterial);
-				if (commands->BindShaderBindings(commandList, m_pSkyEnvMaterial, { m_pEnvCubemapBindings[face], m_pEnvironmentBindings }))
+				const bool bBound = commands->BindShaderBindings(commandList, m_pSkyEnvMaterial,
+					{ m_pEnvCubemapBindings[face], m_pEnvironmentBindings });
+				if (bBound)
 				{
 					commands->SetViewport(commandList,
 						0, 0,
@@ -927,11 +945,14 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 
 					commands->DrawIndexed(commandList, 6, 1, firstIndex, vertexOffset, 0);
 					RecordDrawCallStats(1);
-					++m_environmentCaptureStep;
 				}
 				commands->EndRenderPass(commandList);
+				if (!bBound)
+				{
+					break;
+				}
 			}
-			else
+			if (bReadyToPublish || (bImmediateCapture && m_environmentCaptureStep == EnvCubemapFaceCount))
 			{
 				commands->ImageMemoryBarrier(commandList, cubemap, EImageLayout::TransferDstOptimal);
 				commands->GenerateMipMaps(commandList, cubemap);

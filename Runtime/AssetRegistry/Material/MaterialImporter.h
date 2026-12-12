@@ -33,6 +33,10 @@ namespace Sailor
 		SAILOR_API Material(FileId uid) : Object(uid) {}
 
 		SAILOR_API virtual bool IsReady() const override;
+		// Imported material dependency inspection is Render-only; publication mutates
+		// binding maps there. Texture images are retained through importer snapshots.
+		SAILOR_API bool HasGpuInitializationFailed() const;
+		SAILOR_API bool AreGpuDependenciesReady() const;
 		SAILOR_API bool IsDirty() const { return m_bIsDirty.load(); }
 		SAILOR_API uint64_t GetContentRevision() const { return m_contentRevision.load(std::memory_order_acquire); }
 		SAILOR_API uint64_t GetSurfaceRevision() const { return m_surfaceRevision.load(std::memory_order_acquire); }
@@ -84,6 +88,7 @@ namespace Sailor
 
 		// Publishes initial CPU state; GPU readiness is checked separately.
 		std::atomic<bool> m_bIsInitialized{ false };
+		mutable std::atomic<bool> m_bGpuInitializationFailed{ false };
 		std::atomic<bool> m_bIsDirty{};
 		std::atomic<uint64_t> m_contentRevision{};
 		// Emission RGB changes lighting, but leaves the transport surface intact.
@@ -97,6 +102,7 @@ namespace Sailor
 		RHI::RHIMaterialMetadata m_renderMetadata{};
 
 		TConcurrentMap<RHI::VertexAttributeBits, RHI::RHIMaterialPtr, 24, ERehashPolicy::Never> m_rhiMaterials{};
+		TVector<ObjectPtr> m_reloadSources;
 		TConcurrentMap<StringHash, TexturePtr> m_samplers{};
 		TConcurrentMap<StringHash, glm::vec4> m_uniformsVec4{};
 		TConcurrentMap<StringHash, float> m_uniformsFloat{};
@@ -142,7 +148,7 @@ namespace Sailor
 		friend class MaterialImporter;
 	};
 
-	class MaterialImporter final : public TSubmodule<MaterialImporter>, public IAssetInfoHandlerListener, public IAssetFactory
+	class MaterialImporter final : public TSubmodule<MaterialImporter>, public IAssetInfoHandlerListener, public IUnloadableAssetFactory
 	{
 	public:
 
@@ -171,6 +177,8 @@ namespace Sailor
 		SAILOR_API Memory::ObjectAllocatorPtr& GetAllocator() { return m_allocator; }
 
 	protected:
+
+		bool TryUnloadAsset(FileId uid, bool bForce) override;
 
 		SAILOR_API bool IsMaterialLoaded(FileId uid) const;
 		Tasks::TaskPtr<MaterialPtr> CreateMaterialTask(MaterialPtr material,

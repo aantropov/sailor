@@ -1067,7 +1067,7 @@ Tasks::TaskPtr<TexturePtr> TextureImporter::LoadTexture(FileId uid, TexturePtr& 
 		}
 		bCpuOnly = true;
 	}
-	else if (texture && texture->GetRHI())
+	else if (texture && texture->GetRHI() && !texture->GetRHI()->HasInitializationFailed())
 	{
 		if (!bKeepCpu || texture->HasCpuData())
 		{
@@ -1289,4 +1289,54 @@ void TextureImporter::CollectGarbage()
 		}
 	}
 	m_textures.UnlockAll();
+
+	CollectPendingUnloads();
+}
+
+bool TextureImporter::TryUnloadAsset(FileId uid, bool bForce)
+{
+	for (;;)
+	{
+		Tasks::ITaskPtr inFlight;
+		TexturePtr retired;
+		TextureEntry* entry = nullptr;
+		if (!m_textures.Find_Lock(uid, entry))
+		{
+			m_textures.Unlock(uid);
+			return true;
+		}
+		if (entry->m_lastAccess && !entry->m_lastAccess->IsFinished())
+		{
+			inFlight = entry->m_lastAccess;
+		}
+		else
+		{
+			entry->m_load.Clear();
+			entry->m_lastAccess.Clear();
+			bool bUnloaded = !entry->m_texture || entry->m_texture.GetNumRetainedReferences() == 1;
+			if (bUnloaded)
+			{
+				size_t index = 0;
+				m_textureSamplersIndices.TryGet(uid, index);
+				if (IsUserTextureSamplerIndexValid(index))
+				{
+					// Preserve the sampler index across reload and release its GPU reference.
+					bUnloaded = UpdateTextureSamplerBinding(RHI::Renderer::GetDriver()->GetDefaultTexture(), static_cast<uint32_t>(index));
+				}
+				if (bUnloaded)
+				{
+					retired = std::move(entry->m_texture);
+					m_textures.ForcelyRemove(uid);
+				}
+			}
+			m_textures.Unlock(uid);
+			return bUnloaded;
+		}
+		m_textures.Unlock(uid);
+		if (!bForce)
+		{
+			return false;
+		}
+		inFlight->Wait();
+	}
 }

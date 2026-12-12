@@ -125,7 +125,7 @@ namespace Sailor
 		friend class World;
 	};
 
-	class WorldPrefabImporter final : public TSubmodule<WorldPrefabImporter>, public IAssetInfoHandlerListener, public IAssetFactory
+	class WorldPrefabImporter final : public TSubmodule<WorldPrefabImporter>, public IAssetInfoHandlerListener, public IUnloadableAssetFactory
 	{
 	public:
 
@@ -145,6 +145,8 @@ namespace Sailor
 		SAILOR_API WorldPrefabPtr Create();
 
 	protected:
+
+		bool TryUnloadAsset(FileId uid, bool bForce) override;
 
 		TConcurrentMap<FileId, Tasks::TaskPtr<WorldPrefabPtr>> m_promises;
 		TConcurrentMap<FileId, WorldPrefabPtr> m_loadedWorldPrefabs;

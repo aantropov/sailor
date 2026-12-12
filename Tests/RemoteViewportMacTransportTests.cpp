@@ -5,7 +5,6 @@
 #include <string>
 #include <string_view>
 #include <thread>
-#include <vector>
 
 #include "Submodules/EditorRemote/RemoteViewportMacTransport.h"
 #include "Support/ViewportBindingLifecycle.h"
@@ -103,7 +102,7 @@ namespace
 
 		Failure CreateOrResizeSurface(const ViewportDescriptor& viewport, ConnectionEpoch epoch, SurfaceGeneration generation, MacViewportSurfaceState& inOutState) override
 		{
-			m_createCalls.push_back({ viewport.m_viewportId, epoch, generation });
+			m_createCalls.Add({ viewport.m_viewportId, epoch, generation });
 			if (!m_nextCreateFailure.IsOk())
 			{
 				m_lastFailure = m_nextCreateFailure;
@@ -126,7 +125,7 @@ namespace
 			inOutState.m_transport.m_width = viewport.m_width;
 			inOutState.m_transport.m_height = viewport.m_height;
 			inOutState.m_transport.m_pixelFormat = viewport.m_pixelFormat;
-			m_liveSurfaces.push_back(inOutState.m_key);
+			m_liveSurfaces.Add(inOutState.m_key);
 			if (std::exchange(m_invalidTransport, false)) inOutState.m_transport.m_width = 0;
 			if (std::exchange(m_mismatchedExtent, false)) ++inOutState.m_transport.m_width;
 			if (!m_nextCreatedFailure.IsOk())
@@ -140,7 +139,7 @@ namespace
 
 		Failure BeginFrame(MacViewportSurfaceState& state) override
 		{
-			m_beginCalls.push_back(state.m_key);
+			m_beginCalls.Add(state.m_key);
 			if (!m_nextBeginFailure.IsOk())
 			{
 				m_lastFailure = m_nextBeginFailure;
@@ -156,7 +155,7 @@ namespace
 
 		Failure ExportFrame(MacViewportSurfaceState& state, FramePacket& outFrame) override
 		{
-			m_exportCalls.push_back(state.m_key);
+			m_exportCalls.Add(state.m_key);
 			if (!m_nextExportFailure.IsOk())
 			{
 				m_lastFailure = m_nextExportFailure;
@@ -181,7 +180,7 @@ namespace
 
 		Failure ReleaseSurface(const MacViewportSurfaceState& state) override
 		{
-			m_releaseCalls.push_back(state.m_key);
+			m_releaseCalls.Add(state.m_key);
 			if (!m_nextReleaseFailure.IsOk())
 			{
 				m_lastFailure = m_nextReleaseFailure;
@@ -190,7 +189,7 @@ namespace
 				return failure;
 			}
 
-			std::erase(m_liveSurfaces, state.m_key);
+			m_liveSurfaces.Remove(state.m_key);
 			m_lastFailure = Failure::Ok();
 			return Failure::Ok();
 		}
@@ -200,14 +199,14 @@ namespace
 			return m_lastFailure;
 		}
 
-		std::vector<MacViewportSurfaceKey> m_createCalls{};
-		std::vector<MacViewportSurfaceKey> m_liveSurfaces{};
+		Sailor::TVector<MacViewportSurfaceKey> m_createCalls{};
+		Sailor::TVector<MacViewportSurfaceKey> m_liveSurfaces{};
 		Failure m_nextCreatedFailure = Failure::Ok();
 		bool m_invalidTransport = false;
 		bool m_mismatchedExtent = false;
-		std::vector<MacViewportSurfaceKey> m_beginCalls{};
-		std::vector<MacViewportSurfaceKey> m_exportCalls{};
-		std::vector<MacViewportSurfaceKey> m_releaseCalls{};
+		Sailor::TVector<MacViewportSurfaceKey> m_beginCalls{};
+		Sailor::TVector<MacViewportSurfaceKey> m_exportCalls{};
+		Sailor::TVector<MacViewportSurfaceKey> m_releaseCalls{};
 		Failure m_nextCreateFailure = Failure::Ok();
 		Failure m_nextBeginFailure = Failure::Ok();
 		Failure m_nextExportFailure = Failure::Ok();
@@ -221,7 +220,7 @@ namespace
 	public:
 		Failure AcquireFrameSource(const MacViewportSurfaceState& state, FrameIndex nextFrameIndex, MacRendererFrameSource& outSource) override
 		{
-			m_calls.push_back({ state.m_key, nextFrameIndex });
+			m_calls.Add({ state.m_key, nextFrameIndex });
 			if (!m_nextFailure.IsOk())
 			{
 				m_lastFailure = m_nextFailure;
@@ -238,7 +237,7 @@ namespace
 		Failure m_nextFailure = Failure::Ok();
 		MacRendererFrameSource m_nextSource{};
 		Failure m_lastFailure = Failure::Ok();
-		std::vector<std::pair<MacViewportSurfaceKey, FrameIndex>> m_calls{};
+		Sailor::TVector<Sailor::TPair<MacViewportSurfaceKey, FrameIndex>> m_calls{};
 	};
 
 	class FakeMacViewportPresenter : public IMacViewportPresenter
@@ -271,7 +270,7 @@ namespace
 
 		Failure PresentFrame(ViewportId viewportId, const FramePacket& frame) override
 		{
-			m_presentCalls.push_back(frame);
+			m_presentCalls.Add(frame);
 			if (!m_nextPresentFailure.IsOk())
 			{
 				m_lastFailure = m_nextPresentFailure;
@@ -287,7 +286,7 @@ namespace
 
 		void ResetViewport(ViewportId viewportId) override
 		{
-			m_resets.push_back(viewportId);
+			m_resets.Add(viewportId);
 		}
 
 		Failure GetLastFailure() const override
@@ -302,8 +301,8 @@ namespace
 		TransportDescriptor m_importTransport{};
 		ConnectionEpoch m_importEpoch = 0;
 		SurfaceGeneration m_importGeneration = 0;
-		std::vector<FramePacket> m_presentCalls{};
-		std::vector<ViewportId> m_resets{};
+		Sailor::TVector<FramePacket> m_presentCalls{};
+		Sailor::TVector<ViewportId> m_resets{};
 		Failure m_nextImportFailure = Failure::Ok();
 		Failure m_nextPresentFailure = Failure::Ok();
 		Failure m_lastFailure = Failure::Ok();
@@ -318,7 +317,7 @@ namespace
 		TransportDescriptor transport{};
 		Require(backend.EnsureSurface(viewport, 11, 1, transport).IsOk(), "mac backend should create generation-one surface");
 		Require(transport.m_transportType == TransportType::MacIOSurface, "backend should negotiate MacIOSurface transport");
-		Require(!transport.m_macSurfaces.empty() && transport.m_macSurfaces.front().IsValid(), "transport should export a valid IOSurface descriptor");
+		Require(!transport.m_macSurfaces.IsEmpty() && transport.m_macSurfaces[0].IsValid(), "transport should export a valid IOSurface descriptor");
 		Require(backend.GetSurfaceCount() == 1, "backend should track one live surface after create");
 
 		FramePacket frame{};
@@ -349,18 +348,18 @@ namespace
 		{
 			Require(binding.PumpFrame().IsOk(), "pending preparation must defer a frame without failing");
 		}
-		Require(provider.m_beginCalls.size() == 1 && provider.m_exportCalls.empty() && presenter.m_presentCalls.empty(),
+		Require(provider.m_beginCalls.Num() == 1 && provider.m_exportCalls.IsEmpty() && presenter.m_presentCalls.IsEmpty(),
 			"pending pumps must retain one prepared frame without export or presentation");
 		Require(binding.GetRuntimeSession().GetLastPublishedFrameIndex() == 0, "pending preparation must not advance publication");
 		provider.m_frameReady = true;
 		provider.m_nextExportFailure = Failure::FromDomain(ErrorDomain::Session, 73, "export refused");
 		Require(!binding.PumpFrame().IsOk(), "export failure must propagate");
 		Require(binding.PumpFrame().IsOk(), "the prepared frame must survive an export retry");
-		Require(provider.m_beginCalls.size() == 1 && provider.m_exportCalls.size() == 2 && presenter.m_presentCalls.size() == 1,
+		Require(provider.m_beginCalls.Num() == 1 && provider.m_exportCalls.Num() == 2 && presenter.m_presentCalls.Num() == 1,
 			"retry must publish the original preparation exactly once");
 		Require(binding.GetRuntimeSession().GetLastPublishedFrameIndex() == 1, "successful retry must publish frame one");
 		provider.m_frameReady = false;
-		Require(binding.PumpFrame().IsOk() && provider.m_beginCalls.size() == 2 && presenter.m_presentCalls.size() == 1,
+		Require(binding.PumpFrame().IsOk() && provider.m_beginCalls.Num() == 2 && presenter.m_presentCalls.Num() == 1,
 			"the next pending frame must not re-present the last published frame");
 		Require(binding.Destroy().IsOk(), "pending preparation must be releasable on destruction");
 	}
@@ -442,12 +441,12 @@ namespace
 
 		Require(binding.PumpFrame().IsOk(), "loopback binding should export and present a frame through mac host contract");
 		Require(binding.GetRuntimeSession().GetLastPublishedFrameIndex() == 1, "loopback binding should publish runtime frame indices");
-		Require(presenter.m_presentCalls.size() == 1, "loopback binding should present the exported frame");
+		Require(presenter.m_presentCalls.Num() == 1, "loopback binding should present the exported frame");
 
 		Require(binding.SetVisible(false).IsOk(), "loopback binding should accept visibility changes");
 		Require(binding.GetRuntimeSession().GetState() == SessionState::Paused, "hidden loopback binding should pause runtime session");
 		Require(binding.PumpFrame().IsOk(), "paused loopback binding should no-op frame pump without failure");
-		Require(presenter.m_presentCalls.size() == 1, "paused loopback binding should not present extra frames");
+		Require(presenter.m_presentCalls.Num() == 1, "paused loopback binding should not present extra frames");
 
 		Require(binding.SetVisible(true).IsOk(), "loopback binding should resume when made visible again");
 		Require(binding.Resize(1728, 1117).IsOk(), "loopback binding should re-import a resized generation");
@@ -458,11 +457,11 @@ namespace
 		Require(binding.GetRuntimeSession().GetInputCount() == 1, "focus should be counted as runtime input");
 		Require(binding.PumpFrame().IsOk(), "resized loopback binding should continue presenting frames");
 		Require(binding.GetRuntimeSession().GetLastPublishedFrameIndex() == 1, "resized generation should reset frame indexing");
-		Require(presenter.m_presentCalls.back().m_generation == 2, "presented frame should match resized generation");
+		Require(presenter.m_presentCalls.Last()->m_generation == 2, "presented frame should match resized generation");
 
 		Require(binding.Destroy().IsOk(), "loopback binding should release mac transport on destroy");
 		Require(binding.GetTransportBackend().GetSurfaceCount() == 0, "destroy should release all tracked mac surfaces");
-		Require(!presenter.m_resets.empty() && presenter.m_resets.back() == 71, "destroy should reset presenter viewport state");
+		Require(!presenter.m_resets.IsEmpty() && *presenter.m_resets.Last() == 71, "destroy should reset presenter viewport state");
 		Require(binding.GetRuntimeSession().GetState() == SessionState::Disposed, "destroy should dispose runtime session");
 	}
 
@@ -505,7 +504,7 @@ namespace
 			"unavailable pixels must not acquire renderer provenance");
 
 		source.m_bytesPerRow = source.m_width * 4;
-		source.m_cpuBytes = Sailor::TSharedPtr<std::vector<uint8_t>>::Make(source.m_bytesPerRow * source.m_height, 0x44);
+		source.m_cpuBytes = Sailor::TSharedPtr<Sailor::TVector<uint8_t>>::Make(source.m_bytesPerRow * source.m_height, 0x44);
 		const auto frame = ExportReadyFrame(backend, viewport, 32, 1);
 		Require(frame.m_frameIndex == 1 && allocation->m_lastRendererSource.m_kind == MacRendererFrameSourceKind::RendererOwnedRenderTargetMetadata,
 			"actual pixels must publish the renderer source kind");
@@ -530,7 +529,7 @@ namespace
 		const auto* allocation = provider.FindAllocation({ viewport.m_viewportId, 35, 1 });
 		Require(allocation && allocation->m_lastRendererSource.m_kind == MacRendererFrameSourceKind::Unknown &&
 			allocation->m_lastWrittenFrameIndex == 0 && allocation->m_copyCommandBufferObject == 0, "missing source must not submit synthetic pixels");
-		Require(sourceProvider.m_calls.size() == 100 && sourceProvider.m_calls.back().second == 1,
+		Require(sourceProvider.m_calls.Num() == 100 && sourceProvider.m_calls.Last()->Second() == 1,
 			"no-frame-yet must retry without advancing the frame index");
 		FramePacket rejected;
 		Require(!backend.ExportFrame(viewport, 35, 1, rejected).IsOk(), "no-frame-yet cannot be exported");
@@ -592,9 +591,9 @@ namespace
 			"new record contents must replace the previous image");
 
 		// A write abandoned before export must invalidate reuse of the last exported source.
-		std::vector<uint8_t> overwritten(64u * 48u * 4u, 0x33);
+		Sailor::TVector<uint8_t> overwritten(64u * 48u * 4u, 0x33);
 		MacNativeBridgeRendererFrameInfo write;
-		Require(UploadMacRendererBytesToProducerTexture(*allocation, overwritten.data(), 64u * 4u, write).IsOk() &&
+		Require(UploadMacRendererBytesToProducerTexture(*allocation, overwritten.GetData(), 64u * 4u, write).IsOk() &&
 			allocation->m_currentCopyToken != allocation->m_lastProducerCopyToken, "unexported write must have distinct native provenance");
 		ExportReadyFrame(backend, viewport, 1, 1);
 		Require(allocation->m_currentCopyToken != write.m_producerCopyToken &&
@@ -609,7 +608,7 @@ namespace
 			"a new native allocation must upload even an unchanged readback record");
 
 		input.m_nextSource.m_readback.Clear();
-		input.m_nextSource.m_cpuBytes = Sailor::TSharedPtr<std::vector<uint8_t>>::Make(overwritten.size(), 0x44);
+		input.m_nextSource.m_cpuBytes = Sailor::TSharedPtr<Sailor::TVector<uint8_t>>::Make(overwritten.Num(), 0x44);
 		ExportReadyFrame(backend, viewport, 1, 2);
 		const auto externalCopy = replacement->m_currentCopyToken;
 		for (auto& byte : *input.m_nextSource.m_cpuBytes) byte = 0x55;
@@ -830,8 +829,8 @@ namespace
 		Require(allocation != nullptr && allocation->IsValid(), "provider should retain IOSurface allocation ownership metadata");
 		Require(allocation->m_plane.m_bytesPerRow == viewport.m_width * 4u, "allocation plane layout should carry row pitch");
 		Require(allocation->m_producerTextureObject != 0, "provider should materialize a producer-side Metal texture for the IOSurface allocation");
-		Require(transport.m_macSurfaces.front().m_registryId == allocation->m_registryId, "transport handle should export allocation registry id");
-		Require(transport.m_macSurfaces.front().m_surfaceObject == allocation->m_surfaceObject, "transport handle should carry the same-process IOSurface object for loopback import");
+		Require(transport.m_macSurfaces[0].m_registryId == allocation->m_registryId, "transport handle should export allocation registry id");
+		Require(transport.m_macSurfaces[0].m_surfaceObject == allocation->m_surfaceObject, "transport handle should carry the same-process IOSurface object for loopback import");
 
 		FramePacket frame{};
 		Require(backend.BeginFrame(viewport, 31, 1).IsOk(), "concrete mac provider should begin frame");

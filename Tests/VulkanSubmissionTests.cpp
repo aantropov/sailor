@@ -99,7 +99,6 @@
 #include <stdexcept>
 #include <string_view>
 #include <utility>
-#include <vector>
 
 #if defined(__APPLE__)
 #include <dlfcn.h>
@@ -1356,7 +1355,7 @@ namespace
 			}
 			if (expectedCount >= 0)
 			{
-				Require(barriers.size() == static_cast<size_t>(expectedCount),
+				Require(barriers.Num() == static_cast<size_t>(expectedCount),
 					"uniform layout transitions must emit exactly the expected number of barriers");
 			}
 #else
@@ -1405,7 +1404,7 @@ namespace
 		transition(cube->GetFace(1, 2), EImageLayout::TransferSrcOptimal);
 		commands->GenerateMipMaps(command, cube);
 		layouts.fill(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-		std::vector<RHIBufferPtr> readbacks;
+		TVector<RHIBufferPtr> readbacks;
 		for (uint32_t face = 0; face < Faces; ++face)
 		{
 			for (uint32_t mip = 0; mip < Mips; ++mip)
@@ -1416,7 +1415,7 @@ namespace
 				auto buffer = driver.CreateBuffer(size.x * size.y * sizeof(glm::vec4), EBufferUsageBit::BufferTransferDst_Bit,
 					EMemoryPropertyBit::HostVisible | EMemoryPropertyBit::HostCoherent);
 				commands->CopyImageToBuffer(command, view, buffer);
-				readbacks.push_back(buffer);
+				readbacks.Add(buffer);
 			}
 		}
 		commands->MemoryBarrier(command, static_cast<EAccessFlags>(EAccessBit::TransferWrite_Bit), static_cast<EAccessFlags>(EAccessBit::HostRead_Bit));
@@ -1686,7 +1685,7 @@ namespace
 			state.m_nativeAllocation->m_lastRendererSource.m_readback == source.m_readback,
 			"native upload must accept and retain the actual completed readback owner");
 		MacNativeSurfaceFrameEvidence evidence;
-		Require(CaptureMacIOSurfaceFrameEvidence(state.m_transport.m_macSurfaces.front(), source.m_width, source.m_height,
+		Require(CaptureMacIOSurfaceFrameEvidence(state.m_transport.m_macSurfaces[0], source.m_width, source.m_height,
 			PixelFormat::B8G8R8A8_UNorm, evidence).IsOk(), "uploaded IOSurface must expose its actual pixels");
 		const auto* pixel = source.GetCpuBytes() + (source.m_height / 2u) * source.m_bytesPerRow + (source.m_width / 2u) * 4u;
 		Require(evidence.m_center.m_b == pixel[0] && evidence.m_center.m_g == pixel[1] &&
@@ -1713,13 +1712,16 @@ namespace
 		auto node = TRefPtr<Framegraph::EditorReadbackNode>::Make();
 		auto* renderer = App::GetSubmodule<Renderer>();
 		auto* scheduler = App::GetSubmodule<Tasks::Scheduler>();
-		std::vector<uint32_t> firstPixels(15);
-		for (uint32_t i = 0; i < firstPixels.size(); ++i) firstPixels[i] = 0xff123456u + i;
+		TVector<uint32_t> firstPixels(15);
+		for (uint32_t i = 0; i < firstPixels.Num(); ++i)
+		{
+			firstPixels[i] = 0xff123456u + i;
+		}
 		ReadbackFramePtr first;
 		OnRender([&]()
 			{
 				auto recorded = RecordEditorReadback(*node, { 5, 3 }, ETextureFormat::R8G8B8A8_UNORM,
-					firstPixels.data(), firstPixels.size() * sizeof(uint32_t));
+					firstPixels.GetData(), firstPixels.Num() * sizeof(uint32_t));
 				const auto completion = recorded.context->GetFrameCompletion();
 				Require(completion && completion->GetStatus() == EFenceStatus::Pending && !node->TakeCompletedFrame(),
 					"recording must not publish mapped pixels before submission");
@@ -1739,7 +1741,7 @@ namespace
 				Require(first && first->m_completion == completion && first->m_extent == glm::ivec2(5, 3) &&
 					first->m_bytesPerRow == 20u && first->m_format == ETextureFormat::R8G8B8A8_UNORM && first->m_generation == 0u,
 					"completed readback metadata must belong to the same capture");
-				Require(std::memcmp(first->m_buffer->GetPointer(), firstPixels.data(), firstPixels.size() * sizeof(uint32_t)) == 0,
+				Require(std::memcmp(first->m_buffer->GetPointer(), firstPixels.GetData(), firstPixels.Num() * sizeof(uint32_t)) == 0,
 					"readback must contain the actual source pixels");
 				Require(!node->TakeCompletedFrame(), "one completion must not publish repeatedly");
 				renderer->QueueEditorReadback(first);
@@ -1751,7 +1753,7 @@ namespace
 		Require(EditorRuntime::TryAcquireEditorReadbackFrameSource(source) && source.m_width == 5u && source.m_height == 3u &&
 			source.m_bytesPerRow == 20u && source.m_pixelFormat == EditorRemote::PixelFormat::B8G8R8A8_UNorm &&
 			source.m_readback == first && !source.m_cpuBytes, "bridge must retain the completed frame without another payload allocation");
-		for (size_t i = 0; i < firstPixels.size(); ++i)
+		for (size_t i = 0; i < firstPixels.Num(); ++i)
 		{
 			const auto* rgba = reinterpret_cast<const uint8_t*>(&firstPixels[i]);
 			const auto* bgra = source.GetCpuBytes() + 4u * i;
@@ -1784,9 +1786,9 @@ namespace
 		RecordedEditorReadback pendingResize;
 		OnRender([&]()
 			{
-				const std::vector<uint32_t> pixels(20u, 0xff331155u);
+				const TVector<uint32_t> pixels(20u, 0xff331155u);
 				pendingResize = RecordEditorReadback(*node, { 5, 4 }, ETextureFormat::B8G8R8A8_UNORM,
-					pixels.data(), pixels.size() * sizeof(uint32_t));
+					pixels.GetData(), pixels.Num() * sizeof(uint32_t));
 				Require(!node->TakeCompletedFrame(), "a recorded resize must not replace the previous completed image");
 			});
 		Require(EditorRuntime::TryAcquireEditorReadbackFrameSource(source) && source.m_width == 5u && source.m_height == 3u &&
@@ -1800,35 +1802,35 @@ namespace
 				observedFences[0] = *pendingResize.nativeFence;
 				fenceResults[0] = VK_NOT_READY;
 				Require(!node->TakeCompletedFrame(), "delayed GPU completion must keep the resized capture unpublished");
-				const std::vector<uint32_t> newerPixels(18u, 0xff772299u);
+				const TVector<uint32_t> newerPixels(18u, 0xff772299u);
 				auto newer = RecordEditorReadback(*node, { 6, 3 }, ETextureFormat::B8G8R8A8_UNORM,
-					newerPixels.data(), newerPixels.size() * sizeof(uint32_t));
+					newerPixels.GetData(), newerPixels.Num() * sizeof(uint32_t));
 				Require(SubmitEditorReadback(newer).m_bSubmitted && newer.nativeFence->Wait(5000000000ull) == VK_SUCCESS,
 					"a different free slot must permit progress while completion notification is delayed");
 				auto latest = node->TakeCompletedFrame();
 				Require(latest && latest->m_extent == glm::ivec2(6, 3) &&
-					std::memcmp(latest->m_buffer->GetPointer(), newerPixels.data(), newerPixels.size() * sizeof(uint32_t)) == 0,
+					std::memcmp(latest->m_buffer->GetPointer(), newerPixels.GetData(), newerPixels.Num() * sizeof(uint32_t)) == 0,
 					"late completion must not mix the new frame's pixels with earlier dimensions");
 				fenceResults[0] = VK_SUCCESS;
 				Require(!node->TakeCompletedFrame(), "an older delayed completion must not publish after a newer capture");
 			});
 
-		std::vector<ReadbackFramePtr> readers{ first };
+		TVector<ReadbackFramePtr> readers{ first };
 		const auto capture = [&](uint32_t width, uint64_t generation = 0u)
 			{
 				ReadbackFramePtr frame;
 				OnRender([&]()
 					{
-						const std::vector<uint32_t> pixels(width * 2u, 0xffabc000u + width);
+						const TVector<uint32_t> pixels(width * 2u, 0xffabc000u + width);
 						auto recorded = RecordEditorReadback(*node, { width, 2 }, ETextureFormat::B8G8R8A8_UNORM,
-							pixels.data(), pixels.size() * sizeof(uint32_t), generation);
+							pixels.GetData(), pixels.Num() * sizeof(uint32_t), generation);
 						Require(SubmitEditorReadback(recorded).m_bSubmitted && recorded.nativeFence->Wait(5000000000ull) == VK_SUCCESS,
 							"resized readback frame must finish");
 						frame = node->TakeCompletedFrame();
 						if (frame)
 						{
 							Require(frame->m_extent == glm::ivec2(width, 2) && frame->m_bytesPerRow == width * 4u &&
-								std::memcmp(frame->m_buffer->GetPointer(), pixels.data(), pixels.size() * sizeof(uint32_t)) == 0,
+								std::memcmp(frame->m_buffer->GetPointer(), pixels.GetData(), pixels.Num() * sizeof(uint32_t)) == 0,
 								"resize must keep extent, row stride and pixel contents together");
 							renderer->QueueEditorReadback(frame);
 						}
@@ -1844,7 +1846,7 @@ namespace
 			auto frame = capture(7u + i);
 			Require(frame.IsValid(), "readback ring must permit outstanding readers up to its capacity");
 			for (const auto& reader : readers) Require(reader->m_buffer != frame->m_buffer, "held buffers must not be reused");
-			readers.push_back(frame);
+			readers.Add(frame);
 			if (i == 1)
 			{
 				Require(EditorRuntime::TryAcquireEditorReadbackFrameSource(retainedBgra) && retainedBgra.m_readback == frame &&
@@ -1855,7 +1857,7 @@ namespace
 #endif
 			}
 		}
-		Require(!capture(32u) && renderer->GetEditorReadback() == readers.back(),
+		Require(!capture(32u) && renderer->GetEditorReadback() == *readers.Last(),
 			"ring pressure must retain the previous presentation without growing buffers");
 		const auto releasedBuffer = readers[1]->m_buffer;
 		readers[1].Clear();
@@ -1864,7 +1866,7 @@ namespace
 		retainedBgra = {};
 		readers[1] = capture(6u);
 		Require(readers[1] && readers[1]->m_buffer == releasedBuffer, "released completed slot should reuse its allocation");
-		Require(std::memcmp(first->m_buffer->GetPointer(), firstPixels.data(), firstPixels.size() * sizeof(uint32_t)) == 0,
+		Require(std::memcmp(first->m_buffer->GetPointer(), firstPixels.GetData(), firstPixels.Num() * sizeof(uint32_t)) == 0,
 			"old reader pixels must survive resizing and ring reuse");
 		const auto latest = renderer->GetEditorReadback();
 		readers[2].Clear();
@@ -1895,7 +1897,7 @@ namespace
 		CheckReadbackUpload(source);
 #endif
 		OnRender([&]() { node->Clear(); });
-		Require(std::memcmp(first->m_buffer->GetPointer(), firstPixels.data(), firstPixels.size() * sizeof(uint32_t)) == 0,
+		Require(std::memcmp(first->m_buffer->GetPointer(), firstPixels.GetData(), firstPixels.Num() * sizeof(uint32_t)) == 0,
 			"clearing the graph must not invalidate a retained completed reader");
 		Require(std::memcmp(source.GetCpuBytes(), expectedHalf.data(), expectedHalf.size()) == 0,
 			"clearing the graph must preserve a retained converted source too");
@@ -1905,9 +1907,9 @@ namespace
 		{
 			OnRender([&]()
 				{
-					const std::vector<uint32_t> pixels(32u * 24u, 0xff123400u + i);
+					const TVector<uint32_t> pixels(32u * 24u, 0xff123400u + i);
 					auto recorded = RecordEditorReadback(*node, { 32, 24 }, ETextureFormat::R8G8B8A8_UNORM,
-						pixels.data(), pixels.size() * sizeof(uint32_t));
+						pixels.GetData(), pixels.Num() * sizeof(uint32_t));
 					Require(SubmitEditorReadback(recorded).m_bSubmitted && recorded.nativeFence->Wait(5000000000ull) == VK_SUCCESS,
 						"reused conversion slot needs actual completed GPU pixels");
 					auto frame = node->TakeCompletedFrame();
@@ -2586,8 +2588,8 @@ namespace
 #if defined(__APPLE__)
 				auto created = Tests::CaptureVulkanBufferCreations(create);
 				// Staging allocations are transfer-only, not destination storage buffers.
-				std::erase_if(created, [](const auto& entry) { return !(entry.m_usage & VK_BUFFER_USAGE_STORAGE_BUFFER_BIT); });
-				Require(created.size() == 1u && created[0].m_buffer == static_cast<VkBuffer>(*native) &&
+				created.RemoveAll([](const auto& entry) { return !(entry.m_usage & VK_BUFFER_USAGE_STORAGE_BUFFER_BIT); });
+				Require(created.Num() == 1u && created[0].m_buffer == static_cast<VkBuffer>(*native) &&
 					created[0].m_size == sizeof(expected) && created[0].m_usage == (Usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT),
 					"each upload must create exactly one destination with the requested size and usage");
 				const auto& queues = device->GetQueueFamilies();
@@ -2660,14 +2662,14 @@ namespace
 		Require(!texture, "an incomplete immediate upload must not publish a usable texture");
 	}
 
-	std::vector<uint32_t> ReadImage(IGraphicsDriver& driver, VulkanImagePtr image, uint32_t mip = 0u, uint32_t layer = 0u,
+	TVector<uint32_t> ReadImage(IGraphicsDriver& driver, VulkanImagePtr image, uint32_t mip = 0u, uint32_t layer = 0u,
 		uint32_t wordsPerPixel = 1u)
 	{
 		const uint32_t width = std::max(1u, image->m_extent.width >> mip);
 		const uint32_t height = std::max(1u, image->m_extent.height >> mip);
 		const uint32_t depth = std::max(1u, image->m_extent.depth >> mip);
-		std::vector<uint32_t> result(width * height * depth * wordsPerPixel);
-		auto buffer = driver.CreateBuffer(result.size() * sizeof(uint32_t), EBufferUsageBit::BufferTransferDst_Bit,
+		TVector<uint32_t> result(width * height * depth * wordsPerPixel);
+		auto buffer = driver.CreateBuffer(result.Num() * sizeof(uint32_t), EBufferUsageBit::BufferTransferDst_Bit,
 			EMemoryPropertyBit::HostVisible | EMemoryPropertyBit::HostCoherent);
 		auto command = driver.CreateCommandList(false, ECommandListQueue::Graphics);
 		auto& native = command->m_vulkan.m_commandBuffer;
@@ -2678,7 +2680,7 @@ namespace
 		native->MemoryBarrier(VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
 		native->EndCommandList();
 		Require(driver.SubmitCommandList_Immediate(command), "image readback did not complete");
-		std::copy_n(static_cast<const uint32_t*>(buffer->GetPointer()), result.size(), result.begin());
+		std::copy_n(static_cast<const uint32_t*>(buffer->GetPointer()), result.Num(), result.begin());
 		return result;
 	}
 
@@ -2749,7 +2751,7 @@ namespace
 				driver.EndCommandList(command);
 				Require(driver.SubmitCommandList_Immediate(command), "a retried MSAA attachment must support real rendering and resolve");
 				Require(ReadImage(driver, resolved->m_vulkan.m_image) ==
-					std::vector<uint32_t>(extent.x * extent.y, depth ? 0x3ec00000u : 0xffab6743u),
+					TVector<uint32_t>(extent.x * extent.y, depth ? 0x3ec00000u : 0xffab6743u),
 					"every retried color/depth MSAA pixel must resolve to the expected value");
 			}
 		}
@@ -2847,14 +2849,23 @@ namespace
 				driver.RestoreImageBarriers(command);
 				driver.EndCommandList(command);
 				Require(driver.SubmitCommandList_Immediate(command), "the retried MSAA pass must execute");
-				if (!depthOnly) Require(ReadImage(driver, color->m_vulkan.m_image) ==
-					std::vector<uint32_t>(extent.x * extent.y, secondary ? 0xff9a7856u : 0xffab6743u),
-					"the retried MSAA color pass must preserve every resolved pixel");
-				if (extraColor) Require(ReadImage(driver, extraColor->m_vulkan.m_image) == std::vector<uint32_t>(extent.x * extent.y, 0xffab6743u),
-					"mixed MRT retry must retain and resolve the supplied MSAA attachment too");
-				if (depthInput) Require(ReadImage(driver, depth->m_vulkan.m_image) ==
-					std::vector<uint32_t>(extent.x * extent.y, secondary ? 0x3f200000u : 0x3ec00000u),
-					"the retried MSAA depth pass must preserve every resolved pixel");
+				if (!depthOnly)
+				{
+					Require(ReadImage(driver, color->m_vulkan.m_image) ==
+						TVector<uint32_t>(extent.x * extent.y, secondary ? 0xff9a7856u : 0xffab6743u),
+						"the retried MSAA color pass must preserve every resolved pixel");
+				}
+				if (extraColor)
+				{
+					Require(ReadImage(driver, extraColor->m_vulkan.m_image) == TVector<uint32_t>(extent.x * extent.y, 0xffab6743u),
+						"mixed MRT retry must retain and resolve the supplied MSAA attachment too");
+				}
+				if (depthInput)
+				{
+					Require(ReadImage(driver, depth->m_vulkan.m_image) ==
+						TVector<uint32_t>(extent.x * extent.y, secondary ? 0x3f200000u : 0x3ec00000u),
+						"the retried MSAA depth pass must preserve every resolved pixel");
+				}
 			}
 		}
 		std::cout << "MSAA passes: samples=" << device->GetCurrentMsaaSamples()
@@ -2899,8 +2910,8 @@ namespace
 			}
 			driver.EndCommandList(draw);
 			Require(driver.SubmitCommandList_Immediate(draw), "the refused node must leave a valid empty command list");
-			Require(ReadImage(driver, depth->m_vulkan.m_image) == std::vector<uint32_t>(extent.x * extent.y, 0x3f400000u) &&
-				ReadImage(driver, pyramid->m_vulkan.m_image) == std::vector<uint32_t>(extent.x * extent.y, 0xc1000000u),
+			Require(ReadImage(driver, depth->m_vulkan.m_image) == TVector<uint32_t>(extent.x * extent.y, 0x3f400000u) &&
+				ReadImage(driver, pyramid->m_vulkan.m_image) == TVector<uint32_t>(extent.x * extent.y, 0xc1000000u),
 				"refused Clear and HiZ nodes must preserve every sentinel depth and pyramid pixel");
 		}
 		std::cout << "MSAA depth consumers: refused Clear/HiZ preserve pixels, command recording and pyramid publication passed\n";
@@ -2959,7 +2970,7 @@ namespace
 			Require(driver.SubmitCommandList_Immediate(command), "GI cell candidates must reach the GPU");
 			// Without lighting bindings, nonuniform/empty layouts still clear to zero.
 			const uint32_t expected = brickCount == 1u ? std::bit_cast<uint32_t>(1.0f) : 0u;
-			Require(ReadImage(driver, cells->m_vulkan.m_image, 0u, 0u, 4u) == std::vector<uint32_t>(8u * 8u * 4u, expected),
+			Require(ReadImage(driver, cells->m_vulkan.m_image, 0u, 0u, 4u) == TVector<uint32_t>(8u * 8u * 4u, expected),
 				"single-grid candidates must fill all four channels and not survive a layout change");
 		}
 		std::cout << "GI resolve: single-grid candidate pixels and layout transitions passed\n";
@@ -3163,9 +3174,9 @@ namespace
 		VkResult error;
 	};
 
-	std::vector<AttachmentGraphCase> WriteAttachmentGraphs(const std::filesystem::path& workspace, bool msaa)
+	TVector<AttachmentGraphCase> WriteAttachmentGraphs(const std::filesystem::path& workspace, bool msaa)
 	{
-		std::vector<AttachmentGraphCase> cases;
+		TVector<AttachmentGraphCase> cases;
 		auto registry = App::GetSubmodule<AssetRegistry>();
 		for (const std::string kind : { "texture", "surface", "prepared" })
 		{
@@ -3184,18 +3195,18 @@ frame: []
 						for (uint32_t target = 0; target < 2; ++target) description["renderTargets"][target]["bIsSurface"] = true;
 					if (kind == "prepared")
 						description["frame"].push_back(YAML::Load("{name: RenderScene, renderTargets: [{color: Color}, {motionVectors: Motion}]}"));
-					const auto path = workspace / "Content" / ("Attachment-" + std::to_string(cases.size()) + ".renderer");
+					const auto path = workspace / "Content" / ("Attachment-" + std::to_string(cases.Num()) + ".renderer");
 					std::ofstream(path) << description;
 					// Preparation visits the complete Surface set before reporting an incomplete graph.
 					const uint32_t attempts = kind == "prepared" && step >= 2 ? submissions : step + 1;
-					cases.push_back({ registry->GetOrLoadFile(path.string()), step, attempts, error });
+					cases.Add({ registry->GetOrLoadFile(path.string()), step, attempts, error });
 				}
 			}
 		}
 		return cases;
 	}
 
-	void TestImportedAttachmentRefusal(const std::vector<AttachmentGraphCase>& cases)
+	void TestImportedAttachmentRefusal(const TVector<AttachmentGraphCase>& cases)
 	{
 		auto device = VulkanApi::GetInstance()->GetMainDevice();
 		auto importer = App::GetSubmodule<FrameGraphImporter>();
@@ -3230,7 +3241,7 @@ frame: []
 			}
 			previous = repaired;
 		}
-		std::cout << "Imported attachments: " << cases.size()
+		std::cout << "Imported attachments: " << cases.Num()
 			<< " native fault stages, retained caller state, cache rejection/retry and complete two-target pixels passed\n";
 	}
 
@@ -3350,18 +3361,18 @@ frame: []
 			auto settings = YAML::LoadFile((std::filesystem::path(enginePath) / "ProjectSettings.yaml").string());
 			settings["graphics"]["defaultQuality"] = "High";
 			const std::string root = workspace.Get().string();
-			std::vector<const char*> arguments(argv, argv + argc);
-			arguments.insert(arguments.end(), { "--workspace", root.c_str(), "--world", "", "--editor", "--port", "0", "--new-world" });
+			TVector<const char*> arguments(argv, static_cast<size_t>(argc));
+			arguments.AddRange({ "--workspace", root.c_str(), "--world", "", "--editor", "--port", "0", "--new-world" });
 			for (uint32_t samples : { 1u, 2u, 4u })
 			{
 				if (cachedMsaa && samples == 1) continue;
 				for (const char* preset : { "Ultra", "High", "Medium", "Low", "VeryLow" })
 					settings["graphics"]["presets"][preset]["msaaSamples"] = samples;
 				std::ofstream(workspace.Path("ProjectSettings.yaml")) << settings;
-				Require(App::Initialize(arguments.data(), static_cast<int32_t>(arguments.size())) == EAppInitializationResult::Ready,
+				Require(App::Initialize(arguments.GetData(), static_cast<int32_t>(arguments.Num())) == EAppInitializationResult::Ready,
 					"the MSAA fixture must initialize a hidden native App");
 				App::GetSubmodule<Tasks::Scheduler>()->WaitIdle({ EThreadType::Main, EThreadType::Worker, EThreadType::RHI, EThreadType::Render });
-				const auto graphs = cachedMsaa ? std::vector<AttachmentGraphCase>{} : WriteAttachmentGraphs(workspace.Get(), samples > 1);
+				const auto graphs = cachedMsaa ? TVector<AttachmentGraphCase>{} : WriteAttachmentGraphs(workspace.Get(), samples > 1);
 				if (!cachedMsaa && samples == 1) TestLightingShadowInitialization();
 				OnRender([&]()
 					{
@@ -3470,7 +3481,7 @@ frame: []
 		for (uint32_t i = 0; i < textures.size(); ++i)
 		{
 			Require(dense->m_vulkan.m_descriptorSet->ReferencesImageView(1u, i + 1u, textures[i]->m_vulkan.m_imageView) &&
-				ReadImage(driver, textures[i]->m_vulkan.m_image) == std::vector<uint32_t>{ colors[i] },
+				ReadImage(driver, textures[i]->m_vulkan.m_image) == TVector<uint32_t>{ colors[i] },
 				"dense descriptors must retain the selected native image views and their uploaded pixels");
 		}
 		std::cout << "Metal texture registry: 8192 slots, failed publication, full-capacity refusal and high-index dense bindings passed\n";
@@ -3495,7 +3506,7 @@ frame: []
 			const glm::ivec3 extent(8, type == ETextureType::Texture1D ? 1 : 8, type == ETextureType::Texture3D ? 8 : 1);
 			const uint32_t layers = type == ETextureType::Cubemap ? 6 : 1;
 			const size_t layerSize = size_t(extent.x) * extent.y * extent.z;
-			std::vector<uint32_t> data(layerSize * layers);
+			TVector<uint32_t> data(layerSize * layers);
 			for (uint32_t face = 0; face < layers; ++face)
 				std::fill_n(data.begin() + layerSize * face, layerSize, 0xff123420u + 17u * face);
 			for (uint32_t levels : { 1u, 4u })
@@ -3506,7 +3517,7 @@ frame: []
 				{
 					if (cubemap) return driver.CreateCubemap(glm::ivec2(extent), levels, EFormat::R8G8B8A8_UNORM,
 						ETextureFiltration::Nearest, ETextureClamping::Clamp, usage);
-					return driver.CreateTexture(upload ? data.data() : nullptr, upload ? data.size() * sizeof(uint32_t) : 0,
+					return driver.CreateTexture(upload ? data.GetData() : nullptr, upload ? data.Num() * sizeof(uint32_t) : 0,
 						extent, levels, type, EFormat::R8G8B8A8_UNORM, ETextureFiltration::Nearest, ETextureClamping::Clamp, usage);
 				};
 				for (auto error : { VK_ERROR_OUT_OF_HOST_MEMORY, VK_ERROR_OUT_OF_DEVICE_MEMORY })
@@ -3533,8 +3544,8 @@ frame: []
 #if defined(__APPLE__)
 						if (!upload)
 						{
-							Require(barriers.size() == 1, "empty image initialization must record exactly one native image barrier");
-							const auto& barrier = barriers.front();
+							Require(barriers.Num() == 1, "empty image initialization must record exactly one native image barrier");
+							const auto& barrier = barriers[0];
 							Require(barrier.image == *accepted->m_vulkan.m_image &&
 								barrier.oldLayout == VK_IMAGE_LAYOUT_UNDEFINED && barrier.newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL &&
 								barrier.srcAccessMask == 0 && barrier.dstAccessMask == VK_ACCESS_SHADER_READ_BIT &&
@@ -3580,7 +3591,7 @@ frame: []
 						const uint32_t expected = upload ? data[face * layerSize] : 0xffab6743u;
 						Require(std::all_of(pixels.begin(), pixels.end(), [&](auto value) { return value == expected; }),
 							"every retried image voxel, face and generated mip must contain the expected pixels");
-						pixelsRead += static_cast<uint32_t>(pixels.size());
+						pixelsRead += static_cast<uint32_t>(pixels.Num());
 					}
 					++cases;
 				}
@@ -3905,9 +3916,9 @@ frame: []
 			// its normal window and scheduler dependencies, with no Renderer singleton.
 			const auto missingManifest = (std::filesystem::temp_directory_path() / "sailor-bootstrap-missing-manifest.yaml").string();
 			Require(!std::filesystem::exists(missingManifest), "bootstrap fixture needs an absent manifest");
-			std::vector<const char*> arguments(argv, argv + argc);
-			arguments.insert(arguments.end(), { "--workspace-manifest", missingManifest.c_str() });
-			App::Initialize(arguments.data(), static_cast<int32_t>(arguments.size()));
+			TVector<const char*> arguments(argv, static_cast<size_t>(argc));
+			arguments.AddRange({ "--workspace-manifest", missingManifest.c_str() });
+			App::Initialize(arguments.GetData(), static_cast<int32_t>(arguments.Num()));
 			Require(App::GetInstance() && !App::GetSubmodule<Renderer>() && !VulkanApi::GetInstance(),
 				"bootstrap fixture must start without an existing renderer or Vulkan instance");
 			App::AddSubmodule(TSubmodule<Tasks::Scheduler>::Make())->Initialize();
@@ -4046,10 +4057,10 @@ frame: []
 				driver.Initialize(window.GetRawPtr(), EMsaaSamples::Samples_1, false);
 				Require(driver.IsInitialized() && driver.imageCalls == 2u && driver.GetDefaultTexture() && driver.DefaultCubemap(),
 					"fresh bootstrap must publish both fallback resources together");
-				Require(ReadImage(driver, driver.GetDefaultTexture()->m_vulkan.m_image) == std::vector<uint32_t>{ 0x00e567ffu },
+				Require(ReadImage(driver, driver.GetDefaultTexture()->m_vulkan.m_image) == TVector<uint32_t>{ 0x00e567ffu },
 					"fallback texture color changed");
 				for (uint32_t face = 0; face < 6u; ++face)
-					Require(ReadImage(driver, driver.DefaultCubemap(), 0u, face) == std::vector<uint32_t>{ 0x00e567ffu },
+					Require(ReadImage(driver, driver.DefaultCubemap(), 0u, face) == TVector<uint32_t>{ 0x00e567ffu },
 						"fallback cubemap face color changed");
 				driver.lastCommand.Clear();
 				Require(driver.BeginConditionalDestroy(), "successful bootstrap did not drain");
@@ -4098,8 +4109,8 @@ frame: []
 		int result = 1;
 		try
 		{
-			std::vector<const char*> arguments(argv, argv + argc);
-			arguments.insert(arguments.end(), { "--editor", "--port", "0", "--new-world" });
+			TVector<const char*> arguments(argv, static_cast<size_t>(argc));
+			arguments.AddRange({ "--editor", "--port", "0", "--new-world" });
 			forwardNativeSubmit = reinterpret_cast<PFN_vkQueueSubmit>(dlsym(RTLD_DEFAULT, "vkQueueSubmit"));
 			forwardFenceStatus = reinterpret_cast<PFN_vkGetFenceStatus>(dlsym(RTLD_DEFAULT, "vkGetFenceStatus"));
 			forwardFenceWait = reinterpret_cast<PFN_vkWaitForFences>(dlsym(RTLD_DEFAULT, "vkWaitForFences"));
@@ -4125,7 +4136,7 @@ frame: []
 						observedFences = {};
 						fenceResults = { VK_NOT_READY, VK_NOT_READY };
 
-						const auto initialization = App::Initialize(arguments.data(), static_cast<int32_t>(arguments.size()));
+						const auto initialization = App::Initialize(arguments.GetData(), static_cast<int32_t>(arguments.Num()));
 						auto* renderer = App::GetSubmodule<Renderer>();
 						Require(initialization == EAppInitializationResult::Failed && App::GetExitCode() != 0 &&
 							renderer && !renderer->IsInitialized() && !App::IsRendererInitialized(),
@@ -4171,13 +4182,13 @@ frame: []
 						Require(App::Shutdown(), "App must finish partial teardown after the failure is removed");
 						checkReleased();
 
-						Require(App::Initialize(arguments.data(), static_cast<int32_t>(arguments.size())) == EAppInitializationResult::Ready &&
+						Require(App::Initialize(arguments.GetData(), static_cast<int32_t>(arguments.Num())) == EAppInitializationResult::Ready &&
 							App::IsRendererInitialized(), "a fresh App must initialize after each failed renderer construction");
 						{
 							auto& retry = *Renderer::GetDriver().DynamicCast<VulkanGraphicsDriver>();
 							auto fallback = retry.GetDefaultTexture();
 							Require(fallback && fallback->IsReady() && ReadImage(retry, fallback->m_vulkan.m_image) ==
-								std::vector<uint32_t>{ 0x00e567ffu }, "fresh App fallback pixels must retain their original value");
+								TVector<uint32_t>{ 0x00e567ffu }, "fresh App fallback pixels must retain their original value");
 							auto command = retry.CreateCommandList(false, ECommandListQueue::Graphics);
 							retry.BeginCommandList(command, true);
 							auto target = retry.CreateRenderTarget(command, glm::ivec2(4), 1, ETextureFormat::R8G8B8A8_UNORM);
@@ -4187,7 +4198,7 @@ frame: []
 							retry.RestoreImageBarriers(command);
 							retry.EndCommandList(command);
 							Require(retry.SubmitCommandList_Immediate(command), "fresh App must execute an offscreen rendering pass");
-							Require(ReadImage(retry, target->m_vulkan.m_image) == std::vector<uint32_t>(16, 0xffab6743u),
+							Require(ReadImage(retry, target->m_vulkan.m_image) == TVector<uint32_t>(16, 0xffab6743u),
 								"fresh App must preserve every rendered retry pixel");
 						}
 						Require(App::Shutdown(), "the successful retry must shut down through App");
@@ -4450,11 +4461,11 @@ frame: []
 			const auto outputPath = workspaceRoot / Workspace::PathFromUtf8(
 				reinterpret_cast<const char*>(u8"Image \u042f \u00e9 \u8239 \U0001f6a2.png"));
 			const std::string output = Workspace::PathToUtf8(outputPath);
-			std::vector<const char*> commandArguments(argv, argv + argc);
-			commandArguments.insert(commandArguments.end(), { "--workspace", workspacePath.c_str(), "--editor", "--port", "0",
+			TVector<const char*> commandArguments(argv, static_cast<size_t>(argc));
+			commandArguments.AddRange({ "--workspace", workspacePath.c_str(), "--editor", "--port", "0",
 				"--pathtracer", "--in", modelName.c_str(),
 				"--out", output.c_str(), "--height", "8", "--samples", "1", "--ambientSamples", "1", "--bounces", "1" });
-			Require(App::Initialize(commandArguments.data(), static_cast<int32_t>(commandArguments.size())) ==
+			Require(App::Initialize(commandArguments.GetData(), static_cast<int32_t>(commandArguments.Num())) ==
 				EAppInitializationResult::Completed && std::filesystem::is_regular_file(outputPath) &&
 				std::filesystem::file_size(outputPath) > 32u, "an offline command must complete without claiming an interactive session");
 			TextureImporter::CpuDecodeRequest image;
@@ -4477,9 +4488,9 @@ frame: []
 			Require(App::Shutdown() && !App::GetInstance(), "a completed command must release its App before another startup");
 
 			const char* missingWorld = "Tests/Visual/MissingRequiredStartup.world";
-			std::vector<const char*> arguments(argv, argv + argc);
-			arguments.insert(arguments.end(), { "--world", missingWorld });
-			const auto initialization = App::Initialize(arguments.data(), static_cast<int32_t>(arguments.size()));
+			TVector<const char*> arguments(argv, static_cast<size_t>(argc));
+			arguments.AddRange({ "--world", missingWorld });
+			const auto initialization = App::Initialize(arguments.GetData(), static_cast<int32_t>(arguments.Num()));
 			Require(initialization == EAppInitializationResult::Failed && App::IsRendererInitialized() && App::GetExitCode() != 0,
 				"a missing required startup world must fail even after the renderer has initialized");
 			App::Start();
@@ -4765,17 +4776,17 @@ frame: []
 
 			Tests::TempDirectory missingWorldDirectory("imgui-bootstrap");
 			const auto missingWorld = Workspace::PathToUtf8(missingWorldDirectory.Path("Missing.world"));
-			std::vector<const char*> failedArguments;
+			TVector<const char*> failedArguments;
 			for (int i = 0; i < argc; ++i)
 			{
 				const std::string_view argument = argv[i];
 				if (argument != "--editor" && argument != "--new-world")
 				{
-					failedArguments.push_back(argv[i]);
+					failedArguments.Add(argv[i]);
 				}
 			}
-			failedArguments.insert(failedArguments.end(), { "--world", missingWorld.c_str() });
-			Require(App::Initialize(failedArguments.data(), static_cast<int32_t>(failedArguments.size())) ==
+			failedArguments.AddRange({ "--world", missingWorld.c_str() });
+			Require(App::Initialize(failedArguments.GetData(), static_cast<int32_t>(failedArguments.Num())) ==
 				EAppInitializationResult::Failed && App::GetSubmodule<EngineLoop>() &&
 				ImGuiApi::GetCurrentContext() && allocations.m_liveAllocations > 0,
 				"a missing startup world must fail after constructing the actual ImGui context");
@@ -4936,7 +4947,7 @@ frame: []
 		const VkCommandPool originalPool = *callerCommand->m_vulkan.m_commandBuffer->GetCommandPool();
 		VkCommandPool mainPool = VK_NULL_HANDLE;
 		std::latch attached{ 1 }, released{ 1 };
-		std::vector<VkCommandBuffer> mainReleases;
+		TVector<VkCommandBuffer> mainReleases;
 		std::thread owner([&]()
 			{
 				scheduler->AttachCurrentThreadAsMainThread();
@@ -4962,7 +4973,7 @@ frame: []
 			[command = std::move(workerCommand)]() mutable { command.Clear(); }, EThreadType::RHI);
 		releaseWorker->Run()->Wait();
 		restore.Run();
-		Require(callerReleases.empty() && std::count(mainReleases.begin(), mainReleases.end(), callerHandle) == 1 &&
+		Require(callerReleases.IsEmpty() && std::count(mainReleases.begin(), mainReleases.end(), callerHandle) == 1 &&
 			std::count(mainReleases.begin(), mainReleases.end(), workerHandle) == 1,
 			"Main command buffers released by the old owner and RHI must retire once on the new Main owner");
 		Require(mainPool == originalPool,
@@ -7133,9 +7144,9 @@ frame: []
 			names[1] = StringHash::Runtime(std::string_view(source).substr(7, 19));
 			source.assign(1024, 'x');
 		}
-		const std::vector<uint32_t> data(32768, 0x7a4b921eu);
-		const size_t size = data.size() * sizeof(uint32_t);
-		auto source = driver->CreateBuffer_Immediate(data.data(), size, EBufferUsageBit::BufferTransferSrc_Bit);
+		const TVector<uint32_t> data(32768, 0x7a4b921eu);
+		const size_t size = data.Num() * sizeof(uint32_t);
+		auto source = driver->CreateBuffer_Immediate(data.GetData(), size, EBufferUsageBit::BufferTransferSrc_Bit);
 		std::array<RHIBufferPtr, 2> readbacks;
 		for (auto& readback : readbacks)
 		{
@@ -7185,13 +7196,16 @@ frame: []
 
 	int RunFenceGpu(int argc, const char** argv, std::string_view mode)
 	{
-		std::vector<const char*> arguments(argv, argv + argc);
+		TVector<const char*> arguments(argv, static_cast<size_t>(argc));
 		const bool editorReadback = mode.starts_with("--gpu-editor-readback") || mode.starts_with("--gpu-metal-");
-		if (editorReadback) arguments.insert(arguments.end(), { "--editor", "--port", "0" });
+		if (editorReadback)
+		{
+			arguments.AddRange({ "--editor", "--port", "0" });
+		}
 		if (mode == "--gpu-imgui-fonts" || mode == "--gpu-engine-loop" || mode == "--gpu-debug-lifetime" || mode == "--gpu-input-owner" ||
 			mode == "--gpu-editor-messages" || mode == "--gpu-editor-events" || mode == "--gpu-input-sessions")
-			arguments.insert(arguments.end(), { "--editor", "--port", "0", "--world", "", "--new-world" });
-		App::Initialize(arguments.data(), static_cast<int>(arguments.size()));
+			arguments.AddRange({ "--editor", "--port", "0", "--world", "", "--new-world" });
+		App::Initialize(arguments.GetData(), static_cast<int>(arguments.Num()));
 		int result = 1;
 		try
 		{
@@ -7330,8 +7344,8 @@ frame: []
 			});
 		const auto presentedBefore = device->GetPresentedFrameCount();
 		const uint32_t flights = device->GetMaxFramesInFlight();
-		std::vector<VulkanImagePtr> retained;
-		std::vector<std::vector<uint32_t>> retainedPixels;
+		TVector<VulkanImagePtr> retained;
+		TVector<TVector<uint32_t>> retainedPixels;
 		uint32_t flight = 0;
 		bool hasOutput = false;
 		for (uint32_t i = 0; i < 4u * flights; ++i)
@@ -7376,13 +7390,13 @@ frame: []
 				"presentation must admit one task per flight and keep rendering when that limit is reached");
 			if (i < flights)
 			{
-				retained.push_back(output->m_vulkan.m_image);
-				retainedPixels.push_back(ReadImage(driver, output->m_vulkan.m_image));
+				retained.Add(output->m_vulkan.m_image);
+				retainedPixels.Add(ReadImage(driver, output->m_vulkan.m_image));
 			}
 		}
-		for (size_t i = 0; i < retained.size(); ++i)
+		for (size_t i = 0; i < retained.Num(); ++i)
 		{
-			Require(!retainedPixels[i].empty() && ReadImage(driver, retained[i]) == retainedPixels[i],
+			Require(!retainedPixels[i].IsEmpty() && ReadImage(driver, retained[i]) == retainedPixels[i],
 				"every queued display frame must preserve its actual pixels across render-flight reuse");
 		}
 		Require(VulkanSubmissionTestAccess::PendingPresents(*device) == flights && device->GetPresentedFrameCount() == presentedBefore,
@@ -7413,7 +7427,7 @@ frame: []
 				"recovery must drain tasks before replacing presentation resources");
 		}
 		std::cout << "Independent scene presentation: " << flights
-			<< " flights, " << retained.size() << " retained frames; Present task, bounded queue and recovery passed\n";
+			<< " flights, " << retained.Num() << " retained frames; Present task, bounded queue and recovery passed\n";
 	}
 
 	int RunGpu(int argc, const char** argv, bool present, bool lost, bool upload = false, bool accepted = false)
@@ -7564,7 +7578,7 @@ namespace Sailor::Tests
 			"the upload task must reach exactly one native initialization refusal off the calling thread");
 	}
 
-	void RequireTexturePixels(RHITexturePtr texture, const std::vector<uint32_t>& expected)
+	void RequireTexturePixels(RHITexturePtr texture, const TVector<uint32_t>& expected)
 	{
 		OnRender([&]()
 			{
@@ -7596,7 +7610,7 @@ namespace Sailor::Tests
 				Require(Renderer::GetDriver()->SubmitCommandList_Immediate(cmd),
 					"image readback did not complete");
 
-				std::vector<uint32_t> actual(wordCount);
+				TVector<uint32_t> actual(wordCount);
 				std::copy_n(static_cast<const uint32_t*>(buffer->GetPointer()), wordCount, actual.begin());
 
 				Require(actual == expected,
@@ -7851,8 +7865,8 @@ namespace Sailor::Tests
 			const uint64_t nativePresentBefore = driver.GetPresentedFrameCount();
 			tick();
 
-			Tests::RequireTexturePixels(rhiA, std::vector<uint32_t>(12, 0xff0000ffu));
-			Tests::RequireTexturePixels(rhiB, std::vector<uint32_t>(15, 0xffff0000u));
+			Tests::RequireTexturePixels(rhiA, TVector<uint32_t>(12, 0xff0000ffu));
+			Tests::RequireTexturePixels(rhiB, TVector<uint32_t>(15, 0xffff0000u));
 			Require(driver.GetPresentedFrameCount() == nativePresentBefore,
 				"presented count must be unchanged despite GPU work");
 
@@ -7912,7 +7926,7 @@ namespace Sailor::Tests
 					"same material surface must be blue-dominant after camA RT turns blue (no sampler reassignment)");
 			}
 
-			Tests::RequireTexturePixels(rhiA, std::vector<uint32_t>(12, 0xffff0000u));
+			Tests::RequireTexturePixels(rhiA, TVector<uint32_t>(12, 0xffff0000u));
 
 			camA->SetRendererConfig(redId);
 			tick();
@@ -7924,8 +7938,8 @@ namespace Sailor::Tests
 			clearGreen(rhiA, rhiB);
 			tick();
 
-			Tests::RequireTexturePixels(rhiA, std::vector<uint32_t>(12, 0xff0000ffu));
-			Tests::RequireTexturePixels(rhiB, std::vector<uint32_t>(15, 0xff0000ffu));
+			Tests::RequireTexturePixels(rhiA, TVector<uint32_t>(12, 0xff0000ffu));
+			Tests::RequireTexturePixels(rhiB, TVector<uint32_t>(15, 0xff0000ffu));
 
 			auto savedWrapper = renderer->GetFrameGraph();
 			tick();
@@ -7943,8 +7957,8 @@ namespace Sailor::Tests
 				tick();
 			});
 
-			Tests::RequireTexturePixels(rhiA, std::vector<uint32_t>(12, 0xff0000ffu));
-			Tests::RequireTexturePixels(rhiB, std::vector<uint32_t>(15, 0xff0000ffu));
+			Tests::RequireTexturePixels(rhiA, TVector<uint32_t>(12, 0xff0000ffu));
+			Tests::RequireTexturePixels(rhiB, TVector<uint32_t>(15, 0xff0000ffu));
 			Require(driver.GetPresentedFrameCount() == presentBefore3,
 				"presented count unchanged with swapchain unavailable");
 		}
@@ -7958,8 +7972,8 @@ namespace Sailor::Tests
 			tick();
 			tick();
 
-			const std::vector<uint32_t> bluePixels(15, 0xffff0000u);
-			const std::vector<uint32_t> redPixels(12, 0xff0000ffu);
+			const TVector<uint32_t> bluePixels(15, 0xffff0000u);
+			const TVector<uint32_t> redPixels(12, 0xff0000ffu);
 
 			RequireTexturePixels(rhiB, bluePixels);
 			RequireTexturePixels(rhiA, redPixels);
@@ -7981,7 +7995,7 @@ namespace Sailor::Tests
 			Require(driver.GetPresentedFrameCount() == presentBefore4,
 				"no-target Blit camera must not present");
 
-			Tests::RequireTexturePixels(rhiA, std::vector<uint32_t>(12, 0xff0000ffu));
+			Tests::RequireTexturePixels(rhiA, TVector<uint32_t>(12, 0xff0000ffu));
 
 			camB->SetRendererConfig(bluePresentId);
 			tick();
@@ -8021,8 +8035,8 @@ namespace Sailor::Tests
 			tick();
 
 			// Prove both existing red/blue pixel outputs still update
-			Tests::RequireTexturePixels(rhiA, std::vector<uint32_t>(12, 0xff0000ffu));
-			Tests::RequireTexturePixels(rhiB, std::vector<uint32_t>(15, 0xffff0000u));
+			Tests::RequireTexturePixels(rhiA, TVector<uint32_t>(12, 0xff0000ffu));
+			Tests::RequireTexturePixels(rhiB, TVector<uint32_t>(15, 0xffff0000u));
 
 			// Restore role before later editor serialization cases
 			camA->SetEditorRole(false);
@@ -8080,20 +8094,20 @@ namespace Sailor::Tests
 			Require(static_cast<bool>(newBRt), "newB must be render target");
 			auto newExtent = newBRt->GetExtent();
 			Require(newExtent.x == 5 && newExtent.y == 2, "newB extent must be 5x2");
-			Tests::RequireTexturePixels(newB, std::vector<uint32_t>(10, 0xffff0000u));
+			Tests::RequireTexturePixels(newB, TVector<uint32_t>(10, 0xffff0000u));
 
 			auto oldBRt = oldB.DynamicCast<RHI::RHIRenderTarget>();
 			Require(static_cast<bool>(oldBRt), "oldB must still be render target");
 			auto oldExtent = oldBRt->GetExtent();
 			Require(oldExtent.x == 3 && oldExtent.y == 5, "oldB extent must remain 3x5");
-			Tests::RequireTexturePixels(oldB, std::vector<uint32_t>(15, 0xffff0000u));
+			Tests::RequireTexturePixels(oldB, TVector<uint32_t>(15, 0xffff0000u));
 
 			const uint64_t revAfter = camB->GetData().GetResolvedRevision();
 			Require(revAfter > revBefore, "resolved revision must advance");
 
 			Require(renderer->GetFrameGraph() == graphBeforeResize,
 				"A wrapper must equal graphBeforeResize after B reload");
-			Tests::RequireTexturePixels(rhiA, std::vector<uint32_t>(12, 0xff0000ffu));
+			Tests::RequireTexturePixels(rhiA, TVector<uint32_t>(12, 0xff0000ffu));
 		}
 
 		{
@@ -8437,7 +8451,7 @@ int main(int argc, const char** argv)
 #endif
 		if (mode == "--gpu-bootstrap-submit") return RunBootstrapGpu(argc, argv, false, false);
 		if (mode == "--gpu-editor-simulation") return Tests::RunEditorSimulationTests(argc, argv);
-		if (mode == "--gpu-render-contracts" || mode == "--gpu-render-contracts-msaa2" || mode == "--gpu-shader-lifecycle" ||
+		if (mode == "--gpu-render-contracts" || mode == "--gpu-render-contracts-msaa2" || mode == "--gpu-material-importer" || mode == "--gpu-packed-arenas" || mode == "--gpu-world-streaming" || mode == "--gpu-shadow-readiness" || mode == "--gpu-sky-exposure" || mode == "--gpu-shader-lifecycle" ||
 			mode == "--gpu-release-shaders" ||
 			mode == "--gpu-depth-occlusion" || mode == "--gpu-depth-occlusion-msaa4" || mode == "--gpu-default-depth-msaa2")
 		{

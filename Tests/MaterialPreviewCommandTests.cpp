@@ -70,7 +70,7 @@ namespace
 	{
 		Require(result.m_state == EMaterialPreviewState::Ready, std::string(name) + ": " + result.m_diagnostic);
 		int width = 0, height = 0, channels = 0;
-		auto pixels = stbi_load_from_memory(result.m_png.data(), static_cast<int>(result.m_png.size()), &width, &height, &channels, 4);
+		auto pixels = stbi_load_from_memory(result.m_png.GetData(), static_cast<int>(result.m_png.Num()), &width, &height, &channels, 4);
 		Require(pixels && width == 128 && height == 128, "preview must return its own requested extent and a valid PNG");
 		glm::u64vec3 sum(0);
 		uint32_t changed = 0;
@@ -92,7 +92,7 @@ namespace
 		{
 			std::filesystem::create_directories(directory);
 			std::ofstream output(std::filesystem::path(directory) / (std::string(name) + ".png"), std::ios::binary);
-			output.write(reinterpret_cast<const char*>(result.m_png.data()), static_cast<std::streamsize>(result.m_png.size()));
+			output.write(reinterpret_cast<const char*>(result.m_png.GetData()), static_cast<std::streamsize>(result.m_png.Num()));
 		}
 		return sum;
 	}
@@ -100,8 +100,8 @@ namespace
 	uint32_t ChangedPixels(const MaterialPreviewResult& first, const MaterialPreviewResult& second)
 	{
 		int width, height, channels;
-		auto a = stbi_load_from_memory(first.m_png.data(), static_cast<int>(first.m_png.size()), &width, &height, &channels, 4);
-		auto b = stbi_load_from_memory(second.m_png.data(), static_cast<int>(second.m_png.size()), &width, &height, &channels, 4);
+		auto a = stbi_load_from_memory(first.m_png.GetData(), static_cast<int>(first.m_png.Num()), &width, &height, &channels, 4);
+		auto b = stbi_load_from_memory(second.m_png.GetData(), static_cast<int>(second.m_png.Num()), &width, &height, &channels, 4);
 		Require(a && b, "pixel comparison requires decodable previews");
 		uint32_t changed = 0;
 		for (int i = 0; i < width * height; ++i)
@@ -235,7 +235,7 @@ namespace
 	{
 		Inspect(result, name, 100);
 		int width = 0, height = 0, channels = 0;
-		auto pixels = stbi_load_from_memory(result.m_png.data(), static_cast<int>(result.m_png.size()), &width, &height, &channels, 4);
+		auto pixels = stbi_load_from_memory(result.m_png.GetData(), static_cast<int>(result.m_png.Num()), &width, &height, &channels, 4);
 		glm::uvec4 counts(0);
 		for (int y = 0; y < height; ++y)
 		{
@@ -558,7 +558,7 @@ void RunMaterialPreviewCommandTests(const std::filesystem::path& workspace)
 		return result;
 	};
 	const auto sphere = render("sphere-red");
-	Require(GetMaterialPreview(216, 1).m_png.empty(), "unchanged preview polling must not resend PNG bytes");
+	Require(GetMaterialPreview(216, 1).m_png.IsEmpty(), "unchanged preview polling must not resend PNG bytes");
 	request.m_revision++;
 	request.m_primitive = EMaterialPreviewPrimitive::Plane;
 	const auto plane = render("plane-red");

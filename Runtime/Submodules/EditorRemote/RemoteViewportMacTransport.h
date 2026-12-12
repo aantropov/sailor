@@ -10,7 +10,6 @@
 #include <sstream>
 #include <string>
 #include <utility>
-#include <vector>
 
 #if defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
@@ -90,7 +89,7 @@ namespace Sailor::EditorRemote
 		uint32_t m_bytesPerRow = 0;
 		PixelFormat m_pixelFormat = PixelFormat::Unknown;
 		CrossApiSyncKind m_crossApiSyncKind = CrossApiSyncKind::None;
-		TSharedPtr<std::vector<uint8_t>> m_cpuBytes{};
+		TSharedPtr<TVector<uint8_t>> m_cpuBytes{};
 		RHI::ReadbackFramePtr m_readback{};
 		std::string m_debugName{};
 		bool m_releaseTextureObjectAfterUse = false;
@@ -103,8 +102,11 @@ namespace Sailor::EditorRemote
 
 		const uint8_t* GetCpuBytes() const
 		{
-			if (m_readback) return m_readback->GetBgraPixels();
-			return m_cpuBytes && !m_cpuBytes->empty() ? m_cpuBytes->data() : nullptr;
+			if (m_readback)
+			{
+				return m_readback->GetBgraPixels();
+			}
+			return m_cpuBytes && !m_cpuBytes->IsEmpty() ? m_cpuBytes->GetData() : nullptr;
 		}
 
 		auto operator<=>(const MacRendererFrameSource&) const = default;
@@ -492,7 +494,7 @@ namespace Sailor::EditorRemote
 			exportMetadata.m_handle.m_sharedEventObject = rendererSource.m_crossApiSharedEventObject;
 			exportMetadata.m_crossApiSyncKind = rendererSource.m_crossApiSyncKind;
 			exportMetadata.m_crossApiCpuWaited = rendererSource.m_crossApiCpuWaited;
-			state.m_transport.m_macSurfaces.front().m_sharedEventObject = rendererSource.m_crossApiSharedEventObject;
+			state.m_transport.m_macSurfaces[0].m_sharedEventObject = rendererSource.m_crossApiSharedEventObject;
 			state.m_nativeAllocation->m_lastRendererSource = std::move(rendererSource);
 			state.m_pendingRendererSource = {};
 			state.m_pendingFrameInfo = {};
@@ -817,13 +819,13 @@ namespace Sailor::EditorRemote
 
 		Failure ImportSurface(const ViewportDescriptor& viewport, const TransportDescriptor& transport, ConnectionEpoch epoch, SurfaceGeneration generation, const TSharedPtr<MacIOSurfaceAllocation>& allocation = {}) override
 		{
-			if (transport.m_transportType != TransportType::MacIOSurface || transport.m_macSurfaces.empty())
+			if (transport.m_transportType != TransportType::MacIOSurface || transport.m_macSurfaces.IsEmpty())
 			{
 				m_lastFailure = Failure::FromDomain(ErrorDomain::Capability, 2001, "macOS presenter requires IOSurface transport metadata");
 				return m_lastFailure;
 			}
 
-			const auto& handle = transport.m_macSurfaces.front();
+			const auto& handle = transport.m_macSurfaces[0];
 			MacNativePresentationState state{};
 			state.m_viewportId = viewport.m_viewportId;
 			state.m_epoch = epoch;

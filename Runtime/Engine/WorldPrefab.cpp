@@ -280,6 +280,14 @@ GameObjectPtr World::Instantiate(
 	PrefabPtr prefab,
 	EPrefabInstanceIdPolicy idPolicy)
 {
+	return Instantiate(std::move(prefab), idPolicy, true);
+}
+
+GameObjectPtr World::Instantiate(
+	PrefabPtr prefab,
+	EPrefabInstanceIdPolicy idPolicy,
+	bool bImmediateDependencies)
+{
 	const bool bStrictInstanceIds = idPolicy == EPrefabInstanceIdPolicy::RequireExact;
 	if (!prefab || prefab->m_gameObjects.IsEmpty())
 	{
@@ -526,13 +534,13 @@ GameObjectPtr World::Instantiate(
 			bool bResolved = false;
 			std::string resolveDiagnostic;
 			if (!External::TryInvokeYaml(
-					[this, newComp, &reflection, &resolveContext]() mutable
+					[this, newComp, &reflection, &resolveContext, bImmediateDependencies]() mutable
 					{
 						AddReferencedWorldObjects(reflection, *this, resolveContext);
 						return newComp->ResolveRefs(
 							reflection,
 							resolveContext,
-							true);
+							bImmediateDependencies);
 					},
 					bResolved,
 					resolveDiagnostic))

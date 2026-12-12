@@ -23,7 +23,7 @@ glslCompute: |
     float deltaTime;
     float speedUp;
     float speedDown;
-    float padding0;
+    float resetHistory;
     float padding1;
     float padding2;
   } PushConstants;
@@ -95,20 +95,22 @@ glslCompute: |
           min(minLuminance, maxLuminance),
           max(minLuminance, maxLuminance));
 
-        float lumLastFrame = imageLoad(s_texColor, ivec2(0, 0)).x;
+        const float lumLastFrame = PushConstants.resetHistory < 0.5f
+          ? imageLoad(s_texColor, ivec2(0, 0)).x : 0.0f;
         float adaptedLum = weightedAvgLum;
         if(lumLastFrame > 0.0f &&
            !isnan(lumLastFrame) && !isinf(lumLastFrame))
         {
             const float lastLogLuminance = log2(lumLastFrame);
             const float targetLogLuminance = log2(weightedAvgLum);
-            const float adaptationSpeed = targetLogLuminance > lastLogLuminance
+            const float meteredChange = targetLogLuminance - lastLogLuminance;
+            const float adaptationSpeed = meteredChange > 0.0f
               ? PushConstants.speedUp
               : PushConstants.speedDown;
-            const float timeCoeff = clamp(
-              1.0f - exp2(-PushConstants.deltaTime * adaptationSpeed),
-              0.0f,
-              1.0f);
+            // A jump across at least five stops invalidates the previous exposure.
+            const float timeCoeff = abs(meteredChange) >= 5.0f
+              ? 1.0f
+              : clamp(1.0f - exp2(-PushConstants.deltaTime * adaptationSpeed), 0.0f, 1.0f);
             adaptedLum = exp2(mix(
               lastLogLuminance,
               targetLogLuminance,

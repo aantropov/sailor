@@ -3125,6 +3125,7 @@ namespace SailorEditor.Services
                     NormalBias = runtimeSettings.NormalBias,
                     ViewBias = runtimeSettings.ViewBias,
                     MaxRayDistance = runtimeSettings.MaxRayDistance,
+                    CameraRelative = runtimeSettings.CameraRelative,
                     SunAngleThresholdDegrees = runtimeSettings.SunAngleThresholdDegrees
                 }
             };
@@ -3194,7 +3195,8 @@ namespace SailorEditor.Services
                     runtimeSettings.NormalBias,
                     runtimeSettings.ViewBias,
                     runtimeSettings.MaxRayDistance,
-                    runtimeSettings.SunAngleThresholdDegrees),
+                    runtimeSettings.SunAngleThresholdDegrees,
+                    runtimeSettings.CameraRelative),
                 new RuntimeGIProbesRuntimeState(
                     FromProtocolRuntimeGIProbesLifecycle(
                         runtimeState.Lifecycle),

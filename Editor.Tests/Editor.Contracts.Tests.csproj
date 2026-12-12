@@ -89,6 +89,9 @@
     <Compile Include="McpBridgeIntegrationTests.cs" />
     <Compile Include="WorkspaceBuildPlanTests.cs" />
     <Compile Include="WorkspaceBuildServiceTests.cs" />
+    <Compile Include="WorldChunkPreparationTests.cs" />
+    <Compile Include="../Editor/Workspace/WorldChunkGeometry.cs" Link="Workspace/WorldChunkGeometry.cs" />
+    <Compile Include="../Editor/Workspace/WorldChunkPreparationService.cs" Link="Workspace/WorldChunkPreparationService.cs" />
     <Compile Include="GameBuildServiceTests.cs" />
     <Compile Include="GameBuildNativeTests.cs" />
     <Compile Include="WorkspaceCacheServiceTests.cs" />

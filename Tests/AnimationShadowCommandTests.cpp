@@ -25,7 +25,6 @@
 #include <map>
 #include <stdexcept>
 #include <string_view>
-#include <vector>
 
 using namespace Sailor;
 using namespace Sailor::RHI;
@@ -208,9 +207,9 @@ namespace Sailor::Tests
 			graph->GetGraph().Clear();
 			graph->GetGraph().Add(node);
 			std::map<uint32_t, ShadowObservation> flights;
-			std::vector<uint16_t> pausedPixels;
-			std::vector<uint16_t> resumedPixels;
-			std::vector<uint16_t> editedPixels;
+			TVector<uint16_t> pausedPixels;
+			TVector<uint16_t> resumedPixels;
+			TVector<uint16_t> editedPixels;
 			ShadowObservation paused;
 			FrameState previous;
 			uint32_t reused = 0, invalidated = 0;
@@ -263,7 +262,7 @@ namespace Sailor::Tests
 				if (frame == 0)
 				{
 					paused = observed;
-					pausedPixels.assign(pixels, pixels + pixelCount);
+					pausedPixels = TVector<uint16_t>(pixels, pixelCount);
 				}
 				Require(observed.m_animationRevision == paused.m_animationRevision + pose && clip->m_revision == 1 &&
 					(*paused.m_bones)[0][3].x == 0.0f && observed.m_lightMatrices == paused.m_lightMatrices &&
@@ -271,7 +270,10 @@ namespace Sailor::Tests
 					"only the animation pose may change; retained palette, caster scene and light matrices must stay stable");
 				Require(std::equal(pausedPixels.begin(), pausedPixels.end(), pixels) == (frame < 12),
 					"resuming animation must change the shadow pixels without moving the object or light");
-				if (frame == 12) resumedPixels.assign(pixels, pixels + pixelCount);
+				if (frame == 12)
+				{
+					resumedPixels = TVector<uint16_t>(pixels, pixelCount);
+				}
 				if (frame > 12 && frame < 24)
 				{
 					Require(std::equal(resumedPixels.begin(), resumedPixels.end(), pixels),
@@ -281,7 +283,7 @@ namespace Sailor::Tests
 				{
 					Require(!std::equal(resumedPixels.begin(), resumedPixels.end(), pixels),
 						"in-place pose edits must change actual shadow pixels without restarting the animator");
-					editedPixels.assign(pixels, pixels + pixelCount);
+					editedPixels = TVector<uint16_t>(pixels, pixelCount);
 				}
 				if (frame > 24)
 				{

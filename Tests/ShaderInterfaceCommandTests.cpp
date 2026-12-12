@@ -30,7 +30,6 @@
 #include <latch>
 #include <span>
 #include <stdexcept>
-#include <vector>
 #include <glm/gtc/matrix_transform.hpp>
 
 using namespace Sailor;
@@ -134,7 +133,8 @@ namespace
 		FIELD(SkyParameters, m_scatteringPhase, "scatteringPhase"_h),
 		FIELD(SkyParameters, m_sunShaftsIntensity, "sunShaftsIntensity"_h),
 		FIELD(SkyParameters, m_sunShaftsDistance, "sunShaftsDistance"_h),
-		FIELD(SkyParameters, m_nightSkyLuminance, "nightSkyLuminance"_h)
+		FIELD(SkyParameters, m_nightSkyLuminance, "nightSkyLuminance"_h),
+		FIELD(SkyParameters, m_cloudLightSamples, "cloudLightSamples"_h)
 	};
 	const std::array LightFields{
 		FIELD(RHILightShaderData, m_type, "type"_h),
@@ -534,14 +534,14 @@ void main() {
 
 		// Keep the wrong 192-byte stride within initialized storage, so the RED
 		// case proves incorrect object selection rather than an out-of-bounds read.
-		std::vector<Instance> instances(2 * (FirstInstance + Count));
-		for (uint32_t id = 0; id < instances.size(); ++id)
+		TVector<Instance> instances(2 * (FirstInstance + Count));
+		for (uint32_t id = 0; id < instances.Num(); ++id)
 		{
 			instances[id].model = glm::translate(glm::mat4(1), glm::vec3(bIsVisible(id) ? 0 : 1000, 0, -10));
 			instances[id].sphereBounds = glm::vec4(0, 0, 0, 0.5f);
 			instances[id].skeletonOffset = bIsSkinned(id) ? 0u : 0xFFFFFFFFu;
 		}
-		std::vector<uint32_t> indices(FirstOutput + Count + 3, Sentinel);
+		TVector<uint32_t> indices(FirstOutput + Count + 3, Sentinel);
 		for (uint32_t i = 0; i < Count; ++i) indices[FirstCandidate + i] = FirstInstance + i;
 		std::array<DrawIndexedIndirectData, 2> batches{};
 		for (uint32_t i = 0; i < batches.size(); ++i)
@@ -569,8 +569,8 @@ void main() {
 			std::memcpy(result->GetPointer(), data, size);
 			return result;
 		};
-		auto storage = buffer(instances.data(), instances.size() * sizeof(Instance));
-		auto indexBuffer = buffer(indices.data(), indices.size() * sizeof(uint32_t));
+		auto storage = buffer(instances.GetData(), instances.Num() * sizeof(Instance));
+		auto indexBuffer = buffer(indices.GetData(), indices.Num() * sizeof(uint32_t));
 		auto indirectBuffer = buffer(batches.data(), sizeof(batches));
 		auto frameBuffer = buffer(&frame, sizeof(frame), true);
 		TVector<RHIShaderBindingSetPtr> bindings;
@@ -627,9 +627,13 @@ void main() {
 				actual.m_firstInstance == expected.m_firstInstance,
 				"GPU culling must update only the visible count of each indirect draw");
 		}
-		for (uint32_t i = 0; i < indices.size(); ++i)
+		for (uint32_t i = 0; i < indices.Num(); ++i)
+		{
 			if (i < FirstOutput || i >= FirstOutput + Count)
+			{
 				Require(actualIndices[i] == indices[i], "GPU culling must preserve candidate indices and output guards");
+			}
+		}
 	}
 
 	void TestCullingReadback()

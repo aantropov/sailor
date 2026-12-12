@@ -30,7 +30,6 @@
 #include <string>
 #include <string_view>
 #include <thread>
-#include <vector>
 #include <yaml-cpp/yaml.h>
 
 namespace
@@ -174,7 +173,7 @@ namespace
 	public:
 		void OnUpdateAssetInfo(AssetInfoPtr assetInfo, bool bWasExpired) override
 		{
-			m_events.emplace_back(bWasExpired ? "update:true" : "update:false");
+			m_events.Emplace(bWasExpired ? "update:true" : "update:false");
 			if (bWasExpired && m_onExpiredUpdate)
 			{
 				m_onExpiredUpdate(assetInfo);
@@ -183,14 +182,14 @@ namespace
 
 		void OnImportAsset(AssetInfoPtr assetInfo) override
 		{
-			m_events.emplace_back("import");
+			m_events.Emplace("import");
 			if (m_onImport)
 			{
 				m_onImport(assetInfo);
 			}
 		}
 
-		std::vector<std::string> m_events;
+		Sailor::TVector<std::string> m_events;
 		std::function<void(AssetInfoPtr)> m_onExpiredUpdate;
 		std::function<void(AssetInfoPtr)> m_onImport;
 	};
@@ -336,8 +335,8 @@ namespace
 			AssetInfoPtr assetInfo,
 			bool bWasExpired) override
 		{
-			m_updatedFileIds.emplace_back(assetInfo->GetFileId());
-			m_expirationFlags.emplace_back(bWasExpired);
+			m_updatedFileIds.Emplace(assetInfo->GetFileId());
+			m_expirationFlags.Emplace(bWasExpired);
 			if (m_onUpdate)
 			{
 				m_onUpdate(assetInfo, bWasExpired);
@@ -350,12 +349,12 @@ namespace
 
 		void Clear()
 		{
-			m_updatedFileIds.clear();
-			m_expirationFlags.clear();
+			m_updatedFileIds.Clear();
+			m_expirationFlags.Clear();
 		}
 
-		std::vector<FileId> m_updatedFileIds;
-		std::vector<bool> m_expirationFlags;
+		Sailor::TVector<FileId> m_updatedFileIds;
+		Sailor::TVector<bool> m_expirationFlags;
 		std::function<void(AssetInfoPtr, bool)> m_onUpdate;
 	};
 
@@ -1074,19 +1073,19 @@ namespace
 		Require(registry.ScanContentFolder() && registry.CompleteScanProcessing(), "seed listener batch fixture");
 		RecordingAssetListener assets;
 		ScanContentListener content;
-		std::vector<std::string> events;
+		Sailor::TVector<std::string> events;
 		AssetRegistry::AssetProcessingToken token;
 		bool bSucceed = false;
-		content.m_onStarted = [&]() { events.emplace_back("begin"); };
+		content.m_onStarted = [&]() { events.Emplace("begin"); };
 		assets.m_onExpiredUpdate = [&](AssetInfoPtr info)
 		{
-			events.emplace_back("update");
+			events.Emplace("update");
 			token = registry.BeginAssetProcessing(info);
 			Require(static_cast<bool>(token), "batch listener must capture the changed revision");
 		};
 		content.m_onFinished = [&]()
 		{
-			events.emplace_back("end");
+			events.Emplace("end");
 			auto task = Tasks::CreateTask<bool>("Finish scan listener batch"_h, [&, captured = token, bSucceed]()
 			{
 				registry.CompleteAssetProcessing(captured, bSucceed);
@@ -1101,9 +1100,9 @@ namespace
 		for (bool succeed : { false, true })
 		{
 			bSucceed = succeed;
-			events.clear();
+			events.Clear();
 			Require(registry.ScanContentFolder(), "batch listeners must not block registry publication");
-			Require(events == std::vector<std::string>{ "begin", "update", "end" },
+			Require(events == Sailor::TVector<std::string>{ "begin", "update", "end" },
 				"scan notifications must be enclosed by exactly one begin/end pair");
 			Require(!registry.CompleteScanProcessing(), "the scan must wait for the end-listener task");
 			Tasks::ITaskPtr task;
@@ -1151,11 +1150,11 @@ namespace
 		pump.join();
 		Require(bNextScan && bCompletedBeforeNextScan && registry.CompleteScanProcessing(),
 			"a new scan must finish the previous listener batch before resetting processing state");
-		const size_t eventCount = events.size();
+		const size_t eventCount = events.Num();
 		bool bWorkerScan = true;
 		std::thread worker([&]() { bWorkerScan = registry.ScanContentFolder(); });
 		worker.join();
-		Require(!bWorkerScan && events.size() == eventCount, "non-owner scans must not enter main-thread listener batches");
+		Require(!bWorkerScan && events.Num() == eventCount, "non-owner scans must not enter main-thread listener batches");
 		registry.UnsubscribeContentChanges(&content);
 		handler.Unsubscribe(&assets);
 	}
@@ -1165,16 +1164,16 @@ namespace
 		LazyAssetInfoLoadingScope lazyLoading(bLazy);
 		TempDirectory directory(bLazy ? "lazy-processing-batch" : "eager-processing-batch");
 		const auto context = CreateWorkspaceContext(directory);
-		std::vector<FileId> ids;
-		std::vector<std::filesystem::path> paths;
+		Sailor::TVector<FileId> ids;
+		Sailor::TVector<std::filesystem::path> paths;
 		for (uint32_t i = 0; i < 8; ++i)
 		{
-			ids.push_back(MakeFileId("{SCAN-BATCH-" + std::to_string(i) + "}"));
-			paths.push_back(context.GetContent() / ("Ship" + std::to_string(i) + ".raw"));
-			WriteFile(paths.back(), "source-v1");
-			WriteFile(paths.back().string() + ".asset",
-				"fileId: '" + ids.back().ToString() + "'\nfilename: " +
-				paths.back().filename().string() + "\ntestValue: 1\n");
+			ids.Add(MakeFileId("{SCAN-BATCH-" + std::to_string(i) + "}"));
+			paths.Add(context.GetContent() / ("Ship" + std::to_string(i) + ".raw"));
+			WriteFile(*paths.Last(), "source-v1");
+			WriteFile(paths.Last()->string() + ".asset",
+				"fileId: '" + ids.Last()->ToString() + "'\nfilename: " +
+				paths.Last()->filename().string() + "\ntestValue: 1\n");
 		}
 		TargetedUpdateAssetInfoHandler handler;
 		{
@@ -1204,7 +1203,7 @@ namespace
 			++processed;
 			AssetCache restarted;
 			restarted.Initialize(context);
-			for (uint32_t i = 0; i < ids.size(); ++i)
+			for (uint32_t i = 0; i < ids.Num(); ++i)
 			{
 				bRetryCheckpointVisible &= restarted.Contains(ids[i]) == (i >= 3);
 			}
@@ -1440,9 +1439,9 @@ namespace
 		const auto second = secondRegistry.GetAssetInfoPtr(materialized->GetFileId());
 		Require(second && second != materialized && handler.m_numLoads == 2,
 			"a fresh registry must materialize its own proxy and count the second read");
-		Require(listener.m_events.empty(), "metadata lookups must not dispatch Content-writing import callbacks");
+		Require(listener.m_events.IsEmpty(), "metadata lookups must not dispatch Content-writing import callbacks");
 		Require(secondRegistry.GetOrLoadFile("Retry.raw") == second->GetFileId() &&
-			listener.m_events == std::vector<std::string>{ "update:true" },
+			listener.m_events == Sailor::TVector<std::string>{ "update:true" },
 			"explicit import must dispatch the deferred notification exactly once");
 	}
 
@@ -1532,7 +1531,7 @@ namespace
 		Require(registry.ScanContentFolder() &&
 			registry.CompleteScanProcessing(),
 			"the lazy scan should register new secondary metadata");
-		Require(listener.m_updatedFileIds.size() == 1 &&
+		Require(listener.m_updatedFileIds.Num() == 1 &&
 			listener.m_updatedFileIds[0] == MakeFileId("{LAZY-SECONDARY}"),
 			"the lazy scan should read only the newly discovered secondary AssetInfo");
 		Require(registry.GetAssetInfoPtr(
@@ -1774,7 +1773,7 @@ namespace
 		handler.Subscribe(&listener);
 		AssetInfoPtr imported = handler.ImportAsset(sourcePath.string(), {}, true, false);
 		Require(imported != nullptr, "a new raw asset should be imported");
-		Require(listener.m_events == std::vector<std::string>({ "update:false", "import" }),
+		Require(listener.m_events == Sailor::TVector<std::string>({ "update:false", "import" }),
 			"a new raw asset must dispatch Update(false) followed by exactly one Import callback");
 		Require(static_cast<TestAssetInfo*>(imported)->m_numMetaSaves == 0,
 			"notification must not rewrite the default metadata already saved by import");
@@ -1791,11 +1790,11 @@ namespace
 			"notification must not repeat a metadata save performed by its listener");
 		delete imported;
 
-		listener.m_events.clear();
+		listener.m_events.Clear();
 		TestAssetInfo changed;
 		changed.SetPendingUpdate(true);
 		handler.NotifyUpdateAssetInfo(&changed);
-		Require(listener.m_events == std::vector<std::string>({ "update:true" }),
+		Require(listener.m_events == Sailor::TVector<std::string>({ "update:true" }),
 			"an existing raw or metadata change must dispatch Update(true) without Import");
 	}
 
@@ -1823,7 +1822,7 @@ namespace
 		metadataFile.close();
 		Require(preserved == userMetadata,
 			"import must never truncate or replace a user-created metadata sidecar");
-		Require(listener.m_events.empty(),
+		Require(listener.m_events.IsEmpty(),
 			"a rejected import must not notify asset listeners");
 
 		std::filesystem::remove(metadataPath);
@@ -1873,7 +1872,7 @@ namespace
 			"a partially invalid metadata reload should be rejected");
 		Require(info.GetFileId() == fileId && info.m_testValue == 7,
 			"a rejected metadata reload must restore the previous live object state");
-		Require(listener.m_events.empty(),
+		Require(listener.m_events.IsEmpty(),
 			"a rejected metadata reload must not notify importers");
 		bool bLiveDeserializeCalled = false;
 		info.m_onDeserialize = [&]() { bLiveDeserializeCalled = true; };
@@ -1883,7 +1882,7 @@ namespace
 		Require(handler.ReloadAssetInfo(&info, true, false) && info.m_testValue == 99 &&
 			!bLiveDeserializeCalled && info.m_bThrowOnSerialize && info.m_onDeserialize && info.m_numMetaSaves == 0,
 			"reload must not serialize/decode the live object or replace its runtime-only state");
-		Require(listener.m_events == std::vector<std::string>{ "update:true" },
+		Require(listener.m_events == Sailor::TVector<std::string>{ "update:true" },
 			"the repaired metadata must publish once without a YAML snapshot of the live object");
 	}
 
@@ -1933,14 +1932,14 @@ namespace
 			live->GetMountKind() == EAssetMountKind::Engine && !live->IsWritable() &&
 			!live->IsMetaExpired() && !live->IsAssetExpired(),
 			"reload must preserve identity and runtime path/mount state instead of accepting runtime YAML keys");
-		Require(listener.m_events == std::vector<std::string>{ "update:true" },
+		Require(listener.m_events == Sailor::TVector<std::string>{ "update:true" },
 			"a successful full reload must notify existing listeners exactly once");
 		const auto retained = YAML::Dump(live->Serialize());
 		metadata["numGeneratedLods"] = 7u;
 		metadata["unitScale"] = "invalid";
 		RewriteFileWithNewRevision(metadataPath, YAML::Dump(metadata));
 		Require(!handler.ReloadAssetInfo(live, true, false) && YAML::Dump(live->Serialize()) == retained &&
-			listener.m_events.size() == 1 && live->IsMetaExpired(),
+			listener.m_events.Num() == 1 && live->IsMetaExpired(),
 			"a late invalid property must leave every live metadata field and notification unchanged");
 		metadata.remove("unitScale");
 		metadata["fileId"] = MakeFileId("{OTHER-MODEL}");
@@ -1952,18 +1951,18 @@ namespace
 		metadata["filename"] = "Other.glb";
 		RewriteFileWithNewRevision(metadataPath, YAML::Dump(metadata));
 		Require(!handler.ReloadAssetInfo(live, true, false) && YAML::Dump(live->Serialize()) == retained &&
-			live->GetAssetFilepath() == Workspace::PathToUtf8(source) && listener.m_events.size() == 1,
+			live->GetAssetFilepath() == Workspace::PathToUtf8(source) && listener.m_events.Num() == 1,
 			"in-place metadata reload must not silently retarget the registered source path");
 		metadata["filename"] = "Ship.glb";
 		RewriteFileWithNewRevision(metadataPath, YAML::Dump(metadata));
 		const auto missingSource = context.GetContent() / "Ship.hidden";
 		std::filesystem::rename(source, missingSource);
 		Require(!handler.ReloadAssetInfo(live, true, false) && YAML::Dump(live->Serialize()) == retained &&
-			live->GetVirtualAssetFilepath() == "Ships/Ship.glb" && listener.m_events.size() == 1,
+			live->GetVirtualAssetFilepath() == "Ships/Ship.glb" && listener.m_events.Num() == 1,
 			"a missing source must reject complete parsed metadata without changing the live object");
 		std::filesystem::rename(missingSource, source);
 		Require(handler.ReloadAssetInfo(live, true, false) && live->GetNumGeneratedLods() == 7u &&
-			listener.m_events.size() == 2, "restoring the source must allow the rejected revision to retry");
+			listener.m_events.Num() == 2, "restoring the source must allow the rejected revision to retry");
 		handler.Unsubscribe(&listener);
 	}
 
@@ -2062,7 +2061,7 @@ namespace
 		handler.Subscribe(&listener);
 		Require(handler.ReloadAssetInfo(&info, true, false),
 			"an existing asset with a changed raw file should reload its metadata");
-		Require(listener.m_events == std::vector<std::string>({ "update:true" }),
+		Require(listener.m_events == Sailor::TVector<std::string>({ "update:true" }),
 			"a raw edit must dispatch exactly Update(true) and never Import");
 		Require(reprocessedSource == "source-v2",
 			"Update(true) must let an importer reprocess the changed raw source");
@@ -2107,7 +2106,7 @@ namespace
 		handler.Subscribe(&listener);
 		Require(handler.ReloadAssetInfo(&info, true, false),
 			"an existing asset with changed metadata should reload");
-		Require(listener.m_events == std::vector<std::string>({ "update:true" }),
+		Require(listener.m_events == Sailor::TVector<std::string>({ "update:true" }),
 			"a metadata edit must dispatch exactly Update(true) and never Import");
 		Require(info.m_testValue == 9,
 			"Update(true) should observe the newly loaded metadata values");
@@ -2152,7 +2151,7 @@ namespace
 			"a concurrent metadata edit must restore the previous live state");
 		Require(info.IsMetaExpired(),
 			"the concurrently edited metadata must remain expired for the next reload");
-		Require(listener.m_events.empty(),
+		Require(listener.m_events.IsEmpty(),
 			"a concurrent metadata edit must not notify importers or advance processing watermarks");
 	}
 
@@ -2523,9 +2522,9 @@ namespace
 			"a valid metadata-only targeted update should succeed");
 		Require(
 			listener.m_updatedFileIds ==
-				std::vector<FileId>{ primaryId } &&
+				Sailor::TVector<FileId>{ primaryId } &&
 				listener.m_expirationFlags ==
-					std::vector<bool>{ true },
+					Sailor::TVector<bool>{ true },
 			"metadata-only updates must notify exactly the requested AssetInfo");
 		Require(
 			primaryInfo->GetTestValue() == 11 &&
@@ -2535,7 +2534,7 @@ namespace
 		listener.Clear();
 		Require(
 			registry.UpdateAsset(primaryId) &&
-				listener.m_updatedFileIds.empty(),
+				listener.m_updatedFileIds.IsEmpty(),
 			"an already-current targeted asset should be a successful no-op");
 
 		RewriteFileWithNewRevision(
@@ -2546,9 +2545,9 @@ namespace
 			"a shared source update should succeed for its whole AssetInfo family");
 		Require(
 			listener.m_updatedFileIds ==
-				std::vector<FileId>{ primaryId, secondaryId } &&
+				Sailor::TVector<FileId>{ primaryId, secondaryId } &&
 				listener.m_expirationFlags ==
-					std::vector<bool>{ true, true },
+					Sailor::TVector<bool>{ true, true },
 			"a changed source must notify every AssetInfo that references it");
 		Require(
 			!primaryInfo->IsAssetExpired() &&
@@ -2568,7 +2567,7 @@ namespace
 			"an invalid targeted metadata reload must report failure");
 		Require(
 			secondaryInfo->GetTestValue() == 2 &&
-				listener.m_updatedFileIds.empty(),
+				listener.m_updatedFileIds.IsEmpty(),
 			"a rejected targeted reload must preserve the live AssetInfo");
 		Require(
 			!registry.UpdateAsset(
@@ -2608,7 +2607,7 @@ namespace
 			"the targeted asset should begin asynchronous processing");
 		Require(
 			registry.UpdateAsset(primaryId) &&
-				listener.m_updatedFileIds.empty(),
+				listener.m_updatedFileIds.IsEmpty(),
 			"a duplicate targeted request must coalesce with current processing");
 
 		registry.CompleteAssetProcessing(activeToken, false);
@@ -2632,7 +2631,7 @@ namespace
 			retryToken &&
 				retryToken.m_generation != activeToken.m_generation &&
 				listener.m_updatedFileIds ==
-					std::vector<FileId>{ primaryId },
+					Sailor::TVector<FileId>{ primaryId },
 			"the retry must publish one new processing generation");
 	}
 
@@ -2696,9 +2695,9 @@ namespace
 		registry.CompleteAssetProcessing(tokens[secondaryId], true);
 		Require(registry.CompleteAssetUpdate(affectedAssets), "the shared source must become current after sibling repair");
 
-		const size_t notifications = listener.m_updatedFileIds.size();
+		const size_t notifications = listener.m_updatedFileIds.Num();
 		Require(registry.UpdateAsset(primaryId, metadataAssets) && registry.CompleteAssetUpdate(metadataAssets) &&
-			listener.m_updatedFileIds.size() == notifications, "a current asset must still complete without another reload");
+			listener.m_updatedFileIds.Num() == notifications, "a current asset must still complete without another reload");
 		RewriteFileWithNewRevision(context.GetContent() / "Shared.raw", "changed after acknowledgement");
 		Require(!registry.CompleteAssetUpdate(affectedAssets), "a later source edit must not be reported as processed");
 		Require(!registry.UpdateAsset(MakeFileId("{TARGETED-UPDATE-UNKNOWN}"), affectedAssets) &&
@@ -2823,7 +2822,7 @@ namespace
 				registry.ScanContentFolder(),
 				"the registry generation should commit before the listener mutation is acknowledged");
 			Require(
-				!listener.m_events.empty() &&
+				!listener.m_events.IsEmpty() &&
 					listener.m_events[0] == "update:true",
 				"the changed source should dispatch an expired update");
 		}

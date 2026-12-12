@@ -12,7 +12,6 @@
 #include <string>
 #include <string_view>
 #include <utility>
-#include <vector>
 
 namespace
 {
@@ -150,12 +149,12 @@ namespace
 		return *it;
 	}
 
-	std::vector<std::string> DiagnosticMessages(const AssetMountResolutionResult& result)
+	Sailor::TVector<std::string> DiagnosticMessages(const AssetMountResolutionResult& result)
 	{
-		std::vector<std::string> messages;
+		Sailor::TVector<std::string> messages;
 		for (const AssetMountDiagnostic& diagnostic : result.GetDiagnostics())
 		{
-			messages.emplace_back(diagnostic.m_message);
+			messages.Emplace(diagnostic.m_message);
 		}
 		return messages;
 	}
@@ -247,12 +246,12 @@ namespace
 			Mount(content.Get(), EAssetMountKind::Workspace, 10, true)
 		});
 
-		std::vector<std::string> virtualPaths;
+		Sailor::TVector<std::string> virtualPaths;
 		for (const AssetMountDiscoveredFile& file : result.m_files)
 		{
-			virtualPaths.emplace_back(file.m_virtualPath);
+			virtualPaths.Emplace(file.m_virtualPath);
 		}
-		Require(virtualPaths == std::vector<std::string>{
+		Require(virtualPaths == Sailor::TVector<std::string>{
 			"a-first.txt",
 			"nested/c-middle.txt",
 			"z-last.txt"

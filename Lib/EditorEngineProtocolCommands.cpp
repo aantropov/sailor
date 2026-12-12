@@ -7,7 +7,6 @@
 #include "Sailor.h"
 
 #include <string>
-#include <vector>
 
 #if defined(GetMessage)
 #undef GetMessage
@@ -186,12 +185,12 @@ namespace Sailor::Protocol::EditorEngineProtocolCommands
 
 		auto messages =
 			requestedCount > 0 ? Sailor::TUniquePtr<char*[]>::Make(requestedCount) : Sailor::TUniquePtr<char*[]>{};
-		std::vector<Sailor::TUniquePtr<char[]>> ownedMessages;
-		ownedMessages.reserve(requestedCount);
+		TVector<Sailor::TUniquePtr<char[]>> ownedMessages;
+		ownedMessages.Reserve(requestedCount);
 		const uint32_t numMessages = Sailor::EditorRuntime::PullEditorMessages(messages.GetRawPtr(), requestedCount);
 		for (uint32_t i = 0; i < requestedCount; ++i)
 		{
-			ownedMessages.emplace_back(messages[i]);
+			ownedMessages.Emplace(messages[i]);
 		}
 		if (numMessages > requestedCount)
 		{

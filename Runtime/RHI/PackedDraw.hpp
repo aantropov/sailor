@@ -263,13 +263,21 @@ namespace Sailor::RHI
 		static constexpr uint32_t PageSize =
 			TPackedDrawArenaPage<TPerInstanceData>::NumInstances;
 
-		PayloadPtr Find(size_t slotKey, size_t revision, uint64_t frame)
+		PayloadPtr Find(size_t slotKey, size_t revision, uint64_t frame,
+			const RHIPackedDrawSceneState* currentSceneState = nullptr)
 		{
 			Entry* entry = nullptr;
 			if (m_entries.Find(slotKey, entry) && entry && entry->m_payload &&
 				entry->m_revision == revision)
 			{
 				entry->m_lastUsedFrame = frame;
+				if (currentSceneState)
+				{
+					// A valid mobility payload can outlive changes to other mobility
+					// classes. Advance comparison roots without rebuilding its data,
+					// so an empty stationary arena cannot pin unloaded static meshes.
+					entry->m_sceneState = *currentSceneState;
+				}
 				return entry->m_payload;
 			}
 			return {};

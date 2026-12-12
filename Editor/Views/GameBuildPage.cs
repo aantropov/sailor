@@ -66,10 +66,7 @@ public sealed class GameBuildPage : ContentPage
         _release.GroupName = group;
         _debug.IsChecked = _settings.Configuration == "Debug";
         _release.IsChecked = !_debug.IsChecked;
-        var scenes = Directory.Exists(_contentRoot) ? Directory.EnumerateFiles(_contentRoot, "*.world",
-            new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint })
-            .Select(path => Path.GetRelativePath(_contentRoot, path).Replace('\\', '/'))
-            .Order(StringComparer.OrdinalIgnoreCase).ToList() : [];
+        var scenes = WorldChunkPreparationService.ListStartupScenes(_contentRoot);
         _scene.ItemsSource = scenes;
         _scene.SelectedItem = scenes.Contains(_settings.StartupScene) ? _settings.StartupScene :
             currentScene is not null && scenes.Contains(currentScene) ? currentScene : scenes.FirstOrDefault();

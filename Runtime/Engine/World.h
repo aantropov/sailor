@@ -46,6 +46,10 @@ namespace Sailor
 		SAILOR_API GameObjectPtr Instantiate(
 			PrefabPtr prefab,
 			EPrefabInstanceIdPolicy idPolicy = EPrefabInstanceIdPolicy::PreserveAvailable);
+		SAILOR_API GameObjectPtr Instantiate(
+			PrefabPtr prefab,
+			EPrefabInstanceIdPolicy idPolicy,
+			bool bImmediateDependencies);
 		SAILOR_API GameObjectPtr Instantiate(std::string_view name = "Untitled");
 		SAILOR_API GameObjectPtr Instantiate(std::string_view name, const InstanceId& preferredInstanceId);
 		SAILOR_API void Destroy(GameObjectPtr object);

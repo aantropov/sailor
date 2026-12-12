@@ -286,7 +286,8 @@ glslFragment: |
         float lighting = max(0, dot(-light.instance[0].direction, normal));
         float shadow = CalculateDirectionalShadow(SHADOW_TYPE_PCF,
           shadowMapSampler, lightsMatrices.instance[0], vin.worldPosition,
-          geometricNormal, light.instance[0].shadowBias, 0);
+          geometricNormal, light.instance[0].shadowBias,
+          UsesHardDirectionalPcf(light.instance[0].activeCascadeCount), 0);
         outColor.xyz *= max(0.05, min(lighting, shadow));
     #endif
   }

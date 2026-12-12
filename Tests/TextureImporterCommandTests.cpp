@@ -28,14 +28,13 @@
 #include <thread>
 #include <utility>
 #include <string>
-#include <vector>
 
 using namespace Sailor;
 
 namespace Sailor::Tests
 {
 	void RequireWorkerUploadRefusal(const std::function<void()>& load, VkResult error, bool transfer = false);
-	void RequireTexturePixels(RHI::RHITexturePtr texture, const std::vector<uint32_t>& expected);
+	void RequireTexturePixels(RHI::RHITexturePtr texture, const TVector<uint32_t>& expected);
 	void RequireNoTransferSubmission(const std::function<void()>& record);
 }
 
@@ -392,7 +391,7 @@ namespace
 				texture->GetRHI() != image && texture->GetWidth() == 3 && texture->GetDecodedData().Num() == 12 &&
 				texture->GetDecodedData()[2] == 255 && !registry->IsAssetExpired(fixture.m_info),
 				"unchanged reload input must publish the replacement and acknowledge it only after successful native initialization");
-			Tests::RequireTexturePixels(texture->GetRHI(), std::vector<uint32_t>(3, 0xffff0000u));
+			Tests::RequireTexturePixels(texture->GetRHI(), TVector<uint32_t>(3, 0xffff0000u));
 			Tests::RequireTexturePixels(image, { 0xff0000ffu });
 			TexturePtr warm;
 			Require(importer->LoadTexture_Immediate(fixture.m_id, warm) && warm == texture &&
@@ -854,7 +853,7 @@ namespace
 		commands->EndCommandList(cmd);
 		Require(driver.SubmitCommandList_Immediate(cmd), "submit must succeed");
 
-		Tests::RequireTexturePixels(rhi, std::vector<uint32_t>(12, 0xff0000ffu));
+		Tests::RequireTexturePixels(rhi, TVector<uint32_t>(12, 0xff0000ffu));
 
 		Require(!importer->LoadCpuTexture(fileId), "CPU load must be rejected for RT");
 		TextureImporter::ByteCode cpuBytes;

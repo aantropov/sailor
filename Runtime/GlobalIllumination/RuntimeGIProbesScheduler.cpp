@@ -17,14 +17,14 @@ namespace Sailor
 	void RuntimeGIProbesService::Impl::StopWorkerTasks() noexcept
 	{
 		SAILOR_PROFILE_FUNCTION();
-		std::vector<Tasks::ITaskPtr> workerTasks;
+		TVector<Tasks::ITaskPtr> workerTasks;
 		{
 			const std::lock_guard<std::mutex> lock(m_mutex);
 			if (m_generation)
 			{
 				m_generation->m_cancel.store(true, std::memory_order_release);
 			}
-			workerTasks.swap(m_workerTasks);
+			workerTasks = std::move(m_workerTasks);
 			m_workerCount = 0u;
 		}
 		for (const Tasks::ITaskPtr& workerTask : workerTasks)
@@ -51,7 +51,7 @@ namespace Sailor
 			probeIndex = generation->m_warmingQueue.front();
 			generation->m_warmingQueue.pop_front();
 		}
-		else if (generation->m_initialCursor < generation->m_initialQueue.size())
+		else if (generation->m_initialCursor < generation->m_initialQueue.Num())
 		{
 			probeIndex = generation->m_initialQueue[generation->m_initialCursor++];
 		}
@@ -69,7 +69,7 @@ namespace Sailor
 
 	bool RuntimeGIProbesService::Impl::HasQueuedWork(const Generation& generation) noexcept
 	{
-		return !generation.m_warmingQueue.empty() || generation.m_initialCursor < generation.m_initialQueue.size() ||
+		return !generation.m_warmingQueue.empty() || generation.m_initialCursor < generation.m_initialQueue.Num() ||
 			   !generation.m_refinementQueue.empty();
 	}
 
@@ -121,10 +121,7 @@ namespace Sailor
 	void RuntimeGIProbesService::Impl::PumpWorkerTasks()
 	{
 		SAILOR_PROFILE_FUNCTION();
-		m_workerTasks.erase(std::remove_if(m_workerTasks.begin(),
-								m_workerTasks.end(),
-								[](const Tasks::ITaskPtr& task) { return !task || task->IsFinished(); }),
-			m_workerTasks.end());
+		m_workerTasks.RemoveAll([](const Tasks::ITaskPtr& task) { return !task || task->IsFinished(); });
 		const DispatchBatch dispatch = GetDispatchBatch();
 		if (!dispatch.m_generation || dispatch.m_workerCount == 0u)
 		{
@@ -138,12 +135,12 @@ namespace Sailor
 			return;
 		}
 
-		while (m_workerTasks.size() < dispatch.m_workerCount)
+		while (m_workerTasks.Num() < dispatch.m_workerCount)
 		{
 			const TSharedPtr<Generation> generation = dispatch.m_generation;
 			Tasks::ITaskPtr workerTask = Tasks::CreateTask(
 				"Runtime GI Probe Trace"_h, [this, generation]() { WorkerBatch(generation); }, EThreadType::GI);
-			m_workerTasks.push_back(workerTask);
+			m_workerTasks.Add(workerTask);
 			scheduler->Run(workerTask);
 		}
 	}

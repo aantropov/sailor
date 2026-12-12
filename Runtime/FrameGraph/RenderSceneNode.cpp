@@ -32,6 +32,20 @@ const TVector<StringHash>& RenderSceneNode::GetMsaaOutputs() const
 
 namespace
 {
+	bool IsMaterialInRenderQueue(const RHIMaterialPtr& material, size_t queueTagHash)
+	{
+		if (!material)
+		{
+			return false;
+		}
+		const auto tag = material->GetRenderState().GetTag();
+		if (queueTagHash == HashString("OpaqueAndMasked"))
+		{
+			return tag == HashString("Opaque") || tag == HashString("Masked");
+		}
+		return tag == queueTagHash;
+	}
+
 	RHIObjectMotionData ResolveMeshMotion(const RHISceneViewSnapshot& view,
 		const RHIVisibleSceneProxy& proxy, size_t meshIndex,
 		const RHIInstancedMeshGroup* group = nullptr, size_t instanceIndex = 0u)
@@ -53,7 +67,8 @@ namespace
 		}
 		batch = preparedMaterials.MakeBatch(prepared, mesh);
 		const auto* bindings = batch.GetMaterialBindingsRaw();
-		return bindings && !bindings->GetShaderBindings().IsEmpty();
+		// Some forward shaders use only shared pass data and have an empty material layout.
+		return bindings && (bindings->GetLayoutBindings().IsEmpty() || !bindings->GetShaderBindings().IsEmpty());
 	}
 
 	RenderSceneNode::PerInstanceData MakeInstanceData(
@@ -613,7 +628,7 @@ void RenderSceneNode::BuildStableArenas(const RHISceneViewSnapshot& sceneView,
 			sceneView.m_previousMotionFrame->m_mobilityRevisions[static_cast<size_t>(mobility)] : 0ull);
 		size_t arenaCacheSlot = Fnv1aOffsetBasis;
 		HashCombine(arenaCacheSlot, 0u, arenaPayloadIndex);
-		if (auto payload = m_pagedArenaCache.Find(arenaCacheSlot, payloadRevision, sceneView.m_frame))
+		if (auto payload = m_pagedArenaCache.Find(arenaCacheSlot, payloadRevision, sceneView.m_frame, &sceneState))
 		{
 			packet.UseSharedArenaPayload(mobility, std::move(payload));
 			continue;
@@ -675,7 +690,7 @@ void RenderSceneNode::BuildStableArenas(const RHISceneViewSnapshot& sceneView,
 				const auto& material = source->GetMaterials()[meshIndex];
 				const auto& mesh = source->m_meshes[meshIndex];
 				const bool bRelevantMaterial =
-					material && material->GetRenderState().GetTag() == queueTagHash;
+					IsMaterialInRenderQueue(material, queueTagHash);
 				if (!bRelevantMaterial)
 				{
 					continue;
@@ -708,7 +723,7 @@ void RenderSceneNode::BuildStableArenas(const RHISceneViewSnapshot& sceneView,
 					const auto& material = group.m_materials[meshIndex];
 					const auto& mesh = group.m_meshes[meshIndex];
 					const bool bRelevantMaterial =
-						material && material->GetRenderState().GetTag() == queueTagHash;
+						IsMaterialInRenderQueue(material, queueTagHash);
 					if (!bRelevantMaterial)
 					{
 						continue;
@@ -785,8 +800,7 @@ void RenderSceneNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 
 			const auto& material = source->GetMaterials()[i];
 
-			const bool bRelevantMaterial = material &&
-				material->GetRenderState().GetTag() == queueTagHash;
+			const bool bRelevantMaterial = IsMaterialInRenderQueue(material, queueTagHash);
 			if (!bRelevantMaterial)
 			{
 				continue;
@@ -888,8 +902,7 @@ void RenderSceneNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 
 				const auto& sourceMesh = group.m_meshes[meshIndex];
 				const auto& material = group.m_materials[meshIndex];
-				const bool bRelevantMaterial = material &&
-					material->GetRenderState().GetTag() == queueTagHash;
+				const bool bRelevantMaterial = IsMaterialInRenderQueue(material, queueTagHash);
 				if (!bRelevantMaterial)
 				{
 					continue;

@@ -267,21 +267,38 @@ static void SailorApplyMacWindowSizeOnMainThread(NSWindow* window, int32_t width
 	GlobalInput::QueueNativeEvent({ InputEvent::Type::Focus, 0.0f, 0.0f, 0, -1, false, {} });
 }
 
+- (void)updateSailorWindowGeometry:(NSWindow*)window
+{
+	if (!self.sailorWindow || App::IsEditorMode())
+	{
+		return;
+	}
+
+	self.sailorWindow->RecalculateWindowSize();
+	SailorUpdateMetalDrawableSize(window);
+}
+
 - (void)windowDidResize:(NSNotification*)notification
 {
-	if (!self.sailorWindow)
-	{
-		return;
-	}
+	[self updateSailorWindowGeometry:(NSWindow*)notification.object];
+}
 
-	if (App::IsEditorMode())
+- (void)windowDidEnterFullScreen:(NSNotification*)notification
+{
+	if (self.sailorWindow && !App::IsEditorMode())
 	{
-		return;
+		self.sailorWindow->SetFullscreen(true);
+		[self updateSailorWindowGeometry:(NSWindow*)notification.object];
 	}
+}
 
-	NSWindow* window = (NSWindow*)notification.object;
-	NSRect contentRect = [window.contentView bounds];
-	self.sailorWindow->ChangeWindowSize((int32_t)contentRect.size.width, (int32_t)contentRect.size.height, false);
+- (void)windowDidExitFullScreen:(NSNotification*)notification
+{
+	if (self.sailorWindow && !App::IsEditorMode())
+	{
+		self.sailorWindow->SetFullscreen(false);
+		[self updateSailorWindowGeometry:(NSWindow*)notification.object];
+	}
 }
 
 - (void)windowDidChangeBackingProperties:(NSNotification*)notification

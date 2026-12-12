@@ -1,4 +1,5 @@
 #include "Sailor.h"
+#include "Support/VulkanCapabilityOverrides.h"
 #include "AssetRegistry/AssetRegistry.h"
 #include "AssetRegistry/Shader/ShaderCompiler.h"
 #include "FrameGraph/BloomNode.h"
@@ -18,7 +19,6 @@
 #include <format>
 #include <iostream>
 #include <stdexcept>
-#include <vector>
 #include <glm/gtc/packing.hpp>
 
 using namespace Sailor;
@@ -53,6 +53,19 @@ namespace
 	{
 	public:
 		void Shaders(ShaderSetPtr histogram, ShaderSetPtr average) { m_pComputeHistogramShader = histogram; m_pComputeAverageShader = average; }
+		void ResetHistory()
+		{
+			m_bAverageLuminanceInitialized = false;
+		}
+		auto AverageDescriptor() const
+		{
+			return m_computeAverageShaderBindings->m_vulkan.m_descriptorSet;
+		}
+		auto HistogramDescriptor() const
+		{
+			return m_computeHistogramShaderBindings->m_vulkan.m_descriptorSet;
+		}
+
 	};
 
 	RHIRenderTargetPtr Texture(uint32_t side, uint32_t levels, EFormat format)
@@ -108,7 +121,7 @@ namespace
 	struct RecordedFrame
 	{
 		RHICommandListPtr m_command;
-		std::vector<std::pair<Readback, Readback>> m_images;
+		TVector<TPair<Readback, Readback>> m_images;
 		void Complete(std::string_view label)
 		{
 			Require(Renderer::GetDriver()->SubmitCommandList_Immediate(m_command), "post-processing commands must complete");
@@ -235,7 +248,7 @@ namespace
 			reference->Process(graph, frame.m_command, frame.m_command, scene);
 			node->Process(graph, frame.m_command, frame.m_command, scene);
 			for (uint32_t mip = 0; mip < target->GetMipLevels(); ++mip)
-				frame.m_images.emplace_back(Read(frame.m_command, target->GetMipLayer(mip)), Read(frame.m_command, referenceTarget->GetMipLayer(mip)));
+				frame.m_images.Emplace(Read(frame.m_command, target->GetMipLayer(mip)), Read(frame.m_command, referenceTarget->GetMipLayer(mip)));
 			Finish(frame);
 			if (index == 0)
 			{
@@ -248,10 +261,118 @@ namespace
 			if (index == 6) { pending = std::move(frame); continue; }
 			if (index == 7) pending.Complete("Bloom retained flight");
 			frame.Complete("Bloom frame " + std::to_string(index));
-			Require(frame.m_images[0].second.Read(0, 0) > 4.1f, "fresh Bloom reference must add visible energy");
+			Require(frame.m_images[0].Second().Read(0, 0) > 4.1f, "fresh Bloom reference must add visible energy");
 		}
 		std::cout << "Bloom resources named=" << named << " surface=" << surface
 			<< ": nine frames, all mip pixels, warm reuse, replacement, retained flights and Clear passed\n";
+	}
+
+	void TestExposureHistoryReset(ShaderSetPtr histogram, ShaderSetPtr averageShader)
+	{
+		auto& driver = Renderer::GetDriver();
+		auto commands = Renderer::GetDriverCommands();
+		auto graph = RHIFrameGraphPtr::Make();
+		auto node = TRefPtr<ExposureProbe>::Make();
+		auto output = Texture(1, 1, EFormat::R32_SFLOAT);
+		auto input = Texture(19, 1, EFormat::R16G16B16A16_SFLOAT);
+		float expected = 0.0f;
+		for (uint32_t phase = 0; phase < 4; ++phase)
+		{
+			if (phase == 2)
+			{
+				output = Texture(1, 1, EFormat::R32_SFLOAT);
+			}
+			if (phase == 3)
+			{
+				node->Clear();
+			}
+			node->Shaders(histogram, averageShader);
+			node->SetVec4("metering"_h, glm::vec4(0, 0, 1, 0));
+			node->SetVec4("adaptation"_h, glm::vec4(-16, 16, 1, 1));
+			auto referenceInput = Texture(19, 1, EFormat::R16G16B16A16_SFLOAT);
+			auto referenceOutput = Texture(1, 1, EFormat::R32_SFLOAT);
+			auto reference = TRefPtr<ExposureProbe>::Make();
+			reference->Shaders(histogram, averageShader);
+			reference->SetVec4("metering"_h, glm::vec4(0, 0, 1, 0));
+			reference->SetVec4("adaptation"_h, glm::vec4(-16, 16, 1000, 1000));
+			node->SetRHIResource("hdrColor"_h, input);
+			node->SetRHIResource("averageLuminance"_h, output);
+			reference->SetRHIResource("hdrColor"_h, referenceInput);
+			reference->SetRHIResource("averageLuminance"_h, referenceOutput);
+			RecordedFrame frame{ driver->CreateCommandList(false, ECommandListQueue::Graphics), {} };
+			commands->BeginCommandList(frame.m_command, true);
+			Clear(frame.m_command, input, glm::vec4(phase == 0 || phase == 3 ? 0.5f : 4.0f));
+			Clear(frame.m_command, referenceInput, glm::vec4(phase < 2 || phase == 3 ? 0.5f : 4.0f));
+			if (phase != 1)
+			{
+				// Plausible positive history would be retained at dt=0 without reset.
+				Clear(frame.m_command, output, glm::vec4(0.75f));
+			}
+			RHISceneViewSnapshot referenceScene;
+			referenceScene.m_deltaTime = 1.0f;
+			reference->Process(graph, frame.m_command, frame.m_command, referenceScene);
+			RHISceneViewSnapshot scene;
+			scene.m_deltaTime = 0.0f;
+			node->Process(graph, frame.m_command, frame.m_command, scene);
+			frame.m_images.Emplace(Read(frame.m_command, output), Read(frame.m_command, referenceOutput));
+			Finish(frame);
+			frame.Complete("Exposure zero-dt history phase " + std::to_string(phase));
+			expected = frame.m_images[0].Second().Read(0, 0);
+		}
+
+		#if defined(__APPLE__)
+		// Refuse the average dispatch while its resources and input remain resident.
+		// A retry must not interpret positive stale pixels as initialized history.
+		node->ResetHistory();
+		auto descriptor = node->AverageDescriptor();
+		Require(descriptor && descriptor->IsCompiled(), "exposure refusal needs a real native descriptor");
+		RecordedFrame refused{ driver->CreateCommandList(false, ECommandListQueue::Graphics), {} };
+		commands->BeginCommandList(refused.m_command, true);
+		Clear(refused.m_command, output, glm::vec4(0.75f));
+		auto histogramDescriptor = node->HistogramDescriptor();
+		const VkDescriptorSet retainedHistogramHandle = *histogramDescriptor->GetHandle();
+		const VkDescriptorSet retainedHandle = *descriptor->GetHandle();
+		*histogramDescriptor->GetHandle() = VK_NULL_HANDLE;
+		*descriptor->GetHandle() = VK_NULL_HANDLE;
+		try
+		{
+			RHISceneViewSnapshot scene;
+			scene.m_deltaTime = 0.0f;
+			Tests::VulkanDescriptorAllocationFailure failure;
+			const auto events = Tests::CaptureVulkanComputeInputs([&]()
+				{
+					failure = Tests::RefuseSecondVulkanDescriptorAllocation([&]()
+						{
+							node->Process(graph, refused.m_command, refused.m_command, scene);
+						});
+				});
+			Require(failure.m_failedLayout && std::count_if(events.begin(), events.end(), [](const auto& event)
+				{
+					return event.m_kind == Tests::VulkanComputeInputEvent::Kind::Dispatch;
+				}) == 1, "the native refusal must suppress only the first average dispatch");
+		}
+		catch (...)
+		{
+			*descriptor->GetHandle() = retainedHandle;
+			*histogramDescriptor->GetHandle() = retainedHistogramHandle;
+			throw;
+		}
+		*descriptor->GetHandle() = retainedHandle;
+		*histogramDescriptor->GetHandle() = retainedHistogramHandle;
+		Finish(refused);
+		refused.Complete("Exposure refused first average dispatch");
+		RecordedFrame retry{ driver->CreateCommandList(false, ECommandListQueue::Graphics), {} };
+		commands->BeginCommandList(retry.m_command, true);
+		RHISceneViewSnapshot scene;
+		scene.m_deltaTime = 0.0f;
+		node->Process(graph, retry.m_command, retry.m_command, scene);
+		auto actual = Read(retry.m_command, output);
+		Finish(retry);
+		retry.Complete("Exposure retry after refused first dispatch");
+		Require(std::isfinite(actual.Read(0, 0)) && std::abs(actual.Read(0, 0) - expected) < 0.002f,
+			"refusing the first average dispatch must not consume exposure history initialization");
+		#endif
+		std::cout << "Exposure history: positive stale first target, warm dt=0 retention, replacement, Clear and refused first dispatch retry passed\n";
 	}
 
 	void TestExposure(ShaderSetPtr histogram, ShaderSetPtr averageShader, bool named, bool surface)
@@ -295,12 +416,12 @@ namespace
 			scene.m_deltaTime = 1;
 			reference->Process(graph, frame.m_command, frame.m_command, scene);
 			node->Process(graph, frame.m_command, frame.m_command, scene);
-			frame.m_images.emplace_back(Read(frame.m_command, output), Read(frame.m_command, referenceOutput));
+			frame.m_images.Emplace(Read(frame.m_command, output), Read(frame.m_command, referenceOutput));
 			Finish(frame);
 			if (index == 3) { pending = std::move(frame); continue; }
 			if (index == 4) pending.Complete("Exposure retained flight");
 			frame.Complete("Exposure frame " + std::to_string(index));
-			Require(frame.m_images[0].second.Read(0, 0) > 0.1f, "fresh exposure reference must meter the HDR input");
+			Require(frame.m_images[0].Second().Read(0, 0) > 0.1f, "fresh exposure reference must meter the HDR input");
 		}
 		std::cout << "Exposure resources named=" << named << " surface=" << surface
 			<< ": six frames, replaced input/output, retained flights and Clear passed\n";
@@ -316,6 +437,8 @@ namespace Sailor::Tests
 		auto task = Tasks::CreateTaskWithResult<std::string>("Post-processing resource replacement"_h, [=]()
 		{
 			std::string failures;
+			try { TestExposureHistoryReset(histogram, average); }
+			catch (const std::exception& error) { failures += std::format("{}\n", error.what()); }
 			try { TestBloomThreshold(down); }
 			catch (const std::exception& error) { failures += std::format("{}\n", error.what()); }
 			for (bool named : { false, true })

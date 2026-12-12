@@ -3,7 +3,6 @@
 #include <iostream>
 #include <stdexcept>
 #include <unordered_set>
-#include <vector>
 
 using namespace Sailor;
 
@@ -54,20 +53,20 @@ namespace
 	void TestPendingTasksReturnHandlesDuringShutdown()
 	{
 		TaskLifetime lifetime;
-		std::vector<TWeakPtr<Tasks::ITask>> tasks;
+		TVector<TWeakPtr<Tasks::ITask>> tasks;
 		{
 			Tasks::Scheduler scheduler;
 			scheduler.AttachCurrentThreadAsMainThread();
 			for (EThreadType type : magic_enum::enum_values<EThreadType>())
 			{
 				auto task = TSharedPtr<PendingTask>::Make(scheduler, lifetime, type);
-				tasks.emplace_back(task);
+				tasks.Emplace(task);
 				scheduler.Run(task, false);
 			}
 			Require(lifetime.m_released == 0, "queued tasks must remain owned by the scheduler");
 		}
 		Require(lifetime.m_executed == 0, "shutdown must not execute blocked work");
-		Require(lifetime.m_released == tasks.size(), "shutdown must release every queued task");
+		Require(lifetime.m_released == tasks.Num(), "shutdown must release every queued task");
 		for (const auto& task : tasks)
 		{
 			Require(!task, "shutdown must not retain queued tasks");
@@ -97,7 +96,7 @@ namespace
 		constexpr size_t taskCount = 16385;
 		Tasks::Scheduler scheduler;
 		TaskLifetime lifetime;
-		std::vector<TSharedPtr<PendingTask>> tasks;
+		TVector<TSharedPtr<PendingTask>> tasks;
 		std::unordered_set<Tasks::TaskSyncBlock*> blocks;
 		for (size_t i = 0; i < taskCount; ++i)
 		{
@@ -105,15 +104,15 @@ namespace
 			auto& block = scheduler.GetTaskSyncBlock(*task);
 			Require(blocks.insert(&block).second, "live tasks must have distinct sync blocks beyond the old capacity");
 			Require(!block.m_bCompletionFlag, "new tasks must not inherit another task's completion");
-			tasks.emplace_back(std::move(task));
+			tasks.Emplace(std::move(task));
 		}
 
-		auto& first = scheduler.GetTaskSyncBlock(*tasks.front());
-		auto& last = scheduler.GetTaskSyncBlock(*tasks.back());
+		auto& first = scheduler.GetTaskSyncBlock(*tasks[0]);
+		auto& last = scheduler.GetTaskSyncBlock(**tasks.Last());
 		last.m_bCompletionFlag = true;
 		Require(!first.m_bCompletionFlag, "the overflow task must not complete the first task");
 		auto* releasedBlock = &last;
-		tasks.pop_back();
+		tasks.RemoveLast();
 		auto replacement = TSharedPtr<PendingTask>::Make(scheduler, lifetime, EThreadType::Worker);
 		auto& reusedBlock = scheduler.GetTaskSyncBlock(*replacement);
 		Require(&reusedBlock == releasedBlock, "the pool must reuse released blocks");

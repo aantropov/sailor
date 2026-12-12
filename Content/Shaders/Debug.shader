@@ -163,7 +163,7 @@ glslFragment: |
     float linearDepth = texture(linearDepthSampler, fragTexcoord).r;
     float shadowFarPlane = min(frame.cameraZNearZFar.y, sun.shadowDistance);
     float detailFraction = sun.shadowDetailDistance / max(shadowFarPlane, 0.0001);
-    const uint activeCascadeCount = clamp(sun.activeCascadeCount, 1u, uint(NUM_CSM_CASCADES));
+    const uint activeCascadeCount = clamp(DecodeDirectionalCascadeCount(sun.activeCascadeCount), 1u, uint(NUM_CSM_CASCADES));
     int layer = int(activeCascadeCount);
     for (int i = 0; i < int(activeCascadeCount); ++i)
     {

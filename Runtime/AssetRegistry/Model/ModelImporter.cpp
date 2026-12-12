@@ -558,4 +558,30 @@ void ModelImporter::CollectGarbage()
 		}
 		m_promises.Unlock(id);
 	}
+	CollectPendingUnloads();
+}
+
+bool ModelImporter::TryUnloadAsset(FileId uid, bool bForce)
+{
+	if (bForce)
+	{
+		Tasks::TaskPtr<ModelPtr> task;
+		if (m_promises.TryGet(uid, task) && task)
+		{
+			task->Wait();
+		}
+		ModelPtr model;
+		if (m_loadedModels.TryGet(uid, model) && model && model->IsStructurallyReady() &&
+			!model->IsReady() && !model->HasGpuInitializationFailed())
+		{
+			RHI::Renderer::GetDriver()->WaitIdle();
+		}
+	}
+	ModelPtr retired;
+	return TryUnloadCachedAsset(uid, bForce, m_promises, m_loadedModels,
+		[](const ModelPtr& model)
+		{
+			return model.GetNumRetainedReferences() == 1 &&
+				(!model->IsStructurallyReady() || model->IsReady() || model->HasGpuInitializationFailed());
+		}, retired);
 }

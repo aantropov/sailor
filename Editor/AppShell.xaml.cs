@@ -34,6 +34,12 @@ namespace SailorEditor
             BuildMenus();
         }
 
+        internal void Detach()
+        {
+            _workspaceUi.ProjectionChanged -= OnWorkspaceProjectionChanged;
+            (CurrentPage as MainPage)?.Detach();
+        }
+
         void OnWorkspaceProjectionChanged(object? sender, EventArgs e)
         {
             MainThread.BeginInvokeOnMainThread(() =>
@@ -112,6 +118,12 @@ namespace SailorEditor
 #if !MACCATALYST
             menus.Add(build);
 #endif
+#if !MACCATALYST
+            var tools = new MenuBarItem { Text = "Tools" };
+            tools.Add(CreateWorkspaceMenuItem("Prepare World Chunks…",
+                () => MauiProgram.GetService<WorldChunksWindowService>().ShowAsync()));
+            menus.Add(tools);
+#endif
             menus.Add(window);
             menus.Add(preferences);
 #if WINDOWS
@@ -172,8 +184,10 @@ namespace SailorEditor
         {
             var title = BuildWindowTitle(_workspaceUi.Projection);
             Title = title;
-            if (Application.Current?.Windows.FirstOrDefault() is { } window)
+            if (Window is { } window)
+            {
                 window.Title = title;
+            }
 #if MACCATALYST
             MacCatalystWindowChrome.SetTitle(title);
 #endif

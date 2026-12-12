@@ -9,6 +9,17 @@ const uint SHADOW_TYPE_EVSM = 2u;
 const uint INVALID_SHADOW_MAP_INDEX = 0xFFFFFFFFu;
 const uint SOFT_SHADOW_MAP_BIT = 0x80000000u;
 const uint SHADOW_MAP_INDEX_MASK = 0x7FFFFFFFu;
+const uint HARD_DIRECTIONAL_PCF_BIT = 0x80000000u;
+
+uint DecodeDirectionalCascadeCount(uint packedCount)
+{
+  return packedCount & ~HARD_DIRECTIONAL_PCF_BIT;
+}
+
+bool UsesHardDirectionalPcf(uint packedCount)
+{
+  return (packedCount & HARD_DIRECTIONAL_PCF_BIT) != 0u;
+}
 
 uint GetDirectionalCascadeShadowType(uint lightShadowType, int cascadeLayer)
 {
@@ -462,15 +473,69 @@ float LuminanceCzm(vec3 rgb)
     return dot(rgb, w);
 }
 
+float SampleDirectionalShadowDepth(
+  sampler2D shadowMap,
+  vec2 sampleUv,
+  vec2 receiverUv,
+  float receiverDepth,
+  vec2 receiverDepthGradient,
+  ivec2 mapSize,
+  vec2 texelSize)
+{
+  const ivec2 texel = ivec2(floor(sampleUv * vec2(mapSize)));
+  if(any(lessThan(texel, ivec2(0))) || any(greaterThanEqual(texel, mapSize)))
+  {
+    return 1.0f;
+  }
+  const vec2 texelCenterUv = (vec2(texel) + 0.5f) * texelSize;
+  const float depthAtTexel = receiverDepth +
+    dot(receiverDepthGradient, texelCenterUv - receiverUv);
+  const float shadowDepth = texelFetch(shadowMap, texel, 0).r;
+  return shadowDepth == 0.0f || depthAtTexel > shadowDepth ? 1.0f : 0.0f;
+}
+
+float FilterDirectionalShadowDepth(
+  sampler2D shadowMap,
+  vec2 sampleUv,
+  vec2 receiverUv,
+  float receiverDepth,
+  vec2 receiverDepthGradient,
+  ivec2 mapSize,
+  vec2 texelSize)
+{
+  // Filter comparison results, never stored depths. Point comparisons give a
+  // discontinuous PCF kernel when the receiver moves across a shadow texel.
+  const vec2 position = sampleUv * vec2(mapSize) - 0.5f;
+  const vec2 base = floor(position);
+  const vec2 weight = fract(position);
+  const vec2 uv = (base + 0.5f) * texelSize;
+  const float bottomLeft = SampleDirectionalShadowDepth(shadowMap,
+    uv, receiverUv, receiverDepth, receiverDepthGradient, mapSize, texelSize);
+  const float bottomRight = SampleDirectionalShadowDepth(shadowMap,
+    uv + vec2(texelSize.x, 0.0f), receiverUv, receiverDepth, receiverDepthGradient, mapSize, texelSize);
+  const float topLeft = SampleDirectionalShadowDepth(shadowMap,
+    uv + vec2(0.0f, texelSize.y), receiverUv, receiverDepth, receiverDepthGradient, mapSize, texelSize);
+  const float topRight = SampleDirectionalShadowDepth(shadowMap,
+    uv + texelSize, receiverUv, receiverDepth, receiverDepthGradient, mapSize, texelSize);
+  return mix(mix(bottomLeft, bottomRight, weight.x),
+    mix(topLeft, topRight, weight.x), weight.y);
+}
+
 float ManualPCF(
   sampler2D shadowMap,
   vec3 projCoords,
   float currentDepth,
-  vec2 receiverDepthGradient)
+  vec2 receiverDepthGradient,
+  bool hardFilter)
 {
    float shadow = 0.0;
    const ivec2 mapSize = textureSize(shadowMap, 0);
    const vec2 texelSize = 1.0 / vec2(mapSize);
+   if(hardFilter)
+   {
+     return SampleDirectionalShadowDepth(shadowMap, projCoords.xy, projCoords.xy,
+       currentDepth, receiverDepthGradient, mapSize, texelSize);
+   }
    int samples = 16; // Number of samples
    float radius = 2.0; // Radius of the kernel
 
@@ -490,24 +555,8 @@ float ManualPCF(
    {
        const vec2 offset = poissonDisk[i] * radius * texelSize;
        const vec2 sampleUv = projCoords.xy + offset;
-       if(any(lessThan(sampleUv, vec2(0.0f))) ||
-          any(greaterThan(sampleUv, vec2(1.0f))))
-       {
-           // A clamped depth lookup repeats the outer texel and creates a dark
-           // PCF rim at the cascade boundary. Outside the current projection
-           // there is no occluder represented by this map; the overlapping
-           // cascade supplies the valid shadow sample for this region.
-           shadow += 1.0f;
-           continue;
-       }
-
-       const ivec2 texel = clamp(ivec2(floor(sampleUv * vec2(mapSize))),
-         ivec2(0), mapSize - ivec2(1));
-       const vec2 texelCenterUv = (vec2(texel) + 0.5f) * texelSize;
-       const float receiverDepth = currentDepth +
-         dot(receiverDepthGradient, texelCenterUv - projCoords.xy);
-       const float pcfDepth = texelFetch(shadowMap, texel, 0).r;
-       shadow += pcfDepth == 0.0f || receiverDepth > pcfDepth ? 1.0 : 0.0;
+       shadow += FilterDirectionalShadowDepth(shadowMap, sampleUv, projCoords.xy,
+         currentDepth, receiverDepthGradient, mapSize, texelSize);
    }
 
    shadow /= float(samples);
@@ -795,7 +844,8 @@ float ShadowCalculation_Pcf(
   sampler2D shadowMap,
   vec4 fragPosLightSpace,
   vec2 receiverDepthGradient,
-  float receiverBiasScale)
+  float receiverBiasScale,
+  bool hardFilter)
 {
   vec3 projCoords = fragPosLightSpace.xyz / fragPosLightSpace.w;
   projCoords.xy = projCoords.xy * 0.5 + 0.5;
@@ -812,7 +862,7 @@ float ShadowCalculation_Pcf(
   const float currentDepth = projCoords.z +
     receiverBiasScale * PCF_DEPTH_QUANTIZATION;
   
-  float shadow = ManualPCF(shadowMap, projCoords, currentDepth, receiverDepthGradient);
+  float shadow = ManualPCF(shadowMap, projCoords, currentDepth, receiverDepthGradient, hardFilter);
   return shadow;  
 }
 
@@ -883,6 +933,7 @@ float CalculateDirectionalShadow(
   vec3 worldPosition,
   vec3 surfaceNormal,
   float receiverBiasScale,
+  bool hardPcf,
   int cascadeLayer)
 {
   if (shadowType == SHADOW_TYPE_NONE)
@@ -909,7 +960,8 @@ float CalculateDirectionalShadow(
     shadowMap,
     lightMatrix * vec4(worldPosition, 1.0f),
     CalculateShadowReceiverDepthGradient(lightMatrix, surfaceNormal),
-    receiverBiasScale);
+    receiverBiasScale,
+    hardPcf);
 }
 
 #if defined(FRAGMENT) && (defined(SSLR) || defined(SSLR_SURFACE))

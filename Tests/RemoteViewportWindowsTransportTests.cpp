@@ -3,7 +3,6 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <vector>
 
 #include "Submodules/EditorRemote/RemoteViewportWindowsTransport.h"
 #include "Support/ViewportBindingLifecycle.h"
@@ -38,7 +37,7 @@ namespace
 	public:
 		Failure CreateOrResizeSurface(const ViewportDescriptor& viewport, ConnectionEpoch epoch, SurfaceGeneration generation, WindowsViewportSurfaceState& inOutState) override
 		{
-			m_createCalls.push_back({ viewport.m_viewportId, epoch, generation });
+			m_createCalls.Add({ viewport.m_viewportId, epoch, generation });
 			if (!m_nextCreateFailure.IsOk())
 			{
 				m_lastFailure = m_nextCreateFailure;
@@ -58,7 +57,7 @@ namespace
 			inOutState.m_transport.m_width = viewport.m_width;
 			inOutState.m_transport.m_height = viewport.m_height;
 			inOutState.m_transport.m_pixelFormat = viewport.m_pixelFormat;
-			m_liveSurfaces.push_back(inOutState.m_key);
+			m_liveSurfaces.Add(inOutState.m_key);
 			if (std::exchange(m_invalidTransport, false)) inOutState.m_transport.m_width = 0;
 			if (std::exchange(m_mismatchedExtent, false)) ++inOutState.m_transport.m_width;
 			if (!m_nextCreatedFailure.IsOk())
@@ -72,7 +71,7 @@ namespace
 
 		Failure BeginFrame(WindowsViewportSurfaceState& state) override
 		{
-			m_beginCalls.push_back(state.m_key);
+			m_beginCalls.Add(state.m_key);
 			if (!m_nextBeginFailure.IsOk())
 			{
 				m_lastFailure = m_nextBeginFailure;
@@ -87,7 +86,7 @@ namespace
 
 		Failure ExportFrame(WindowsViewportSurfaceState& state, FramePacket& outFrame) override
 		{
-			m_exportCalls.push_back(state.m_key);
+			m_exportCalls.Add(state.m_key);
 			if (!m_nextExportFailure.IsOk())
 			{
 				m_lastFailure = m_nextExportFailure;
@@ -112,7 +111,7 @@ namespace
 
 		Failure ReleaseSurface(const WindowsViewportSurfaceState& state) override
 		{
-			m_releaseCalls.push_back(state.m_key);
+			m_releaseCalls.Add(state.m_key);
 			if (!m_nextReleaseFailure.IsOk())
 			{
 				m_lastFailure = m_nextReleaseFailure;
@@ -121,7 +120,7 @@ namespace
 				return failure;
 			}
 
-			std::erase(m_liveSurfaces, state.m_key);
+			m_liveSurfaces.Remove(state.m_key);
 			m_lastFailure = Failure::Ok();
 			return Failure::Ok();
 		}
@@ -131,14 +130,14 @@ namespace
 			return m_lastFailure;
 		}
 
-		std::vector<WindowsViewportSurfaceKey> m_createCalls{};
-		std::vector<WindowsViewportSurfaceKey> m_liveSurfaces{};
+		Sailor::TVector<WindowsViewportSurfaceKey> m_createCalls{};
+		Sailor::TVector<WindowsViewportSurfaceKey> m_liveSurfaces{};
 		Failure m_nextCreatedFailure = Failure::Ok();
 		bool m_invalidTransport = false;
 		bool m_mismatchedExtent = false;
-		std::vector<WindowsViewportSurfaceKey> m_beginCalls{};
-		std::vector<WindowsViewportSurfaceKey> m_exportCalls{};
-		std::vector<WindowsViewportSurfaceKey> m_releaseCalls{};
+		Sailor::TVector<WindowsViewportSurfaceKey> m_beginCalls{};
+		Sailor::TVector<WindowsViewportSurfaceKey> m_exportCalls{};
+		Sailor::TVector<WindowsViewportSurfaceKey> m_releaseCalls{};
 		Failure m_nextCreateFailure = Failure::Ok();
 		Failure m_nextBeginFailure = Failure::Ok();
 		Failure m_nextExportFailure = Failure::Ok();
@@ -171,7 +170,7 @@ namespace
 
 		Failure PresentFrame(ViewportId viewportId, const FramePacket& frame) override
 		{
-			m_presentCalls.push_back(frame);
+			m_presentCalls.Add(frame);
 			if (!m_nextPresentFailure.IsOk())
 			{
 				m_lastFailure = m_nextPresentFailure;
@@ -187,7 +186,7 @@ namespace
 
 		void ResetViewport(ViewportId viewportId) override
 		{
-			m_resets.push_back(viewportId);
+			m_resets.Add(viewportId);
 		}
 
 		Failure GetLastFailure() const override
@@ -200,8 +199,8 @@ namespace
 		TransportDescriptor m_importTransport{};
 		ConnectionEpoch m_importEpoch = 0;
 		SurfaceGeneration m_importGeneration = 0;
-		std::vector<FramePacket> m_presentCalls{};
-		std::vector<ViewportId> m_resets{};
+		Sailor::TVector<FramePacket> m_presentCalls{};
+		Sailor::TVector<ViewportId> m_resets{};
 		Failure m_nextImportFailure = Failure::Ok();
 		Failure m_nextPresentFailure = Failure::Ok();
 		Failure m_lastFailure = Failure::Ok();
@@ -241,7 +240,7 @@ namespace
 		TransportDescriptor transport{};
 		Require(backend.EnsureSurface(viewport, 7, 1, transport).IsOk(), "windows backend should create generation-one surface");
 		Require(transport.m_transportType == TransportType::WinSharedHandle, "backend should negotiate WinSharedHandle transport");
-		Require(!transport.m_nativeHandles.empty() && transport.m_nativeHandles.front().IsValid(), "transport should export a valid shared handle");
+		Require(!transport.m_nativeHandles.IsEmpty() && transport.m_nativeHandles[0].IsValid(), "transport should export a valid shared handle");
 		Require(backend.GetSurfaceCount() == 1, "backend should track one live surface after create");
 
 		FramePacket frame{};
@@ -299,19 +298,19 @@ namespace
 		provider.m_nextBeginFailure = Failure::FromDomain(ErrorDomain::Transport, 904, "copy pending");
 		Require(!backend.BeginFrame(viewport, 5, 1).IsOk(), "pending copy must fail begin");
 		FramePacket frame;
-		Require(!backend.ExportFrame(viewport, 5, 1, frame).IsOk() && provider.m_exportCalls.empty(),
+		Require(!backend.ExportFrame(viewport, 5, 1, frame).IsOk() && provider.m_exportCalls.IsEmpty(),
 			"an incomplete begin must not reach the provider export");
 		Require(backend.BeginFrame(viewport, 5, 1).IsOk(), "begin must retry the pending provider copy");
-		Require(backend.BeginFrame(viewport, 5, 1).IsOk() && provider.m_beginCalls.size() == 2u,
+		Require(backend.BeginFrame(viewport, 5, 1).IsOk() && provider.m_beginCalls.Num() == 2u,
 			"a prepared frame must not begin another provider copy before export");
 		provider.m_nextExportFailure = Failure::FromDomain(ErrorDomain::Transport, 905, "export failed");
 		Require(!backend.ExportFrame(viewport, 5, 1, frame).IsOk(), "export failure must reach the caller");
-		Require(backend.BeginFrame(viewport, 5, 1).IsOk() && provider.m_beginCalls.size() == 2u,
+		Require(backend.BeginFrame(viewport, 5, 1).IsOk() && provider.m_beginCalls.Num() == 2u,
 			"retry after export failure must reuse the prepared frame");
 		Require(backend.ExportFrame(viewport, 5, 1, frame).IsOk() && frame.m_frameIndex == 1u,
 			"only successful export may advance the frame index");
 		Require(!backend.ExportFrame(viewport, 5, 1, frame).IsOk(), "one begin permits only one successful export");
-		Require(backend.BeginFrame(viewport, 5, 1).IsOk() && provider.m_beginCalls.size() == 3u,
+		Require(backend.BeginFrame(viewport, 5, 1).IsOk() && provider.m_beginCalls.Num() == 3u,
 			"the next frame must begin a fresh provider copy");
 		Require(backend.ExportFrame(viewport, 5, 1, frame).IsOk() && frame.m_frameIndex == 2u,
 			"subsequent export must advance once");

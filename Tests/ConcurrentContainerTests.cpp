@@ -8,7 +8,6 @@
 #include <string>
 #include <thread>
 #include <type_traits>
-#include <vector>
 
 #include "Containers/ConcurrentMap.h"
 #include "Containers/ConcurrentSet.h"
@@ -64,21 +63,24 @@ namespace
 			for (uint32_t i = 0; i < 32; ++i) set.Insert(Key{ i });
 			for (uint32_t i = 0; i < 32; i += 3) set.Remove(Key{ i });
 			set.LockAll();
-			std::vector<uint32_t> forward;
-			for (const auto& key : set) forward.push_back(key.m_value);
-			std::vector<uint32_t> reverse;
+			TVector<uint32_t> forward;
+			for (const auto& key : set)
+			{
+				forward.Add(key.m_value);
+			}
+			TVector<uint32_t> reverse;
 			const auto& constSet = set;
 			for (auto it = std::make_reverse_iterator(constSet.end());
 				it != std::make_reverse_iterator(constSet.begin()); ++it)
 			{
-				reverse.push_back(it->m_value);
+				reverse.Add(it->m_value);
 			}
 			set.UnlockAll();
-			Require(forward.size() == set.Num() && reverse.size() == forward.size(),
+			Require(forward.Num() == set.Num() && reverse.Num() == forward.Num(),
 				"borrowed iteration must visit every live bucket entry exactly once");
-			for (size_t i = 0; i < forward.size(); ++i)
+			for (size_t i = 0; i < forward.Num(); ++i)
 			{
-				Require(forward[i] == reverse[reverse.size() - i - 1], "reverse iteration must cross empty buckets correctly");
+				Require(forward[i] == reverse[reverse.Num() - i - 1], "reverse iteration must cross empty buckets correctly");
 			}
 			set.Clear(requested);
 			set.Insert(Key{ 7 });
@@ -191,10 +193,10 @@ namespace
 		FillPastGrowthThreshold(set);
 		std::barrier startGrowth(2);
 		bool retained[2]{};
-		std::vector<std::jthread> workers;
+		TVector<std::jthread> workers;
 		for (size_t worker = 0; worker < 2; ++worker)
 		{
-			workers.emplace_back([&, worker]
+			workers.Emplace([&, worker]
 				{
 					const size_t stripe = worker + 2;
 					set.Lock(stripe);
@@ -255,10 +257,10 @@ namespace
 		TestMap<ERehashPolicy::Never> map(6);
 		std::barrier start(numWorkers);
 		std::atomic<bool> valid = true;
-		std::vector<std::jthread> workers;
+		TVector<std::jthread> workers;
 		for (uint32_t worker = 0; worker < numWorkers; ++worker)
 		{
-			workers.emplace_back([&, worker]
+			workers.Emplace([&, worker]
 				{
 					start.arrive_and_wait();
 					for (uint32_t i = 0; i < writes; ++i)
@@ -297,10 +299,10 @@ namespace
 		{
 			SetProbe set(3, policy);
 			std::barrier start(numWorkers);
-			std::vector<std::jthread> workers;
+			TVector<std::jthread> workers;
 			for (uint32_t worker = 0; worker < numWorkers; ++worker)
 			{
-				workers.emplace_back([&, worker]
+				workers.Emplace([&, worker]
 					{
 						start.arrive_and_wait();
 						for (uint32_t i = 0; i < writes; ++i)
@@ -417,10 +419,10 @@ namespace
 		const auto& retained = sharedHash.ToString();
 		std::atomic<bool> valid = true;
 		std::barrier start(4);
-		std::vector<std::jthread> writers;
+		TVector<std::jthread> writers;
 		for (uint32_t worker = 0; worker < 4; ++worker)
 		{
-			writers.emplace_back([&, worker]
+			writers.Emplace([&, worker]
 				{
 					start.arrive_and_wait();
 					for (uint32_t i = 0; i < 256; ++i)
@@ -488,10 +490,10 @@ namespace
 		map.Insert(counterKey, 0);
 		std::barrier start(numWorkers + 1);
 		std::atomic<bool> valid = true;
-		std::vector<std::jthread> workers;
+		TVector<std::jthread> workers;
 		for (uint32_t worker = 0; worker < numWorkers; ++worker)
 		{
-			workers.emplace_back([&, worker]
+			workers.Emplace([&, worker]
 				{
 					start.arrive_and_wait();
 					for (uint32_t i = 0; i < writes; ++i)

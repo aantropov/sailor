@@ -5534,10 +5534,11 @@ class RuntimeGIProbesSettings final : public ::google::protobuf::Message
   // accessors -------------------------------------------------------
   enum : int {
     kVersionFieldNumber = 1,
+    kBounceCountFieldNumber = 5,
     kIncludeSkyFieldNumber = 2,
     kIncludeEmissiveFieldNumber = 3,
     kIncludeDirectLightingFieldNumber = 4,
-    kBounceCountFieldNumber = 5,
+    kCameraRelativeFieldNumber = 11,
     kMinProbeSpacingFieldNumber = 6,
     kNormalBiasFieldNumber = 7,
     kViewBiasFieldNumber = 8,
@@ -5552,6 +5553,16 @@ class RuntimeGIProbesSettings final : public ::google::protobuf::Message
   private:
   ::uint32_t _internal_version() const;
   void _internal_set_version(::uint32_t value);
+
+  public:
+  // uint32 bounce_count = 5;
+  void clear_bounce_count() ;
+  ::uint32_t bounce_count() const;
+  void set_bounce_count(::uint32_t value);
+
+  private:
+  ::uint32_t _internal_bounce_count() const;
+  void _internal_set_bounce_count(::uint32_t value);
 
   public:
   // bool include_sky = 2;
@@ -5584,14 +5595,15 @@ class RuntimeGIProbesSettings final : public ::google::protobuf::Message
   void _internal_set_include_direct_lighting(bool value);
 
   public:
-  // uint32 bounce_count = 5;
-  void clear_bounce_count() ;
-  ::uint32_t bounce_count() const;
-  void set_bounce_count(::uint32_t value);
+  // optional bool camera_relative = 11;
+  bool has_camera_relative() const;
+  void clear_camera_relative() ;
+  bool camera_relative() const;
+  void set_camera_relative(bool value);
 
   private:
-  ::uint32_t _internal_bounce_count() const;
-  void _internal_set_bounce_count(::uint32_t value);
+  bool _internal_camera_relative() const;
+  void _internal_set_camera_relative(bool value);
 
   public:
   // float min_probe_spacing = 6;
@@ -5649,7 +5661,7 @@ class RuntimeGIProbesSettings final : public ::google::protobuf::Message
   class _Internal;
   friend class ::google::protobuf::internal::TcParser;
   static const ::google::protobuf::internal::TcParseTable<
-      4, 10, 0,
+      4, 11, 0,
       0, 2>
       _table_;
 
@@ -5667,17 +5679,19 @@ class RuntimeGIProbesSettings final : public ::google::protobuf::Message
     inline explicit Impl_(::google::protobuf::internal::InternalVisibility visibility,
                           ::google::protobuf::Arena* arena, const Impl_& from,
                           const RuntimeGIProbesSettings& from_msg);
+    ::google::protobuf::internal::HasBits<1> _has_bits_;
+    ::google::protobuf::internal::CachedSize _cached_size_;
     ::uint32_t version_;
+    ::uint32_t bounce_count_;
     bool include_sky_;
     bool include_emissive_;
     bool include_direct_lighting_;
-    ::uint32_t bounce_count_;
+    bool camera_relative_;
     float min_probe_spacing_;
     float normal_bias_;
     float view_bias_;
     float max_ray_distance_;
     float sun_angle_threshold_degrees_;
-    ::google::protobuf::internal::CachedSize _cached_size_;
     PROTOBUF_TSAN_DECLARE_MEMBER
   };
   union { Impl_ _impl_; };
@@ -33590,6 +33604,34 @@ inline float RuntimeGIProbesSettings::_internal_sun_angle_threshold_degrees() co
 inline void RuntimeGIProbesSettings::_internal_set_sun_angle_threshold_degrees(float value) {
   ::google::protobuf::internal::TSanWrite(&_impl_);
   _impl_.sun_angle_threshold_degrees_ = value;
+}
+
+// optional bool camera_relative = 11;
+inline bool RuntimeGIProbesSettings::has_camera_relative() const {
+  bool value = (_impl_._has_bits_[0] & 0x00000001u) != 0;
+  return value;
+}
+inline void RuntimeGIProbesSettings::clear_camera_relative() {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  _impl_.camera_relative_ = false;
+  _impl_._has_bits_[0] &= ~0x00000001u;
+}
+inline bool RuntimeGIProbesSettings::camera_relative() const {
+  // @@protoc_insertion_point(field_get:sailor.editor.v1.RuntimeGIProbesSettings.camera_relative)
+  return _internal_camera_relative();
+}
+inline void RuntimeGIProbesSettings::set_camera_relative(bool value) {
+  _internal_set_camera_relative(value);
+  _impl_._has_bits_[0] |= 0x00000001u;
+  // @@protoc_insertion_point(field_set:sailor.editor.v1.RuntimeGIProbesSettings.camera_relative)
+}
+inline bool RuntimeGIProbesSettings::_internal_camera_relative() const {
+  ::google::protobuf::internal::TSanRead(&_impl_);
+  return _impl_.camera_relative_;
+}
+inline void RuntimeGIProbesSettings::_internal_set_camera_relative(bool value) {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  _impl_.camera_relative_ = value;
 }
 
 // -------------------------------------------------------------------

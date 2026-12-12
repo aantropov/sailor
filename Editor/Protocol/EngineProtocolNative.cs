@@ -53,6 +53,10 @@ internal static class EngineProtocolNative
     const string EngineLibrary = "Sailor-" + Configuration + ".dll";
 #endif
 
+    [DllImport(EngineLibrary, ExactSpelling = true, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern nuint SailorSimplifyWorldChunk([Out] uint[] destination, [In] uint[] indices, nuint indexCount,
+        nint vertices, nuint vertexCount, nuint targetIndexCount, float error);
+
 #if LINUX
     [DllImport(EngineLibrary, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int SailorProtocolCopyLinuxViewportFrame(

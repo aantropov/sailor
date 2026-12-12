@@ -13,7 +13,6 @@
 #include <string>
 #include <string_view>
 #include <utility>
-#include <vector>
 
 #include "AssetRegistry/Prefab/PrefabImporter.h"
 #include "AssetRegistry/AssetRegistry.h"
@@ -171,7 +170,7 @@ namespace
 		YAML::Node root;
 		for (uint32_t temperature = 1000; temperature <= 40000; temperature += 100)
 		{
-			root["colors"].push_back(std::vector<float>{ float(temperature), 2, 0, 0, 0, color.r, color.g, color.b });
+			root["colors"].push_back(TVector<float>{ float(temperature), 2, 0, 0, 0, color.r, color.g, color.b });
 		}
 		return root;
 	}
@@ -235,10 +234,10 @@ namespace
 	void TestStarCatalogueColorsAndIndependentParses()
 	{
 		const auto catalogue = MakeStarCatalogue();
-		std::vector<std::future<void>> parses;
+		TVector<std::future<void>> parses;
 		for (uint32_t worker = 0; worker < 8; ++worker)
 		{
-			parses.push_back(std::async(std::launch::async, [&, worker]()
+			parses.Add(std::async(std::launch::async, [&, worker]()
 			{
 				const glm::vec3 color(0.125f * worker, 0.5f, 1.0f);
 				const std::string yaml = YAML::Dump(MakeStarColors(color));

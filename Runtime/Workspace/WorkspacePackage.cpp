@@ -1,5 +1,6 @@
 #include "Workspace/WorkspacePackage.h"
 #include "Core/JsonUtils.h"
+#include "Memory/UniquePtr.hpp"
 #include "Workspace/WorkspacePathEncoding.h"
 #include "Workspace/WorkspaceCacheContract.h"
 #include "AssetRegistry/Shader/ShaderCompiler.h"
@@ -10,7 +11,6 @@
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
-#include <memory>
 
 using namespace Sailor;
 using namespace Sailor::Workspace;
@@ -215,14 +215,17 @@ namespace
 	std::filesystem::path UserCacheRoot()
 	{
 #if defined(_WIN32)
-		wchar_t* local = nullptr;
 		size_t length = 0;
-		if (_wdupenv_s(&local, &length, L"LOCALAPPDATA") != 0)
+		if (_wgetenv_s(&length, nullptr, 0, L"LOCALAPPDATA") != 0 || length <= 1)
 		{
 			return {};
 		}
-		std::unique_ptr<wchar_t, decltype(&std::free)> owner(local, &std::free);
-		return local && length > 1 ? std::filesystem::path(local) : std::filesystem::path{};
+		auto local = TUniquePtr<wchar_t[]>::Make(length);
+		if (_wgetenv_s(&length, local.GetRawPtr(), length, L"LOCALAPPDATA") != 0 || length <= 1)
+		{
+			return {};
+		}
+		return std::filesystem::path(local.GetRawPtr());
 #else
 #if !defined(__APPLE__)
 		if (const char* xdg = std::getenv("XDG_CACHE_HOME"); xdg && *xdg)

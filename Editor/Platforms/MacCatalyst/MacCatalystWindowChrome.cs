@@ -23,17 +23,16 @@ namespace SailorEditor.Platforms.MacCatalyst
 
         static void Apply()
         {
-            foreach (var window in Application.Current?.Windows ?? [])
+            var window = Application.Current?.Windows.FirstOrDefault(candidate => candidate.Page is AppShell);
+            if (window is null)
             {
-                window.Title = currentTitle;
+                return;
             }
 
-            foreach (var scene in UIApplication.SharedApplication.ConnectedScenes)
+            window.Title = currentTitle;
+            if (window.Handler?.PlatformView is UIWindow { WindowScene: { } scene } && scene.Titlebar is { } titlebar)
             {
-                if (scene is not UIWindowScene windowScene || windowScene.Titlebar is not { } titlebar)
-                    continue;
-
-                windowScene.Title = currentTitle;
+                scene.Title = currentTitle;
                 titlebar.TitleVisibility = UITitlebarTitleVisibility.Visible;
                 titlebar.Toolbar = null;
             }

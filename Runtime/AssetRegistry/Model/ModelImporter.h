@@ -152,6 +152,7 @@ namespace Sailor
 		// task completes, while their GPU uploads may still be in flight.
 		SAILOR_API bool IsStructurallyReady() const;
 		SAILOR_API virtual bool IsReady() const override;
+		SAILOR_API bool HasGpuInitializationFailed() const;
 		SAILOR_API virtual ~Model() = default;
 
 		SAILOR_API const Math::AABB& GetBoundsAABB() const
@@ -218,7 +219,7 @@ namespace Sailor
 		friend class ModelImporter;
 	};
 
-	class ModelImporter final : public TSubmodule<ModelImporter>, public IAssetInfoHandlerListener, public IAssetFactory
+	class ModelImporter final : public TSubmodule<ModelImporter>, public IAssetInfoHandlerListener, public IUnloadableAssetFactory
 	{
 	  public:
 		struct MeshContext
@@ -266,6 +267,8 @@ namespace Sailor
 		SAILOR_API virtual void CollectGarbage() override;
 
 	  protected:
+
+		bool TryUnloadAsset(FileId uid, bool bForce) override;
 		SAILOR_API bool GenerateMaterialAssets(ModelAssetInfoPtr assetInfo);
 		FileId CreateTextureAsset(const std::string& filepath,
 			const std::string& sourceFilename,

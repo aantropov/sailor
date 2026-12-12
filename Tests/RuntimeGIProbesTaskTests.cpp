@@ -164,7 +164,7 @@ namespace
 		WaitBlocked(*oldSampler, workers);
 		const auto oldGeneration = Access::Generation(service);
 		const auto oldTasks = Access::Tasks(service);
-		Require(oldTasks.size() == workers && !service.GetPublishedData(),
+		Require(oldTasks.Num() == workers && !service.GetPublishedData(),
 			"the initial grid must have actual outstanding tasks and no premature publication");
 
 		auto replacement = TSharedPtr<GatedSampler>::Make(0u, glm::vec3(0, 0, 0.5f));

@@ -15,7 +15,6 @@ public partial class MainPage : ContentPage
     readonly WorkspaceUiService _workspaceUi;
     readonly McpEditorHostService _mcpHost;
     bool _workspaceUiInitialized;
-    bool _commandLineWorkspaceHandled;
 
 #if WINDOWS
     public void UpdateMenus()
@@ -31,10 +30,23 @@ public partial class MainPage : ContentPage
         _workspaceUi = MauiProgram.GetService<WorkspaceUiService>();
         _mcpHost = MauiProgram.GetService<McpEditorHostService>();
         InitializeComponent();
+        if (_shellHost.CurrentLayout is { } layout)
+        {
+            // The workspace survives a closed window. Recreate views with the new scene's handlers.
+            _shellHost.ApplyLayout(layout);
+            _workspaceUiInitialized = true;
+        }
         ShellLayoutHost.Host = _shellHost;
         _shellHost.PropertyChanged += OnShellHostPropertyChanged;
         _workspaceUi.ProjectionChanged += OnWorkspaceProjectionChanged;
         UpdateWindowTitle();
+    }
+
+    internal void Detach()
+    {
+        _shellHost.PropertyChanged -= OnShellHostPropertyChanged;
+        _workspaceUi.ProjectionChanged -= OnWorkspaceProjectionChanged;
+        ShellLayoutHost.Host = null;
     }
 
     protected override async void OnAppearing()
@@ -51,7 +63,6 @@ public partial class MainPage : ContentPage
                 Environment.GetCommandLineArgs());
             if (!string.IsNullOrWhiteSpace(manifestPath))
             {
-                _commandLineWorkspaceHandled = true;
                 await _workspaceUi.OpenWorkspaceAsync(manifestPath);
                 await LoadCommandLineWorldAsync(Environment.GetCommandLineArgs());
             }
@@ -59,11 +70,6 @@ public partial class MainPage : ContentPage
             {
                 await _workspaceUi.InitializeAsync();
             }
-        }
-
-        if (!_commandLineWorkspaceHandled)
-        {
-            _commandLineWorkspaceHandled = true;
         }
 
         if (!_mcpHost.Status.IsRunning)
@@ -122,8 +128,10 @@ public partial class MainPage : ContentPage
     {
         var title = BuildWindowTitle(_workspaceUi.Projection);
         Title = title;
-        if (Application.Current?.Windows.FirstOrDefault() is { } window)
+        if (Window is { } window)
+        {
             window.Title = title;
+        }
 #if MACCATALYST
         MacCatalystWindowChrome.SetTitle(title);
 #endif
@@ -152,21 +160,7 @@ public partial class MainPage : ContentPage
                 ? world
                 : Path.Combine(contentRoot, world));
         var assets = MauiProgram.GetService<AssetsService>();
-        var contentFolder = assets.Folders.FirstOrDefault(folder =>
-            string.Equals(
-                Path.GetFullPath(folder.FullPath),
-                Path.GetFullPath(contentRoot),
-                StringComparison.OrdinalIgnoreCase));
-        if (contentFolder is not null)
-            await assets.EnsureFolderLoadedAsync(contentFolder.Id);
-
-        var worldFile = assets.Assets.Values
-            .OfType<SailorEditor.ViewModels.WorldFile>()
-            .FirstOrDefault(asset => asset.Asset is not null &&
-                string.Equals(
-                    Path.GetFullPath(asset.Asset.FullName),
-                    worldPath,
-                    StringComparison.OrdinalIgnoreCase));
+        var worldFile = await assets.ResolveWorldAsync(worldPath);
         if (worldFile is null ||
             !await MauiProgram.GetService<WorldService>().LoadWorldAsync(worldFile))
         {

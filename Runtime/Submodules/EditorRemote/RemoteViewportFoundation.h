@@ -1,4 +1,5 @@
 #pragma once
+#include "Containers/Containers.h"
 
 #include <array>
 #include <atomic>
@@ -9,7 +10,6 @@
 #include <optional>
 #include <string>
 #include <variant>
-#include <vector>
 
 namespace Sailor::EditorRemote
 {
@@ -348,8 +348,8 @@ namespace Sailor::EditorRemote
 		PixelFormat m_pixelFormat = PixelFormat::Unknown;
 		uint32_t m_usageFlags = 0;
 		bool m_ready = false;
-		std::vector<WindowsSharedSurfaceHandle> m_nativeHandles{};
-		std::vector<MacIOSurfaceHandle> m_macSurfaces{};
+		TVector<WindowsSharedSurfaceHandle> m_nativeHandles{};
+		TVector<MacIOSurfaceHandle> m_macSurfaces{};
 
 		Failure Validate() const
 		{
@@ -361,11 +361,11 @@ namespace Sailor::EditorRemote
 			{
 				return Failure::FromDomain(ErrorDomain::Protocol, 1, "Transport descriptor requires protocol version, extents, and format");
 			}
-			if (m_transportType == TransportType::WinSharedHandle && (m_nativeHandles.empty() || !m_nativeHandles.front().IsValid()))
+			if (m_transportType == TransportType::WinSharedHandle && (m_nativeHandles.IsEmpty() || !m_nativeHandles[0].IsValid()))
 			{
 				return Failure::FromDomain(ErrorDomain::Protocol, 1, "Windows shared-handle transport requires at least one valid native handle");
 			}
-			if (m_transportType == TransportType::MacIOSurface && (m_macSurfaces.empty() || !m_macSurfaces.front().IsValid()))
+			if (m_transportType == TransportType::MacIOSurface && (m_macSurfaces.IsEmpty() || !m_macSurfaces[0].IsValid()))
 			{
 				return Failure::FromDomain(ErrorDomain::Protocol, 1, "Mac IOSurface transport requires at least one valid IOSurface handle");
 			}

@@ -7,7 +7,6 @@
 #include <cmath>
 #include <exception>
 #include <limits>
-#include <vector>
 
 #include <glm/gtc/packing.hpp>
 
@@ -413,7 +412,7 @@ bool Sailor::RHI::BuildGlobalIlluminationGpuLayout(
 		BvhBuilder builder(data);
 		builder.Build(0u, static_cast<uint32_t>(data.m_bricks.Num()));
 		outLayout.m_nodes = builder.TakeNodes();
-		std::vector<float> probeVisibilityMaxDistances(
+		TVector<float> probeVisibilityMaxDistances(
 			data.m_probes.Num(),
 			data.m_bakeSettings.m_maxRayDistance);
 		outLayout.m_bricks.Reserve(data.m_bricks.Num());

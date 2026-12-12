@@ -39,6 +39,9 @@ Create scenes, inspect components and materials, edit landscapes, work with
 prefabs, and build standalone games. Projects have their own content and C++
 logic modules, with build and reload tools in the editor.
 
+Use [Tools → Prepare World Chunks](Editor/Workspace/WorldChunks.md) to create
+a separate scene that streams static geometry as the camera moves.
+
 [![Sailor Editor — the Light Pavilion scene, Content browser and Atmosphere inspector](.github/media/editor-pavilion.jpg)](.github/media/editor-pavilion.jpg)
 
 ## More from Sailor

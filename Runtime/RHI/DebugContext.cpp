@@ -188,7 +188,8 @@ void DebugContext::DrawLightCascades(const glm::mat4& lightView, const glm::mat4
 		cascades.Emplace(std::move(cameraFrustum));
 	}
 
-	constexpr float zMult = 10.0f;
+	TVector<glm::mat4> projections;
+	ShadowPrepassNode::CalculateLightProjectionForCascades(lightView, cameraWorld, aspect, fovY, zNear, zFar, projections);
 
 	TVector<glm::vec4> colors{ glm::vec4(1.0f, 0.0f, 0.5f, 1.0f),
 		glm::vec4(0.7f, 0.6f, 0.5f, 1.0f),
@@ -201,11 +202,7 @@ void DebugContext::DrawLightCascades(const glm::mat4& lightView, const glm::mat4
 
 		DrawFrustum(cascadeFrustum, glm::vec4(0, 1, 0, 1), duration);
 
-		const glm::mat4 lightProjection = cascadeFrustum.CalculateOrthoMatrixByView(
-			lightView,
-			zMult,
-			glm::ivec2(graphicsProfile.GetShadowCascadeResolution(i)),
-			LightingECS::ShadowCasterDepthExtension);
+		const glm::mat4& lightProjection = projections[i];
 
 		// Create matrix and get all extents
 		const glm::mat4 lightViewProjection = lightProjection * lightView;

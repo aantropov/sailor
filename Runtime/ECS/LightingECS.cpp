@@ -215,9 +215,6 @@ void LightingECS::Tick(float deltaTime)
 	uint32_t directionalShadowLight = InvalidShadowMapIndex;
 	const size_t numGpuLightSlots = GetGpuLightSlotsCount(m_components.Num());
 	const auto& graphicsProfile = App::GetActiveGraphicsSettings();
-	const uint32_t cascadeCount = (std::clamp)(graphicsProfile.m_shadowCascadeCount, 1u, NumCascades);
-	const float shadowDistance = graphicsProfile.GetShadowDistance();
-	const float detailDistance = graphicsProfile.m_distantShadowDistance > 0.0f ? graphicsProfile.m_shadowDistance : 0.0f;
 	const LightData* unshadowedSkyLight = nullptr;
 	if (const auto sky = GetSky(); sky && sky->GetCloudsDimSun())
 	{
@@ -274,19 +271,31 @@ void LightingECS::Tick(float deltaTime)
 				effectiveShadowType = RHI::EShadowType::None;
 			}
 
+			uint32_t packedCascadeCount = (std::clamp)(graphicsProfile.m_shadowCascadeCount, 1u, NumCascades);
+			if (data.m_type == ELightType::Directional && data.m_shadowFilter == ELightShadowFilter::Hard)
+			{
+				constexpr uint32_t HardDirectionalPcfBit = 0x80000000u;
+				packedCascadeCount |= HardDirectionalPcfBit;
+			}
+			const float shadowDistance = graphicsProfile.GetShadowDistance();
+			const float shadowDetailDistance = shadowDistance > graphicsProfile.m_shadowDistance ?
+				graphicsProfile.m_shadowDistance : 0.0f;
 			const auto& previous = m_cpuLightsData[index];
-			const bool cascadesChanged = index == directionalShadowLight &&
-				(previous.m_shadowDistance != shadowDistance || previous.m_shadowDetailDistance != detailDistance ||
-				 previous.m_activeCascadeCount != cascadeCount || previous.m_shadowBias != graphicsProfile.m_shadowBias);
+
+			// The shadow maps follow the active profile even when neither the light
+			// nor its transform changed. Publish the same parameters for sampling.
 			if (data.m_bIsDirty || data.m_frameLastChange < ownerTransform.GetFrameLastChange() ||
-				previous.m_shadowType != static_cast<uint32_t>(effectiveShadowType) || cascadesChanged)
+				previous.m_shadowType != static_cast<uint32_t>(effectiveShadowType) ||
+				previous.m_activeCascadeCount != packedCascadeCount ||
+				previous.m_shadowBias != graphicsProfile.m_shadowBias ||
+				previous.m_shadowDistance != shadowDistance || previous.m_shadowDetailDistance != shadowDetailDistance)
 			{
 				shaderData.m_type = (uint32_t)data.m_type;
 				shaderData.m_shadowType = (uint32_t)effectiveShadowType;
-				shaderData.m_activeCascadeCount = cascadeCount;
+				shaderData.m_activeCascadeCount = packedCascadeCount;
 				shaderData.m_shadowBias = graphicsProfile.m_shadowBias;
 				shaderData.m_shadowDistance = shadowDistance;
-				shaderData.m_shadowDetailDistance = detailDistance;
+				shaderData.m_shadowDetailDistance = shadowDetailDistance;
 				shaderData.m_bounds = glm::vec3(data.m_radius);
 				shaderData.m_intensity = data.m_intensity;
 				shaderData.m_direction = glm::normalize(ownerTransform.GetForwardVector());
@@ -378,10 +387,22 @@ void LightingECS::GetLightsInFrustum(const Math::Frustum& frustum,
 
 			if (light.m_type != ELightType::Directional)
 			{
-				const float sphereRadius = (std::max)(light.m_radius, 0.01f);
+				const float radius = (std::max)(light.m_radius, 0.01f);
 				const glm::vec3 worldPosition = ownerTransform.GetWorldPosition();
+				Math::Sphere influence(worldPosition, radius);
+				if (light.m_type == ELightType::Spot && light.m_cutOff.y < 90.0f)
+				{
+					// Enclose the radius-limited cone so lights aimed away from the
+					// camera don't consume shadow passes or space in the atlas.
+					const float outerAngle = glm::radians(light.m_cutOff.y);
+					const float cosAngle = glm::cos(outerAngle);
+					const bool bNarrow = light.m_cutOff.y <= 45.0f;
+					const float center = bNarrow ? radius / (2.0f * cosAngle) : radius * cosAngle;
+					influence.m_center += glm::normalize(ownerTransform.GetForwardVector()) * center;
+					influence.m_radius = (bNarrow ? center : radius * glm::sin(outerAngle)) + 0.01f;
+				}
 
-				if (frustum.OverlapsSphere(Math::Sphere(worldPosition, sphereRadius)))
+				if (frustum.OverlapsSphere(influence))
 				{
 					// TODO: Sort by screen size, not by distance to camera
 					lightProxy.m_distanceToCamera = glm::length(worldPosition - glm::vec3(cameraTransform.m_position));

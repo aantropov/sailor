@@ -376,6 +376,20 @@ namespace
 			"invalid current data must fail without publishing a partial payload");
 	}
 
+	void TestEmptyPublicationRejectedWithoutBudgetUnderflow()
+	{
+		RuntimeGIProbesService service;
+		WarmGrid(service, MakeRequest());
+		auto pending = Access::Capture(service);
+		pending.m_snapshot->m_bricks.Clear();
+		pending.m_snapshot->m_probes.Clear();
+		const auto diagnostic = Access::Prepare(pending);
+		Require(!diagnostic.empty() && pending.m_uploadBytes == sizeof(RHI::RHIGlobalIlluminationGpuHeader),
+			"an invalid empty grid must be rejected without overflowing the upload byte calculation");
+		Access::Commit(service, pending, diagnostic);
+		Require(!service.GetPublishedData(), "an empty captured grid must never replace the published data");
+	}
+
 	uint64_t PackedUploadBytes(const GIProbesDataPtr& data)
 	{
 		RHI::RHIGlobalIlluminationGpuLayout layout;
@@ -397,6 +411,92 @@ namespace
 			layout.m_probes.Num() * sizeof(RHI::RHIGlobalIlluminationGpuProbe) +
 			coefficients.Num() * sizeof(RHI::RHIGlobalIlluminationGpuCoefficients) +
 			states.Num() * sizeof(RHI::RHIGlobalIlluminationGpuState);
+	}
+
+	void TestMovingGrid()
+	{
+		RuntimeGIProbesService service;
+		auto request = MakeRequest();
+		request.m_worldSettings.m_cameraRelative = true;
+		request.m_worldSettings.m_minProbeSpacing = 6.0f;
+		request.m_qualitySettings.m_targetSamplesPerProbe = 16;
+		request.m_geometryBounds.m_min = glm::vec3(-5000.0f);
+		request.m_geometryBounds.m_max = glm::vec3(5000.0f);
+		WarmGrid(service, request);
+		service.SetWorkAllowed(false);
+		service.Tick();
+		const auto first = service.GetPublishedData();
+		Require(first && first->m_bakeSettings.m_minProbeSpacing == 6.0f, "local grid preserves requested spacing");
+		request.m_priorityPosition.x += 6.0f;
+		std::string diagnostic;
+		Require(service.Start(request, diagnostic), diagnostic);
+		Require(service.GetStatus().m_readyProbeCount == 4, "one cell move preserves the four overlapping probes");
+		request.m_priorityPosition.x += 600.0f;
+		Require(service.Start(request, diagnostic), diagnostic);
+		Require(service.GetStatus().m_readyProbeCount == 0, "teleport must not reuse unrelated probes");
+	}
+
+	void TestFrustumLayout()
+	{
+		auto request = MakeRequest();
+		request.m_worldSettings.m_cameraRelative = true;
+		request.m_worldSettings.m_minProbeSpacing = 6;
+		request.m_qualitySettings.m_maxActiveProbes = 6144;
+		request.m_qualitySettings.m_targetSamplesPerProbe = 16;
+		request.m_geometryBounds.m_min = glm::vec3(-800, -120, -800);
+		request.m_geometryBounds.m_max = glm::vec3(800, 120, 800);
+		request.m_view.m_verticalFov = 55;
+		request.m_view.m_aspect = 1.6f;
+		request.m_view.m_far = 700;
+
+		RuntimeGIProbesService service;
+		service.SetWorkAllowed(false);
+		std::string diagnostic;
+		Require(service.Start(request, diagnostic), diagnostic);
+		service.SetWorkAllowed(true);
+		const uint32_t count = service.GetStatus().m_activeProbeCount;
+		Require(count > 1024 && count <= 6144, "adaptive grid respects the expanded probe budget");
+		for (uint32_t i = 0; i < count; ++i)
+		{
+			auto job = Access::TakeJob(service);
+			Access::CompleteJob(service, job);
+		}
+		service.SetWorkAllowed(false);
+		service.Tick();
+		auto data = service.GetPublishedData();
+		Require(data && data->m_bricks.Num() > 1u && PackedUploadBytes(data) == service.GetStatus().m_publishedBytes,
+			"all visible bricks must publish with accurate BVH byte accounting");
+		auto spacingAt = [](const GIProbesData& data, glm::vec3 p)
+		{
+			for (const auto& b : data.m_bricks)
+			{
+				if (glm::all(glm::greaterThanEqual(p, b.m_min)) && glm::all(glm::lessThanEqual(p, b.m_max)))
+					return (b.m_max.x - b.m_min.x) / (b.m_probeCounts.x - 1);
+			}
+			return 0.f;
+		};
+		Require(spacingAt(*data, {0,0,-4}) == 6.f, "near receivers must keep six metre spacing");
+		for (float z : {-25.f, -90.f, -300.f, -650.f})
+		{
+			for (float x : {-.7f, 0.f, .7f})
+				Require(spacingAt(*data, {z*x, 1.f, z}) > 0, "frustum center and sides must stay covered");
+		}
+		Require(spacingAt(*data, {0,0,-650}) > 6.f && spacingAt(*data, {0,0,650}) == 0.f,
+			"distant visible geometry uses coarse probes and distant rear geometry is excluded");
+		request.m_view.m_rotation = glm::angleAxis(glm::radians(180.f), glm::vec3(0,1,0));
+		Require(service.Start(request, diagnostic), diagnostic);
+		const auto turned = service.GetStatus();
+		Require(turned.m_readyProbeCount > 0 && turned.m_readyProbeCount < turned.m_activeProbeCount,
+			"turning at a fixed position must reuse common bricks and trace newly visible ones");
+		service.SetWorkAllowed(true);
+		for (uint32_t i = turned.m_readyProbeCount; i < turned.m_activeProbeCount; ++i)
+		{
+			auto job = Access::TakeJob(service);
+			Access::CompleteJob(service, job);
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(20));
+		auto publication = Access::Capture(service);
+		Require(spacingAt(*publication.m_snapshot, {0,0,650}) > 0.f, "turning the camera must cover the new view");
 	}
 
 	void TestPackedPublicationBudget()
@@ -436,6 +536,9 @@ int main()
 		TestOutOfOrderPublication();
 		TestReplacedAndDisabledPublication();
 		TestFailedPublication();
+		TestEmptyPublicationRejectedWithoutBudgetUnderflow();
+		TestMovingGrid();
+		TestFrustumLayout();
 		TestPackedPublicationBudget();
 		TestWorkAndPublicationProgress();
 		std::cout << "Runtime GI publication tests passed\n";

@@ -10,7 +10,6 @@
 #include <random>
 #include <stdexcept>
 #include <string_view>
-#include <vector>
 
 using namespace Sailor;
 using namespace Sailor::RHI;
@@ -32,15 +31,15 @@ namespace
 		}
 	}
 
-	GIProbesData MakeVolume(const std::vector<Brick>& bricks)
+	GIProbesData MakeVolume(const TVector<Brick>& bricks)
 	{
 		GIProbesData data;
 		data.m_stateName = "Adaptive neighbors";
 		data.m_bakerVersion = std::string(GIProbesCurrentBakerVersion);
 		data.m_volumeMin = glm::vec3((std::numeric_limits<float>::max)());
 		data.m_volumeMax = glm::vec3((std::numeric_limits<float>::lowest)());
-		data.m_bricks.Reserve(bricks.size());
-		data.m_probes.Reserve(bricks.size() * 8);
+		data.m_bricks.Reserve(bricks.Num());
+		data.m_probes.Reserve(bricks.Num() * 8);
 		for (const auto& bounds : bricks)
 		{
 			GIProbeBrick brick;
@@ -65,11 +64,11 @@ namespace
 		return data;
 	}
 
-	uint32_t ReferenceMask(const std::vector<Brick>& bricks, size_t source)
+	uint32_t ReferenceMask(const TVector<Brick>& bricks, size_t source)
 	{
 		const auto& a = bricks[source];
 		uint32_t mask = 0;
-		for (size_t index = 0; index < bricks.size(); ++index)
+		for (size_t index = 0; index < bricks.Num(); ++index)
 		{
 			const auto& b = bricks[index];
 			if (index == source || a.m_level == b.m_level)
@@ -112,15 +111,15 @@ namespace
 			GlobalIlluminationBrickAdaptiveFaceMask) >> GlobalIlluminationBrickAdaptiveFaceShift;
 	}
 
-	RHIGlobalIlluminationGpuLayout Check(const std::vector<Brick>& bricks)
+	RHIGlobalIlluminationGpuLayout Check(const TVector<Brick>& bricks)
 	{
 		const auto data = MakeVolume(bricks);
 		RHIGlobalIlluminationGpuLayout layout;
 		std::string diagnostic;
 		Require(BuildGlobalIlluminationGpuLayout(data, layout, diagnostic), diagnostic);
-		Require(layout.m_bricks.Num() == bricks.size() && layout.m_nodes.Num() == bricks.size() * 2 - 1,
+		Require(layout.m_bricks.Num() == bricks.Num() && layout.m_nodes.Num() == bricks.Num() * 2 - 1,
 			"packing must retain every brick and its BVH leaf");
-		for (size_t index = 0; index < bricks.size(); ++index)
+		for (size_t index = 0; index < bricks.Num(); ++index)
 		{
 			Require(Mask(layout, index) == ReferenceMask(bricks, index),
 				"adaptive face mask differs from the all-pairs reference at brick " + std::to_string(index));
@@ -160,9 +159,9 @@ namespace
 			"broad-phase tolerance must include the neighbor's coordinate magnitude");
 	}
 
-	std::vector<Brick> MakeAdaptiveGrid(uint32_t side)
+	TVector<Brick> MakeAdaptiveGrid(uint32_t side)
 	{
-		std::vector<Brick> bricks;
+		TVector<Brick> bricks;
 		for (uint32_t z = 0; z < side; ++z)
 		{
 			for (uint32_t y = 0; y < side; ++y)
@@ -172,13 +171,13 @@ namespace
 					const glm::vec3 origin(x, y, z);
 					if ((x + y * 2 + z * 3) % 5 != 0)
 					{
-						bricks.push_back({origin, origin + 1.0f, 0});
+						bricks.Add({origin, origin + 1.0f, 0});
 						continue;
 					}
 					for (uint32_t child = 0; child < 8; ++child)
 					{
 						const glm::vec3 childMin = origin + glm::vec3(child & 1, (child >> 1) & 1, child >> 2) * 0.5f;
-						bricks.push_back({childMin, childMin + 0.5f, 1});
+						bricks.Add({childMin, childMin + 0.5f, 1});
 					}
 				}
 			}
