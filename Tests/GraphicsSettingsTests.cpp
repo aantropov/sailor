@@ -341,9 +341,9 @@ graphics:
 		signedValue["graphics"]["presets"]["High"]["textureStreamingHysteresisMiB"] = 768;
 		Require(!ParseProjectGraphicsSettings(YAML::Dump(signedValue)).IsLoaded(),
 			"hysteresis must leave a positive working set");
-		auto small = signedValue["graphics"]["presets"]["High"];
-		small["textureStreamingBudgetMiB"] = 32;
-		small.remove("textureStreamingHysteresisMiB");
+		auto smallProfile = signedValue["graphics"]["presets"]["High"];
+		smallProfile["textureStreamingBudgetMiB"] = 32;
+		smallProfile.remove("textureStreamingHysteresisMiB");
 		const auto smallBudget = ParseProjectGraphicsSettings(YAML::Dump(signedValue));
 		Require(smallBudget.IsLoaded() && smallBudget.m_settings.GetProfile(EGraphicsQuality::High).m_textureStreamingHysteresisMiB == 0,
 			"an omitted hysteresis must not invalidate small budgets");

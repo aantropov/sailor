@@ -500,16 +500,16 @@ namespace
 		TVector<State*> retained{ &cold };
 		Plan(retained, 1, 0, 10.0, trimming);
 		Require(cold.m_targetMip == cold.MipForSize(1), "an impossible budget must still preserve real texels");
-		State small{ 8, 1024, 1024, 5, 0, 0, 1.0 };
-		State large{ 9, 1024, 1024, 3, 0, 128 };
-		TVector<State*> previews{ &small, &large };
-		const auto tight = small.Bytes(5) + large.Bytes(4);
+		State smallPreview{ 8, 1024, 1024, 5, 0, 0, 1.0 };
+		State largePreview{ 9, 1024, 1024, 3, 0, 128 };
+		TVector<State*> previews{ &smallPreview, &largePreview };
+		const auto tight = smallPreview.Bytes(5) + largePreview.Bytes(4);
 		Plan(previews, tight, 0, 10.0, trimming);
-		Require(small.m_targetMip == 5 && large.m_targetMip == 4,
+		Require(smallPreview.m_targetMip == 5 && largePreview.m_targetMip == 4,
 			"a 32px tail must survive when reducing a 128px preview to 64px is sufficient");
-		large.SetResident(4, large.Bytes(4));
+		largePreview.SetResident(4, largePreview.Bytes(4));
 		Plan(previews, tight, 0, 10.1, trimming);
-		Require(small.m_targetMip == 5 && large.m_targetMip == 4, "repeated sampling must not erode the smaller tail");
+		Require(smallPreview.m_targetMip == 5 && largePreview.m_targetMip == 4, "repeated sampling must not erode the smaller tail");
 		State mip{ 5, 2048, 512, 4, 0, 1800 };
 		TVector<State*> one{ &mip };
 		Plan(one, 16 * MiB, MiB, 11.0, trimming);
