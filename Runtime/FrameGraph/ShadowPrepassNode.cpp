@@ -850,8 +850,14 @@ void ShadowPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 	{
 		auto shaderFileId = App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr("Shaders/Blur.shader");
 		auto compiler = App::GetSubmodule<ShaderCompiler>();
-		compiler->LoadShader(shaderFileId->GetFileId(), m_pBlurVerticalShader, { "VERTICAL", "EVSM" });
-		compiler->LoadShader(shaderFileId->GetFileId(), m_pBlurHorizontalShader, { "HORIZONTAL", "EVSM" });
+		if (!m_pBlurVerticalShader || !m_pBlurVerticalShader->IsReady())
+		{
+			compiler->LoadShader(shaderFileId->GetFileId(), m_pBlurVerticalShader, { "VERTICAL", "EVSM" });
+		}
+		if (!m_pBlurHorizontalShader || !m_pBlurHorizontalShader->IsReady())
+		{
+			compiler->LoadShader(shaderFileId->GetFileId(), m_pBlurHorizontalShader, { "HORIZONTAL", "EVSM" });
+		}
 		const bool bVerticalReady = m_pBlurVerticalShader && m_pBlurVerticalShader->IsReady();
 		const bool bHorizontalReady = m_pBlurHorizontalShader && m_pBlurHorizontalShader->IsReady();
 

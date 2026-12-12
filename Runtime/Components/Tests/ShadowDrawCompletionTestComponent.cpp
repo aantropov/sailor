@@ -931,11 +931,29 @@ namespace
 				(i && view == resources->m_activeShadowViews[i - 1u])) return "dependency view identities or one-caster packets are incorrect";
 		}
 		if (resources->m_activeShadowViews[0]->m_packet.GetGroups()[0].m_batch.m_textureBindings != warm.m_textureBindings) return "D packet does not use retained native TexA";
-		if (auto error = Record(node, state.m_graph, snapshot, 4u, { false, false, true }); !error.empty()) return "full fallback dependency: " + error;
+		// Keep the last complete bindings alive, but never render stale alpha into a new cascade.
+		auto readback = Renderer::GetDriver()->CreateBuffer(
+			64u * sizeof(uint16_t), EBufferUsageBit::BufferTransferDst_Bit, HostMemory);
+		if (auto error = Record(node, state.m_graph, snapshot, 2u, { false, false, true }, readback); !error.empty())
+		{
+			return "incomplete fallback dependency: " + error;
+		}
+		const auto* pixels = static_cast<const uint16_t*>(readback->GetPointer());
+		if (!std::all_of(pixels, pixels + 64u, [](uint16_t value) { return value == 0u; }))
+		{
+			return "incomplete shadow payload did not clear the stale depth";
+		}
 		restore.Restore();
 		Prepare(node, state.m_graph, snapshot);
 		if (!Tokens(snapshot, { true, true, true }) || !CompleteEntry(*node.Entry(state.m_index), state.m_sourceB)) return "fallback retry failed to prepare current TexB";
-		if (auto error = Record(node, state.m_graph, snapshot, 4u, { true, true, true }); !error.empty()) return "fallback retry: " + error;
+		if (auto error = Record(node, state.m_graph, snapshot, 4u, { true, true, true }, readback); !error.empty())
+		{
+			return "fallback retry: " + error;
+		}
+		if (!std::all_of(pixels, pixels + 64u, [](uint16_t value) { return value > 0u; }))
+		{
+			return "successful retry did not restore the caster depth";
+		}
 		Prepare(node, state.m_graph, snapshot);
 		if (auto error = FreshRequest(node, snapshot, state.m_index); !error.empty()) return error;
 		if (!Tokens(snapshot, { true, true, true })) return "late dependency rejection did not start from successful Prepare";
@@ -1219,7 +1237,7 @@ void ShadowDrawCompletionTestComponent::Tick(float)
 	}
 	if (!error.empty()) { MarkFailed(error); return; }
 #if defined(__APPLE__)
-	AddJournalEvent("ShadowDrawCompletionEvidence", "Real Lighting A/B/C/D: late rejected recording retracts payload success, identical C retries, D reuses; real TexA-to-TexB reload produced Prepare-false drawable fallback D/O/N: 4 runs/candidates and false/true/true -> false/false/true; late dependency rejection: 2 draws, corrected retry: 4");
+	AddJournalEvent("ShadowDrawCompletionEvidence", "Incomplete texture reload retained the previous bindings and cleared all 64 depth pixels. Two draws ran with the rejected dependency. The retry restored all 64 depths and recorded four draws.");
 #else
 	AddJournalEvent("ShadowDrawCompletionEvidence", "Dense-cache Lighting/dependency failures are macOS-only and were not executed with this platform's global sampler set");
 #endif
