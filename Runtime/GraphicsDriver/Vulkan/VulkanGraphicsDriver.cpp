@@ -520,7 +520,7 @@ uint32_t VulkanGraphicsDriver::BeginGpuTimestamp(
 	RHI::RHICommandListPtr commandList,
 	StringHash name)
 {
-	if (!m_bIsTrackingGpu ||
+	if (s_gpuTrackingDriver != this ||
 		m_activeGpuFrameTimeQuerySlot ==
 			RHI::TGpuFrameTimeQueryRing<NumGpuFrameTimeQuerySlots>::InvalidSlot ||
 		m_gpuFrameTimeQueryPool == VK_NULL_HANDLE ||
@@ -562,7 +562,7 @@ void VulkanGraphicsDriver::EndGpuTimestamp(
 	uint32_t query)
 {
 	if (query == RHI::InvalidGpuTimestampQuery ||
-		!m_bIsTrackingGpu ||
+		s_gpuTrackingDriver != this ||
 		m_activeGpuFrameTimeQuerySlot ==
 			RHI::TGpuFrameTimeQueryRing<NumGpuFrameTimeQuerySlots>::InvalidSlot ||
 		query >= m_gpuTimingScopeCounts[m_activeGpuFrameTimeQuerySlot] ||
@@ -1310,7 +1310,7 @@ bool VulkanGraphicsDriver::CopyBuffer_Immediate(RHI::RHIBufferPtr src, RHI::RHIB
 
 void VulkanGraphicsDriver::RestoreImageBarriers(RHI::RHICommandListPtr cmd)
 {
-	if (m_bIsTrackingGpu)
+	if (s_gpuTrackingDriver == this)
 	{
 		for (const auto& entry : cmd->m_vulkan.m_commandBuffer->GetImageBarriers())
 		{
@@ -3038,7 +3038,7 @@ void VulkanGraphicsDriver::PushConstants(RHI::RHICommandListPtr cmd, RHI::RHIMat
 
 void VulkanGraphicsDriver::GenerateMipMaps(RHI::RHICommandListPtr cmd, RHI::RHITexturePtr target)
 {
-	if (m_bIsTrackingGpu && cmd->m_vulkan.m_commandBuffer->GetImageBarriers().ContainsKey(*target->m_vulkan.m_image))
+	if (s_gpuTrackingDriver == this && cmd->m_vulkan.m_commandBuffer->GetImageBarriers().ContainsKey(*target->m_vulkan.m_image))
 	{
 		m_lastFrameGpuStats.m_barriers[target][RHI::EImageLayout::TransferDstOptimal]++;
 	}
@@ -3092,7 +3092,7 @@ void VulkanGraphicsDriver::ImageMemoryBarrier(RHI::RHICommandListPtr cmd, RHI::R
 
 void VulkanGraphicsDriver::ImageMemoryBarrier(RHI::RHICommandListPtr cmd, RHI::RHITexturePtr image, RHI::EImageLayout newLayout)
 {
-	if (m_bIsTrackingGpu)
+	if (s_gpuTrackingDriver == this)
 	{
 		m_lastFrameGpuStats.m_barriers[image][newLayout]++;
 	}
@@ -3103,7 +3103,7 @@ void VulkanGraphicsDriver::ImageMemoryBarrier(RHI::RHICommandListPtr cmd, RHI::R
 void VulkanGraphicsDriver::ImageMemoryBarrierForComputeSampling(RHI::RHICommandListPtr cmd, RHI::RHITexturePtr image)
 {
 	constexpr RHI::EImageLayout newLayout = RHI::EImageLayout::ShaderReadOnlyOptimal;
-	if (m_bIsTrackingGpu)
+	if (s_gpuTrackingDriver == this)
 	{
 		m_lastFrameGpuStats.m_barriers[image][newLayout]++;
 	}
@@ -4233,13 +4233,17 @@ void VulkanGraphicsDriver::CollectGarbage_RenderThread()
 bool VulkanGraphicsDriver::StartGpuTracking()
 {
 	m_lastFrameGpuStats.m_barriers.Clear();
-	m_bIsTrackingGpu = true;
+	s_gpuTrackingDriver = this;
 	return m_activeGpuFrameTimeQuerySlot !=
 		RHI::TGpuFrameTimeQueryRing<NumGpuFrameTimeQuerySlots>::InvalidSlot;
 }
 
 RHI::GpuStats VulkanGraphicsDriver::FinishGpuTracking()
 {
-	m_bIsTrackingGpu = false;
+	if (s_gpuTrackingDriver != this)
+	{
+		return {};
+	}
+	s_gpuTrackingDriver = nullptr;
 	return std::move(m_lastFrameGpuStats);
 }

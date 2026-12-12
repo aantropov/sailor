@@ -7168,8 +7168,24 @@ frame: []
 		}
 		Require(driver->BeginGpuFrameTimeQuery(1) && driver->StartGpuTracking(),
 			"GPU timing fixture requires native timestamp queries");
+		// A simultaneous upload records its own commands while the render thread
+		// owns the frame. Neither its barriers nor its timestamps belong to the frame.
+		auto upload = Tasks::CreateTaskWithResult<uint32_t>("Independent RHI recording"_h, [&]()
+			{
+				auto cmd = driver->CreateCommandList(false, ECommandListQueue::Graphics);
+				commands->BeginCommandList(cmd, true);
+				const auto query = commands->BeginGpuTimestamp(cmd, "Outside frame"_h);
+				commands->ImageMemoryBarrier(cmd, driver->GetDefaultTexture(), EImageLayout::TransferSrcOptimal);
+				commands->EndGpuTimestamp(cmd, query);
+				commands->EndCommandList(cmd);
+				cmd->m_vulkan.m_commandBuffer->Reset();
+				return query;
+			}, EThreadType::RHI);
+		upload->Run();
+		upload->Wait();
 		auto command = driver->CreateCommandList(false, ECommandListQueue::Graphics);
 		commands->BeginCommandList(command, true);
+		commands->ImageMemoryBarrier(command, driver->GetDefaultTexture(), EImageLayout::ShaderReadOnlyOptimal);
 		const auto range = driver->BeginGpuFrameTimeRange(command);
 		Require(range != IGraphicsDriver::InvalidGpuFrameTimeRange, "the native frame range must begin");
 		auto& native = command->m_vulkan.m_commandBuffer;
@@ -7184,7 +7200,14 @@ frame: []
 		native->MemoryBarrier(VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
 		driver->EndGpuFrameTimeRange(command, range);
 		commands->EndCommandList(command);
-		driver->FinishGpuTracking();
+		const auto frame = driver->FinishGpuTracking();
+		const auto barrier = frame.m_barriers.Find(driver->GetDefaultTexture());
+		Require(barrier != frame.m_barriers.end() &&
+			barrier->m_second->ContainsKey(EImageLayout::ShaderReadOnlyOptimal) &&
+			!barrier->m_second->ContainsKey(EImageLayout::TransferSrcOptimal),
+			"an independent RHI command must not change the frame's image barrier statistics");
+		Require(upload->GetResult() == InvalidGpuTimestampQuery,
+			"an independent RHI command must not reserve a frame timestamp");
 		driver->EndGpuFrameTimeQuery();
 		Require(driver->SubmitCommandList_Immediate(command), "the measured copies must finish on the GPU");
 		driver->CommitGpuFrameTimeQuery();
