@@ -305,6 +305,9 @@ float CalculateLocalLightShadow(
   vec3 worldPosition,
   vec3 surfaceNormal)
 {
+#ifdef SAILOR_WEBGPU
+  return 1.0;
+#endif
   const uint packedShadowIndex = shadowIndices.instance[lightIndex];
   if(lightData.shadowType == SHADOW_TYPE_NONE ||
     packedShadowIndex == INVALID_SHADOW_MAP_INDEX)
@@ -343,6 +346,9 @@ float CalculateLocalLightShadow(
 
 float TraceDirectionalContactShadow(vec3 worldPosition, vec3 directionToLight)
 {
+#ifdef SAILOR_WEBGPU
+  return 1.0;
+#endif
   vec3 receiver = (frame.view * vec4(worldPosition, 1.0)).xyz;
   float cameraDistance = length(receiver);
   if(cameraDistance >= contactShadows.distance)
@@ -582,6 +588,9 @@ vec3 SampleForwardEnvironment(
   vec3 distant = textureLod(distantMap, direction,
     CalculateSpecularEnvironmentLod(textureQueryLevels(distantMap), roughness)).rgb;
   distant *= CalculateSpecularOcclusion(min(ambientOcclusion, environmentVisibility), cosLo, roughness);
+#ifdef SAILOR_WEBGPU
+  return distant;
+#endif
   uint probeIndex = reflectionProbeIndex;
   #ifdef POSITIONAL_REFLECTION_FALLBACK
   probeIndex = FindCoveringForwardReflectionProbe(worldPosition, sheen);

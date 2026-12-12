@@ -1,0 +1,6 @@
+shaderUid: "{1873DF0C-B5B0-47AE-B765-4DB5919D32E6}"
+defines: [TINT]
+samplers:
+  baseColorSampler: "{D6731B68-EFC1-43F7-AD03-AF253166BAD2}"
+uniformsVec4:
+  material.tint: [1, 0, 0, 1]

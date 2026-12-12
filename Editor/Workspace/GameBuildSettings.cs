@@ -5,7 +5,7 @@ using System.Text.Json.Serialization;
 
 namespace SailorEditor.Workspace;
 
-public enum GameBuildPlatform { Windows, Linux, MacOS }
+public enum GameBuildPlatform { Windows, Linux, MacOS, WebGPU }
 public enum GameAssetPackaging { Folders, Zip }
 public enum GameArchiveCompression { Stored, Fastest, Balanced, Smallest }
 
@@ -34,9 +34,10 @@ public sealed record GameBuildSettings
     public void Validate()
     {
         if (SchemaVersion != 1 || Configuration is not ("Debug" or "Release") || StartupScene is null || Platforms is null ||
-            Platforms.Count != 3 || Enum.GetValues<GameBuildPlatform>().Any(platform => !Platforms.ContainsKey(platform)))
+            Platforms.Count != Enum.GetValues<GameBuildPlatform>().Length ||
+            Enum.GetValues<GameBuildPlatform>().Any(platform => !Platforms.ContainsKey(platform)))
         {
-            throw new InvalidDataException("Build settings require schemaVersion 1, Debug/Release and all three desktop platforms.");
+            throw new InvalidDataException("Build settings require schemaVersion 1, Debug/Release and valid platform settings.");
         }
         foreach (var settings in Platforms.Values)
         {
@@ -71,6 +72,8 @@ public static class GameBuildSettingsStore
         ValidateUniqueKeys(document.RootElement);
         var settings = document.RootElement.Deserialize<GameBuildSettings>(Options)
             ?? throw new InvalidDataException("Build settings are empty.");
+        // Existing version 1 projects only have desktop targets.
+        settings.Platforms?.TryAdd(GameBuildPlatform.WebGPU, new());
         settings.Validate();
         return settings;
     }

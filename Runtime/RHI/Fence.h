@@ -1,9 +1,10 @@
 #pragma once
 #include "Types.h"
 #include "Memory/RefPtr.hpp"
+#if defined(SAILOR_BUILD_WITH_VULKAN)
 #include "GraphicsDriver/Vulkan/VulkanFence.h"
-
 using namespace GraphicsDriver::Vulkan;
+#endif
 
 namespace Sailor::GraphicsDriver::Vulkan { class VulkanGraphicsDriver; }
 

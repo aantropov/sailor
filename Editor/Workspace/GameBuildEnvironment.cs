@@ -94,6 +94,10 @@ public static class GameBuildEnvironment
         {
             return new(false, "Install CMake to build games.", []);
         }
+        if (platform == GameBuildPlatform.WebGPU)
+        {
+            return WebGpuBuild.CheckToolchain(workspace, toolchainFile);
+        }
         var native = string.IsNullOrWhiteSpace(toolchainFile);
         if (native && platform != GameBuildSettings.HostPlatform)
         {

@@ -224,9 +224,9 @@ namespace Sailor::RHI
 			float maxDistance) const;
 	};
 
-	static_assert(sizeof(RHIVisibleSceneProxy) <= sizeof(void*) * 4u,
+	static_assert(sizeof(RHIVisibleSceneProxy) <= sizeof(void*) * 2u + sizeof(uint64_t) * 2u,
 		"Visible scene records must remain lightweight immutable references.");
-	static_assert(sizeof(RHIVisibleShadowCaster) <= sizeof(void*) * 4u,
+	static_assert(sizeof(RHIVisibleShadowCaster) <= sizeof(void*) * 2u + sizeof(uint64_t) * 2u,
 		"Visible shadow records must remain lightweight immutable references.");
 
 	/**

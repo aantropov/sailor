@@ -181,9 +181,11 @@ namespace Sailor
 	protected:
 
 		TUniquePtr<Platform::NativeWindow> m_pMainWindow;
+#if !defined(SAILOR_WEBGPU)
 		TUniquePtr<Workspace::WorkspaceModuleManager> m_pWorkspaceModuleManager;
 		Workspace::WorkspaceContext m_workspaceContext;
 		TVector<TSharedPtr<FileSystem::ArchiveMount>> m_packageContentMounts;
+#endif
 		EAppInitializationResult m_initializationResult = EAppInitializationResult::Failed;
 		int32_t m_exitCode = 0;
 		AppArgs m_args{};

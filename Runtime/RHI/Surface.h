@@ -1,10 +1,11 @@
 #pragma once
 #include "Memory/RefPtr.hpp"
 #include "RenderTarget.h"
+#if defined(SAILOR_BUILD_WITH_VULKAN)
 #include "GraphicsDriver/Vulkan/VulkanBuffer.h"
-#include "Types.h"
-
 using namespace GraphicsDriver::Vulkan;
+#endif
+#include "Types.h"
 
 namespace Sailor::RHI
 {

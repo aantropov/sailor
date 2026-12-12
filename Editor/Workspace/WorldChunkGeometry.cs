@@ -13,14 +13,13 @@ internal static class WorldChunkGeometry
     internal readonly record struct Vertex(Vector3 Position, Vector3 Normal, Vector2 Uv, Vector4 Color);
     internal sealed record Surface(string Material, Vertex[] Vertices, uint[] Indices);
 
-    internal static IReadOnlyList<Surface> Read(string path, Matrix4x4 world, IReadOnlyList<string> materials,
-        int meshIndex, bool flipUv, CancellationToken cancellationToken)
+    internal static JsonDocument OpenGltf(string path, out List<ReadOnlyMemory<byte>> buffers)
     {
         const uint jsonChunk = 0x4E4F534A;
         const uint binaryChunk = 0x004E4942;
         var input = File.ReadAllBytes(path);
         ReadOnlyMemory<byte> json = input;
-        var buffers = new List<ReadOnlyMemory<byte>>();
+        buffers = [];
         if (Path.GetExtension(path).Equals(".glb", StringComparison.OrdinalIgnoreCase))
         {
             if (input.Length < 12 || ReadUInt(input) != 0x46546C67 ||
@@ -52,23 +51,41 @@ internal static class WorldChunkGeometry
                 offset += length;
             }
         }
-        using var document = JsonDocument.Parse(json);
+        return JsonDocument.Parse(json);
+    }
+
+    internal static ReadOnlyMemory<byte> ReadGltfUri(string directory, string? uri)
+    {
+        if (uri is not null && uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+        {
+            int separator = uri.IndexOf(',');
+            if (separator <= 0 || !uri[..separator].EndsWith(";base64", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException("Expected a base64 glTF data URI.");
+            }
+            return Convert.FromBase64String(uri[(separator + 1)..]);
+        }
+        if (string.IsNullOrEmpty(uri) || uri.Contains(':') || Path.IsPathRooted(uri))
+        {
+            throw new InvalidDataException("GLTF resource must be a contained file.");
+        }
+        var source = WorkspacePathPolicy.ResolveOwnedPath(directory, Uri.UnescapeDataString(uri), "glTF resource");
+        return File.ReadAllBytes(source);
+    }
+
+    internal static IReadOnlyList<Surface> Read(string path, Matrix4x4 world, IReadOnlyList<string> materials,
+        int meshIndex, bool flipUv, CancellationToken cancellationToken)
+    {
+        using var document = OpenGltf(path, out var buffers);
         var root = document.RootElement;
         if (Items(root, "skins").Length != 0 || Items(root, "animations").Length != 0)
         {
             throw new InvalidDataException("Animated or skinned model remains resident.");
         }
 
-        string directory = Path.GetDirectoryName(path)!;
         foreach (var buffer in Items(root, "buffers").Skip(buffers.Count))
         {
-            var uri = buffer.GetProperty("uri").GetString();
-            if (string.IsNullOrEmpty(uri) || uri.Contains(':') || Path.IsPathRooted(uri))
-            {
-                throw new InvalidDataException("GLTF buffer must be a local contained file.");
-            }
-            var source = WorkspacePathPolicy.ResolveOwnedPath(directory, Uri.UnescapeDataString(uri), "glTF buffer");
-            buffers.Add(File.ReadAllBytes(source));
+            buffers.Add(ReadGltfUri(Path.GetDirectoryName(path)!, buffer.GetProperty("uri").GetString()));
         }
         var accessors = Items(root, "accessors");
         var views = Items(root, "bufferViews");
@@ -268,22 +285,6 @@ internal static class WorldChunkGeometry
             indexOffset += part.Indices.Length;
         }
         return new(material, vertices, indices);
-    }
-
-    internal static uint[] SimplifyNative(uint[] indices, Vertex[] vertices, int targetIndexCount, float error)
-    {
-        var output = new uint[indices.Length];
-        var pinned = GCHandle.Alloc(vertices, GCHandleType.Pinned);
-        try
-        {
-            nuint count = Protocol.EngineProtocolNative.SailorSimplifyWorldChunk(output, indices, (nuint)indices.Length,
-                pinned.AddrOfPinnedObject(), (nuint)vertices.Length, (nuint)targetIndexCount, error);
-            return output[..checked((int)count)];
-        }
-        finally
-        {
-            pinned.Free();
-        }
     }
 
     internal static Surface Reduce(Surface surface, float ratio, float error,

@@ -116,6 +116,10 @@ glslVertex: |
   }
   
 glslFragment: |
+  #if defined(SAILOR_WEBGPU)
+  // Export the half-resolution reverse-Z samples used by HBAO.
+  layout(location=0) out float rawDepth;
+  #endif
   #ifdef MASKED
   layout(location=0) in vec2 inTexcoord;
   layout(location=1) flat in uint inBaseColorSampler;
@@ -158,5 +162,8 @@ glslFragment: |
       {
         discard;
       }
+  #endif
+  #if defined(SAILOR_WEBGPU)
+      rawDepth = gl_FragCoord.z;
   #endif
   }

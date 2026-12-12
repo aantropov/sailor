@@ -148,6 +148,7 @@ file(GLOB_RECURSE SAILOR_RUNTIME_SOURCES
   "${SAILOR_RUNTIME_DIR}/*.mm"
   "${SAILOR_RUNTIME_DIR}/*.hpp"
   "${SAILOR_RUNTIME_DIR}/*.natvis")
+list(FILTER SAILOR_RUNTIME_SOURCES EXCLUDE REGEX "/(Platform/Web|GraphicsDriver/WebGPU)/")
 
 # vcpkg builds Jolt without compiler RTTI. Keep the Sailor adapter that derives
 # from Jolt's JobSystemWithBarrier on the same ABI while the rest of Sailor

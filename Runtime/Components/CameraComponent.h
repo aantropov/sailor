@@ -75,6 +75,15 @@ namespace Sailor
 
 using namespace Sailor;
 
+#if defined(SAILOR_WEBGPU)
+// The browser camera targets the canvas. It cannot reference desktop render textures.
+#define SAILOR_CAMERA_TARGET_PROPERTIES
+#else
+#define SAILOR_CAMERA_TARGET_PROPERTIES \
+	func(GetRenderTarget, property("renderTarget")), \
+	func(SetRenderTarget, property("renderTarget")),
+#endif
+
 REFL_AUTO(
 	type(Sailor::CameraComponent, bases<Component>),
 
@@ -90,9 +99,10 @@ REFL_AUTO(
 	func(GetRendererConfig, property("rendererConfig")),
 	func(SetRendererConfig, property("rendererConfig")),
 
-	func(GetRenderTarget, property("renderTarget")),
-	func(SetRenderTarget, property("renderTarget")),
+	SAILOR_CAMERA_TARGET_PROPERTIES
 
 	func(GetQualityPreset, property("qualityPreset")),
 	func(SetQualityPreset, property("qualityPreset"))
 )
+
+#undef SAILOR_CAMERA_TARGET_PROPERTIES

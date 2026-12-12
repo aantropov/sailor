@@ -139,6 +139,14 @@ and third-party license notices. Manifest workspaces also include the selected c
 of their logic module and engine content. Build that module before packaging. A Vulkan-capable driver and the system libraries used
 by the build are required on the destination machine.
 
+## WebGPU game builds
+
+In **Build → Build Game…**, choose **WebGPU**, pick a startup scene with a game
+camera and select **Build & Run**. This source build target packages a Sailor
+world, C++ gameplay and translated shaders for a browser. See the
+[WebGPU guide](Docs/WebGPU.md) for the Emscripten setup, CLI, hosting and
+supported runtime features.
+
 ## Desktop game builds
 
 Open **Build → Build Game…** in the editor. Select the native target platform and

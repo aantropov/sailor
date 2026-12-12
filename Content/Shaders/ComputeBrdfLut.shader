@@ -25,7 +25,11 @@ glslCompute: |
     return vec2(i * InvNumSamples, RadicalInverse_VdC(i));
   }
   
+  #ifdef SAILOR_WEBGPU
+  layout(local_size_x=8, local_size_y=8, local_size_z=1) in;
+  #else
   layout(local_size_x=32, local_size_y=32, local_size_z=1) in;
+  #endif
   void main(void)
   {
     vec2 lutUv =

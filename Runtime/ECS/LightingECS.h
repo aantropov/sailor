@@ -206,6 +206,10 @@ namespace Sailor
 		SAILOR_API TObjectPtr<SkyComponent> GetSky() const;
 		size_t GetNumSkies() const { return m_skies.Num(); }
 		uint64_t GetLightingRevision() const { return m_lightingRevision; }
+#if defined(SAILOR_WEBGPU)
+		const TVector<LightShaderData>& GetLightBuffer() const { return m_cpuLightsData; }
+		uint32_t GetShadowLightIndex() const { return m_shadows.m_directionalLightIndex; }
+#endif
 		SAILOR_API void GetGlobalIlluminationBakeLightProxies(
 			TVector<Raytracing::LightProxy>& outLights, const LightData* excludedLight = nullptr) const;
 		SAILOR_API void FillLightingData(RHI::RHISceneViewPtr& sceneView, uint32_t shadowSlot);

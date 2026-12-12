@@ -278,7 +278,7 @@ glslFragment: |
       hdrColor = mix(hdrColor, vec3(0.0f), isinf(hdrColor));
       hdrColor = min(max(hdrColor, vec3(0.0f)), vec3(65504.0f));
 
-      float avgLum = texture(averageLuminanceSampler, vec2(0,0)).x;
+      float avgLum = texelFetch(averageLuminanceSampler, ivec2(0), 0).x;
       if(isnan(avgLum) || isinf(avgLum) || avgLum <= 0.0f)
       {
           avgLum = 1.0f;

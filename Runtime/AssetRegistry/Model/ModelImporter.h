@@ -258,7 +258,7 @@ namespace Sailor
 		SAILOR_API Tasks::TaskPtr<ModelPtr> LoadModel(FileId uid, ModelPtr& outModel);
 		SAILOR_API bool LoadModel_Immediate(FileId uid, ModelPtr& outModel);
 		SAILOR_API Tasks::TaskPtr<ModelPtr> CreateTransientModel(FileId uid,
-			const ObjectAllocatorPtr& allocator, ModelPtr& outModel);
+			const Memory::ObjectAllocatorPtr& allocator, ModelPtr& outModel);
 		SAILOR_API static void GenerateLods(TVector<MeshContext>& meshes, uint32_t numLods, float reductionFactor);
 		SAILOR_API static std::string GetLodCacheFilename(const FileId& fileId, uint32_t lodLevel);
 
@@ -300,7 +300,7 @@ namespace Sailor
 		TConcurrentMap<FileId, Tasks::TaskPtr<ModelPtr>> m_promises;
 		TConcurrentMap<FileId, ModelPtr> m_loadedModels;
 
-		ObjectAllocatorPtr m_allocator;
+		Memory::ObjectAllocatorPtr m_allocator;
 
 	private:
 #if defined(SAILOR_MODEL_IMPORT_TEST_HOOKS)

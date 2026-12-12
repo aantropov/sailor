@@ -87,7 +87,9 @@ glslVertex: |
       gl_Position = vec4(inPosition, 1);
       fragTexcoord = inTexcoord;
 
-      #if !defined(COMPOSE)
+      // WebGPU renders clouds and the sun's transmittance lookup in the
+      // same top-left framebuffer space as the composite pass.
+      #if !defined(COMPOSE) && !(defined(SAILOR_WEBGPU) && defined(CLOUDS))
         fragTexcoord.y = 1.0f - fragTexcoord.y;
       #endif
   }
@@ -987,7 +989,7 @@ glslFragment: |
        dirWorldSpace.z *= -1;
        dirWorldSpace = vec4(normalize(transpose(mat3(frame.view)) * dirWorldSpace.xyz), 0.0f);
         
-       outColor.xyz = texture(skySampler, fragTexcoord).xyz; 
+       outColor.xyz = textureLod(skySampler, fragTexcoord, 0.0).xyz;
 
        vec3 right;
        vec3 up;
@@ -1007,7 +1009,7 @@ glslFragment: |
          vec2 sunUv = ((vec2(dx, dy) / sunAngularRadius) + 1.0f) / 2.0f;
          sunUv.y = 1 - sunUv.y;
          sunUv.x = 1 - sunUv.x;
-         const vec3 sunColor = texture(sunSampler, sunUv).xyz;
+         const vec3 sunColor = textureLod(sunSampler, sunUv, 0.0).xyz;
          outColor.xyz += sunColor;
          if(any(greaterThan(sunColor, vec3(0.0f))))
          {
@@ -1072,7 +1074,7 @@ glslFragment: |
        }
 
        const vec3 skyRadiance = max(
-         texture(skySampler, fragTexcoord).xyz,
+         textureLod(skySampler, fragTexcoord, 0.0).xyz,
          vec3(0.0f));
 
        // CloudsMarching integrates direct radiance in premultiplied form.
@@ -1114,7 +1116,7 @@ glslFragment: |
             if(all(greaterThanEqual(sunUv, vec2(0.0f))) &&
                all(lessThanEqual(sunUv, vec2(1.0f))))
             {
-                cloudOpacity = texture(cloudsSampler, sunUv).a;
+                cloudOpacity = textureLod(cloudsSampler, sunUv, 0.0).a;
             }
         }
 

@@ -1,5 +1,10 @@
 #include "Physics/PhysicsWorld.h"
+#if defined(SAILOR_WEBGPU)
+#include <Jolt/Jolt.h>
+#include <Jolt/Core/JobSystemSingleThreaded.h>
+#else
 #include "Physics/JoltJobSystem.h"
+#endif
 #include "Core/LogMacros.h"
 #include "Math/Math.h"
 #include "Sailor.h"
@@ -24,12 +29,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
-#if __has_include(<concurrent_queue.h>)
-#include <concurrent_queue.h>
-#elif __has_include(<tbb/concurrent_queue.h>)
-#include <tbb/concurrent_queue.h>
-namespace concurrency = tbb;
-#endif
+#include "Containers/DispatchQueue.h"
 
 using namespace Sailor;
 
@@ -485,7 +485,9 @@ public:
 	};
 
 	explicit Impl(Tasks::Scheduler* scheduler) :
+#if !defined(SAILOR_WEBGPU)
 		m_jobSystem(scheduler),
+#endif
 		m_tempAllocator(32 * 1024 * 1024),
 		m_contactListener(*this)
 	{
@@ -544,7 +546,11 @@ public:
 	BroadPhaseLayerInterface m_broadPhaseLayerInterface{};
 	ObjectVsBroadPhaseLayerFilter m_objectVsBroadPhaseLayerFilter{};
 	ObjectLayerPairFilter m_objectLayerPairFilter{};
+#if defined(SAILOR_WEBGPU)
+	JPH::JobSystemSingleThreaded m_jobSystem{ JPH::cMaxPhysicsJobs };
+#else
 	JoltJobSystem m_jobSystem;
+#endif
 	JPH::TempAllocatorImpl m_tempAllocator;
 	JPH::PhysicsSystem m_physicsSystem{};
 	ContactListener m_contactListener;
@@ -553,7 +559,7 @@ public:
 	// metadata during the next Update, after Jolt may have destroyed the bodies.
 	TMap<uint32_t, BodyMetadata> m_retiredBodyMetadata{};
 	TMap<uint32_t, JPH::Ref<JPH::SoftBodySharedSettings>> m_softBodySettings{};
-	concurrency::concurrent_queue<PhysicsContactEvent> m_contactEvents{};
+	TDispatchQueue<PhysicsContactEvent> m_contactEvents{};
 };
 
 Physics::PhysicsWorld::PhysicsWorld() :

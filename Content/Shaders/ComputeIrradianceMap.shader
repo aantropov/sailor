@@ -13,7 +13,11 @@ glslCompute: |
 
   const float Epsilon = 0.00001;
 
+  #if defined(SAILOR_WEBGPU)
+  const uint NumSamples = 1024;
+  #else
   const uint NumSamples = 64 * 1024;
+  #endif
   const float InvNumSamples = 1.0 / float(NumSamples);
   
   layout(set=0, binding=0) uniform samplerCube envMap;

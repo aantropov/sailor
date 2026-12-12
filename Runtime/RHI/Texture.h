@@ -3,11 +3,10 @@
 
 #if defined(SAILOR_BUILD_WITH_VULKAN)
 #include "GraphicsDriver/Vulkan/VulkanBuffer.h"
+using namespace GraphicsDriver::Vulkan;
 #endif
 
 #include "Types.h"
-
-using namespace GraphicsDriver::Vulkan;
 
 namespace Sailor::RHI
 {

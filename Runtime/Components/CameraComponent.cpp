@@ -140,10 +140,9 @@ void CameraComponent::EditorTick(float deltaTime)
 
 void CameraComponent::UpdateProjectionMatrix()
 {
-	CaptureRenderTarget();
-
 	float aspect = CalculateAspect();
-
+#if !defined(SAILOR_WEBGPU)
+	CaptureRenderTarget();
 	auto resolved = GetData().GetResolvedRenderTarget();
 	if (resolved)
 	{
@@ -154,6 +153,7 @@ void CameraComponent::UpdateProjectionMatrix()
 		}
 	}
 
+#endif
 	if (GetAspect() != aspect)
 	{
 		GetData().SetAspect(aspect);
@@ -161,6 +161,7 @@ void CameraComponent::UpdateProjectionMatrix()
 	}
 }
 
+#if !defined(SAILOR_WEBGPU)
 void CameraComponent::CaptureRenderTarget()
 {
 	if (!m_renderTarget)
@@ -202,6 +203,7 @@ void CameraComponent::CaptureRenderTarget()
 
 	GetData().SetResolvedRenderTarget(snapshot.m_slots[0].m_texture, snapshot.m_slots[0].m_contentRevision);
 }
+#endif
 
 void CameraComponent::EndPlay()
 {

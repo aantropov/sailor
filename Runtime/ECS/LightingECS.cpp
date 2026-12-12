@@ -145,6 +145,7 @@ TObjectPtr<SkyComponent> LightingECS::GetSky() const
 
 void LightingECS::BeginPlay()
 {
+#if !defined(SAILOR_WEBGPU)
 	m_localReflection = TSharedPtr<LocalReflectionCaptureState>::Make();
 	m_shadows.m_mapsMb = 0.0f;
 	m_shadows.m_csmMapsMb = 0.0f;
@@ -168,6 +169,7 @@ void LightingECS::BeginPlay()
 	}
 
 	PublishShadowMapBindings();
+#endif
 }
 
 void LightingECS::PublishShadowMapBindings()
@@ -334,8 +336,10 @@ void LightingECS::Tick(float deltaTime)
 
 void LightingECS::EndPlay()
 {
+#if !defined(SAILOR_WEBGPU)
 	ResetLocalReflection();
 	m_localReflection.Clear();
+#endif
 	m_skies.Clear();
 	m_cpuLightsData.Clear();
 	m_publishedLightsData.Clear();

@@ -1,7 +1,9 @@
 #pragma once
 #include "Core/Defines.h"
 #include "Memory/RefPtr.hpp"
+#if defined(SAILOR_BUILD_WITH_VULKAN)
 #include "GraphicsDriver/Vulkan/VulkanCommandBuffer.h"
+#endif
 #include "Types.h"
 
 namespace Sailor::RHI

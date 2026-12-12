@@ -10,15 +10,7 @@
 #include "Core/StringHash.h"
 #include "Memory/UniquePtr.hpp"
 
-// TODO: Implement ConcurrentList
-#if __has_include(<concurrent_queue.h>)
-#include <concurrent_queue.h>
-#elif __has_include(<tbb/concurrent_queue.h>)
-#include <tbb/concurrent_queue.h>
-namespace concurrency = tbb;
-#else
-#error "No concurrent_queue implementation found"
-#endif
+#include "Containers/DispatchQueue.h"
 
 #define SAILOR_ENQUEUE_TASK(Name, Lambda) Sailor::App::GetSubmodule<Tasks::Scheduler>()->Run(Sailor::Tasks::CreateTask(Name, Lambda))
 #define SAILOR_ENQUEUE_TASK_RENDER_THREAD(Name, Lambda) Sailor::App::GetSubmodule<Tasks::Scheduler>()->Run(Sailor::Tasks::CreateTask(Name, Lambda, Sailor::EThreadType::Render))
@@ -212,7 +204,7 @@ namespace Sailor
 			DWORD m_audioThreadId = -1;
 
 			// Checked-out blocks belong to tasks and may outlive the scheduler.
-			concurrency::concurrent_queue<TaskSyncBlock*> m_freeList{};
+			TDispatchQueue<TaskSyncBlock*> m_freeList{};
 			TMap<DWORD, EThreadType> m_threadTypes{};
 
 			friend class WorkerThread;

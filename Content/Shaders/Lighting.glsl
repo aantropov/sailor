@@ -261,6 +261,12 @@ float NdfCharlie(float cosLh, float roughness)
   return (2.0 + invAlpha) * pow(sin2h, 0.5 * invAlpha) / (2.0 * PI);
 }
 
+// Compatibility with project shaders using the original two-argument sheen term.
+float GeometryNeubelt(float cosLi, float cosLo)
+{
+  return 1.0 / max(4.0 * (cosLi + cosLo - cosLi * cosLo), 0.000001);
+}
+
 float LambdaSheenNumericHelper(float cosine, float alpha)
 {
   const float oneMinusAlphaSquared =
@@ -962,6 +968,14 @@ float CalculateDirectionalShadow(
     CalculateShadowReceiverDepthGradient(lightMatrix, surfaceNormal),
     receiverBiasScale,
     hardPcf);
+}
+
+// Project shaders authored before the per-cascade hard PCF option.
+float CalculateDirectionalShadow(uint shadowType, sampler2D shadowMap, mat4 lightMatrix,
+  vec3 worldPosition, vec3 surfaceNormal, float receiverBiasScale, int cascadeLayer)
+{
+  return CalculateDirectionalShadow(shadowType, shadowMap, lightMatrix, worldPosition,
+    surfaceNormal, receiverBiasScale, false, cascadeLayer);
 }
 
 #if defined(FRAGMENT) && (defined(SSLR) || defined(SSLR_SURFACE))

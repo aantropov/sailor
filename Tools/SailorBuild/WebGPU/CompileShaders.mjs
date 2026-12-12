@@ -1,0 +1,239 @@
+// Host-only shader cook. The browser receives WGSL and binding metadata, never the compiler.
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+function glsl(glslc, source, stage, options) {
+    return execFileSync(glslc, ["-w", "-fshader-stage=" + stage, ...options, "-o", "-", "-"], {
+        input: source, stdio: ["pipe", "pipe", "pipe"], maxBuffer: 32 * 1024 * 1024
+    });
+}
+
+// WebGPU stage IO consists of scalar/vector locations. Split Sailor interface
+// blocks (including tangent matrices) while preserving the GLSL function body.
+function flattenInterfaces(source, stage) {
+    if (stage === "comp") return source;
+    const before = [], after = [];
+    const block = /layout\s*\(\s*location\s*=\s*(\d+)\s*\)\s+(in|out)\s+(\w+)\s*\{([^}]+)\}\s*(\w+)\s*;/g;
+    source = source.replace(block, (_, start, mode, name, body, variable) => {
+        let location = Number(start);
+        const lines = ["struct " + name + " {" + body.replace(/\b(flat|smooth)\s+/g, "") + "};", name + " " + variable + ";"];
+        for (const field of body.split(";").map(text => text.trim()).filter(Boolean)) {
+            const match = /^(flat\s+|smooth\s+)?(\w+)\s+(\w+)$/.exec(field);
+            if (!match) throw new Error("Unsupported stage interface member " + field);
+            const [, interpolation = "", type, key] = match;
+            const columns = /^mat[234]$/.test(type) ? Number(type.at(-1)) : 1;
+            for (let i = 0; i < columns; ++i) {
+                const fieldName = "sailorVarying" + location;
+                const element = columns === 1 ? type : "vec" + columns;
+                lines.push("layout(location=" + location++ + ") " + interpolation + mode + " " + element + " " + fieldName + ";");
+                const member = variable + "." + key + (columns > 1 ? "[" + i + "]" : "");
+                if (mode === "in") before.push(member + " = " + fieldName + ";");
+                else after.push(fieldName + " = " + member + ";");
+            }
+        }
+        return lines.join("\n");
+    });
+    // Naga converts Vulkan viewport coordinates. Sailor already uses an upright projection.
+    if (stage === "vert") {
+        // The only point size supported by WebGPU is one device pixel.
+        source = source.replace(/\bgl_PointSize\s*=\s*1(?:\.0*)?f?\s*;/g, "");
+        after.push("gl_Position.y = -gl_Position.y;");
+    }
+    return source.replace(/\bvoid\s+main\s*\(\s*(?:void\s*)?\)/, "void sailorMain()") +
+        "\nvoid main() {\n" + before.join("\n") + "\nsailorMain();\n" + after.join("\n") + "\n}\n";
+}
+
+// The portable binding model has no unbounded descriptor arrays. A draw group
+// uses one material. Map its named sampler fields to stable slots in group 3.
+function lowerBindings(source, slots) {
+    let declarations = "#extension GL_EXT_samplerless_texture_functions : enable\n" +
+        "layout(set=0,binding=31) uniform sampler sailorLinear;\n" +
+        "layout(set=0,binding=29) uniform sampler sailorRepeat;\n";
+    source = source.replace(/\bsampler2DMS\b/g, "texture2DMS")
+        .replace(/set\s*=\s*5\s*,\s*binding\s*=\s*0(?=\s*\)\s*readonly\s+buffer\s+BoneMatricesSSBO)/g,
+            "set=2,binding=28");
+    source = source.replace(/layout\s*\(\s*(?:std430\s*,\s*)?push_constant\s*\)/g, "layout(set=0, binding=30, std140)");
+    // WGSL storage buffers are read-only or read-write. Storage cubemaps are
+    // six-layer 2D views, with the destination mip bound for each dispatch.
+    source = source.replace(/\bwriteonly\s+buffer\b/g, "buffer");
+    for (const [, name] of source.matchAll(/\bimageCube\s+(\w+)/g)) {
+        source = source.replace(new RegExp("\\b" + name + "\\s*\\[[^\\]]+\\]", "g"), name)
+            .replace(new RegExp("imageSize\\(\\s*" + name + "\\s*\\)", "g"), "imageSize(" + name + ").xy")
+            .replace(/\blocal_size_x\s*=\s*32\s*,\s*local_size_y\s*=\s*32/g, "local_size_x=16,local_size_y=16");
+    }
+    source = source.replace(/\bimageCube\b/g, "image2DArray");
+    const aliases = new Map([["inBaseColorSampler", "baseColorSampler"]]);
+    for (const [, variable, field] of source.matchAll(/\buint\s+(\w+)\s*=\s*\w*SamplerIndex\(\s*\w+\.(\w+)\s*\)/g)) {
+        aliases.set(variable, field);
+    }
+    const used = new Set();
+    source = source.replace(/layout\s*\([^)]*\)\s+uniform\s+sampler2D\s+textureSamplers\s*\[\s*\]\s*;/g, "");
+    // Both a local material and material.instance[index] may select a field.
+    // An arbitrary expression over indices cannot be reduced to a fixed binding.
+    source = source.replace(/\btextureSamplers\s*\[((?:[^\[\]]|\[[^\]]*\])+)\]/g, (_, expression) => {
+        const index = expression.replace(/\b(?:nonuniformEXT|ResolveTextureSamplerIndex)\b|[()\s]/g, "");
+        const field = /^\w+(?:\.instance\[[^\]]+\])?\.(\w+)$/.exec(index)?.[1] ?? aliases.get(index);
+        if (!field) throw new Error("Dynamic texture selection needs a material sampler field. Found " + expression);
+        if (!slots.has(field)) slots.set(field, slots.size + 1);
+        used.add(field);
+        return "sailor_" + field;
+    });
+    for (const field of used) {
+        declarations += "layout(set=3,binding=" + slots.get(field) + ") uniform sampler2D sailor_" + field + ";\n";
+        declarations += "layout(set=3,binding=" + (32 + slots.get(field)) + ") uniform sampler sailorSampler_" + field + ";\n";
+    }
+    // A single directional shadow map and the distant environment are active in this renderer.
+    source = source.replace(/\b(shadowMaps|reflectionTextures)\s*\[[^\]]*\]/g, "$1").replace(/\bnonuniformEXT\b/g, "");
+    source = source.replace(/^(?:#[^\n]*\n|\s)+/, prefix => prefix + declarations);
+    const textures = new Map();
+    source = source.replace(/\b(sampler(?:2D|3D|Cube))\s+(\w+)/g, (_, type, name) => {
+        textures.set(name, type);
+        return type.replace("sampler", "texture") + " " + name;
+    });
+    // Size, level queries and texelFetch lower to samplerless WGSL operations.
+    // A sampler here would produce an unused layout entry in SPIR-V reflection.
+    return source.replace(/\b(texture(?!Size|QueryLevels|Samples)\w*\s*\(\s*)(\w+)(\s*[,)])/g, (original, prefix, name, suffix) => {
+        if (!textures.has(name)) return original;
+        const sampler = name.startsWith("sailor_") ? "sailorSampler_" + name.slice(7) :
+            /^(cloudsNoise|cloudsMap|g_noise|g_dither|noiseSampler)/.test(name) ? "sailorRepeat" : "sailorLinear";
+        return prefix + textures.get(name) + "(" + name + ", " + sampler + ")" + suffix;
+    });
+}
+
+function lowerMath(source) {
+    if (!/\bis(nan|inf)\s*\(/.test(source)) return source;
+    let functions = "";
+    for (const [name, operator] of [["isnan", ">"], ["isinf", "=="]]) {
+        const fn = "sailor_" + name;
+        functions += "bool " + fn + "(float x){return (floatBitsToUint(x)&0x7fffffffu)" + operator + "0x7f800000u;}\n";
+        for (let width = 2; width <= 4; ++width) {
+            const components = Array.from("xyzw".slice(0, width), axis => fn + "(v." + axis + ")");
+            functions += "bvec" + width + " " + fn + "(vec" + width + " v){return bvec" + width + "(" + components + ");}\n";
+        }
+    }
+    return source.replace(/\bis(nan|inf)\s*\(/g, "sailor_is$1(").replace(/^(?:#[^\n]*\n|\s)+/, prefix => prefix + functions);
+}
+
+// Keep OpName and OpMemberName for material reflection. Naga's SPIR-V reader
+// rejects line records between type declarations, so remove only source/debug records.
+function reflect(binary, depthInput) {
+    const words = new Uint32Array(binary.buffer, binary.byteOffset, binary.byteLength / 4);
+    const types = new Map(), names = new Map(), decorations = new Map(), fields = new Map();
+    const resources = [];
+    const decode = data => Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString().split("\0")[0];
+    const member = (type, index) => {
+        if (!fields.has(type)) fields.set(type, []);
+        return fields.get(type)[index] ??= {};
+    };
+    let end = 5;
+    for (let offset = 5; offset < words.length;) {
+        const length = words[offset] >>> 16, op = words[offset] & 0xffff;
+        if (!length || offset + length > words.length) throw new Error("Truncated SPIR-V instruction.");
+        const args = words.subarray(offset + 1, offset + length);
+        // The sole input image of LinearizeDepth is the depth attachment.
+        // SPIR-V OpTypeImage needs Depth=1 for Naga to emit texture_depth_2d.
+        if (op === 25 && depthInput) args[3] = 1;
+        if (op === 5) names.set(args[0], decode(args.subarray(1)));
+        if (op === 6) member(args[0], args[1]).name = decode(args.subarray(2));
+        if (op >= 21 && op <= 32) types.set(args[0], { op, args: args.slice(1) });
+        if (op === 59 && [0, 2, 12].includes(args[2])) resources.push([args[0], args[1]]);
+        if (op === 71) {
+            if (!decorations.has(args[0])) decorations.set(args[0], {});
+            decorations.get(args[0])[args[1]] = args[2];
+        }
+        if (op === 72 && args[2] === 35) member(args[0], args[1]).offset = args[3];
+        if (![2, 3, 4, 7, 8, 317, 330].includes(op)) {
+            words.copyWithin(end, offset, offset + length);
+            end += length;
+        }
+        offset += length;
+    }
+    const bindings = [];
+    let textures = 0, samplers = 0;
+    for (const [pointer, id] of resources) {
+        const attributes = decorations.get(id);
+        if (attributes?.[33] == null) continue;
+        const group = attributes[34] ?? 0, slot = attributes[33], name = names.get(id);
+        if (group >= 4) throw new Error("Descriptor " + name + " exceeds the four WebGPU bind groups.");
+        const binding = { group, slot, name };
+        let type = types.get(pointer).args[1];
+        const block = types.get(type);
+        // OpTypeImage with Sampled=1 excludes storage images. Separate samplers
+        // (OpTypeSampler) have their own limit, even for one combined GLSL sampler.
+        if (block.op === 25 && block.args[5] === 1) ++textures;
+        if (block.op === 26) ++samplers;
+        if (block.op === 30 && (group === 3 || group > 0 && slot === 0 || group === 0 && slot === 30)) {
+            binding.uniform = types.get(pointer).args[0] === 2 && Object.hasOwn(decorations.get(type) ?? {}, 2);
+            const array = types.get(block.args[0]);
+            if (array.op === 29) {
+                binding.stride = decorations.get(block.args[0])[6];
+                type = array.args[0];
+            }
+            if (fields.has(type) && (binding.uniform || group === 3)) {
+                binding.fields = fields.get(type).map((field, i) => {
+                    const value = types.get(types.get(type).args[i]);
+                    const scalar = value.op === 23 ? types.get(value.args[0]) : value;
+                    return { ...field, integer: scalar.op === 21, width: value.op === 23 ? value.args[1] : 1 };
+                });
+            }
+        }
+        bindings.push(binding);
+    }
+    return { words: words.subarray(0, end), bindings, textures, samplers };
+}
+
+function compile(glslc, naga, source, stage, slots, name, limits) {
+    const preprocessed = glsl(glslc, source, stage, ["-E"]).toString();
+    const lowered = lowerMath(lowerBindings(flattenInterfaces(preprocessed, stage), slots));
+    const translate = optimization => {
+        const { words, ...reflection } = reflect(glsl(glslc, lowered, stage, ["-g", optimization]),
+            name === "LinearizeDepth.shader" && stage === "frag");
+        return { wgsl: naga.translate({ from: "spirv", to: "wgsl", source: words }), ...reflection };
+    };
+    let result;
+    try {
+        result = translate("-O");
+    } catch (error) {
+        // The SPIR-V optimizer can introduce function-local pointers to
+        // runtime-sized arrays in compute kernels, which WGSL forbids.
+        if (stage !== "comp" || error.kind !== "validation") throw error;
+        result = translate("-O0");
+    }
+    // The material index is constant for a whole WebGPU draw. WGSL cannot
+    // infer this from a flat varying when a texture is sampled conditionally.
+    const diagnostic = stage === "frag" && slots.size ? "diagnostic(off, derivative_uniformity);\n" : "";
+    // Naga's decimal spelling of FLT_MAX rounds above WebGPU's finite range.
+    const code = diagnostic + result.wgsl.replace(/\b340282350000000000000000000000000000000f\b/g, "0x1.fffffep+127f");
+    const module = naga.parseWgsl(code);
+    try {
+        naga.validate(module).free();
+    } finally {
+        module.free();
+    }
+    limits.maxSampledTexturesPerShaderStage = Math.max(limits.maxSampledTexturesPerShaderStage, result.textures);
+    limits.maxSamplersPerShaderStage = Math.max(limits.maxSamplersPerShaderStage, result.samplers);
+    return { code, bindings: result.bindings };
+}
+
+export async function compileShaders(tools, jobs, report = console.log) {
+    const glslc = join(tools, "shaderc", process.platform === "win32" ? "glslc.exe" : "glslc");
+    const naga = await import(pathToFileURL(join(tools, "naga-wasm", "dist", "node.js")));
+    const programs = {};
+    const requiredLimits = { maxSampledTexturesPerShaderStage: 0, maxSamplersPerShaderStage: 0 };
+    for (const [id, job] of Object.entries(jobs)) {
+        const slots = new Map();
+        const program = { name: job.name };
+        for (const [stage, source] of Object.entries(job.stages)) {
+            try {
+                program[stage] = compile(glslc, naga, source, stage, slots, job.name, requiredLimits);
+            } catch (error) {
+                throw new Error(job.name + " (" + stage + ") failed to compile for WebGPU.\n" +
+                    (error.stderr?.toString().trim() || error.formatted || error.message));
+            }
+        }
+        programs[id] = program;
+        report("WGSL " + job.name + "  " + Object.keys(job.stages).join(" + "));
+    }
+    return { programs, requiredLimits };
+}

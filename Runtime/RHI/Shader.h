@@ -3,11 +3,13 @@
 #include "Memory/WeakPtr.hpp"
 #include "RHI/Types.h"
 #include "Engine/Types.h"
+#if defined(SAILOR_BUILD_WITH_VULKAN)
 #include "GraphicsDriver/Vulkan/VulkanDevice.h"
 #include "GraphicsDriver/Vulkan/VulkanMemory.h"
 #include "GraphicsDriver/Vulkan/VulkanBufferMemory.h"
 #include "GraphicsDriver/Vulkan/VulkanApi.h"
 #include "GraphicsDriver/Vulkan/VulkanDescriptors.h"
+#endif
 
 namespace Sailor::RHI
 {

@@ -1,0 +1,34 @@
+name: Shader probe
+prefabs:
+- gameObjects:
+  - name: Camera
+    mobilityType: Dynamic
+    instanceId: BA124E83DDF0480BAA26
+    parentIndex: 4294967295
+    position: [0, 0, 3, 1]
+    rotation: [0, 0, 0, 1]
+    scale: [1, 1, 1, 1]
+    components: [0]
+  components:
+  - typename: Sailor::CameraComponent
+    overrideProperties:
+      instanceId: 299D8EB6AEA64CA8B14435BE674B7B47_BA124E83DDF0480BAA26
+      fov: 55
+      zNear: 0.1
+      zFar: 100
+- gameObjects:
+  - name: Box
+    mobilityType: Stationary
+    instanceId: 382D847023214C53910F
+    parentIndex: 4294967295
+    position: [0, 0, 0, 1]
+    rotation: [0, 0, 0, 1]
+    scale: [1, 1, 1, 1]
+    components: [0]
+  components:
+  - typename: Sailor::MeshRendererComponent
+    overrideProperties:
+      instanceId: 8EE325FCCE2B42F9B7C73E566931679C_382D847023214C53910F
+      model: "{A1450002-0000-4000-8000-000000000002}"
+      overrideMaterials:
+      - "{29CB5BF7-2FDC-42CD-ADC4-5F47ED26BC44}"

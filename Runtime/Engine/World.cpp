@@ -7,8 +7,10 @@
 #include "Core/Reflection.h"
 #include <ECS/TransformECS.h>
 #include <ECS/PhysicsECS.h>
+#if !defined(SAILOR_WEBGPU)
 #include <ECS/GlobalIlluminationECS.h>
 #include <Submodules/Editor.h>
+#endif
 
 using namespace Sailor;
 
@@ -56,9 +58,12 @@ World::World(
 		m_sortedEcs.Insert(ecs.m_first, it - m_sortedEcs.begin());
 	}
 
+#if !defined(SAILOR_WEBGPU)
 	m_pDebugContext = TUniquePtr<RHI::DebugContext>::Make();
+#endif
 }
 
+#if !defined(SAILOR_WEBGPU)
 const GISettings&
 World::GetGISettings() const
 {
@@ -97,6 +102,8 @@ bool World::SetGISettings(
 	outDiagnostic = "updated world Global Illumination ECS settings";
 	return true;
 }
+
+#endif
 
 ObjectPtr World::GetObjectByInstanceId(const InstanceId& instanceId) const
 {
@@ -184,7 +191,6 @@ void World::Tick(FrameState& frameState)
 	BeginPlayEcs();
 
 	m_frameInput = frameState.GetInputState();
-	m_commandList = frameState.CreateCommandBuffer(0);
 
 	const float c_smoothFactor = 0.1f;
 	const float deltaTime = frameState.GetDeltaTime();
@@ -192,9 +198,13 @@ void World::Tick(FrameState& frameState)
 
 	m_time += deltaTime;
 
+#if !defined(SAILOR_WEBGPU)
+	m_commandList = frameState.CreateCommandBuffer(0);
 	RHI::Renderer::GetDriverCommands()->BeginCommandList(m_commandList, true);
+#endif
 	TickGameObjects(deltaTime);
 
+#if !defined(SAILOR_WEBGPU)
 	if (bShouldEditorTick)
 	{
 		if (auto editor = App::GetSubmodule<Editor>())
@@ -211,6 +221,7 @@ void World::Tick(FrameState& frameState)
 		}
 	}
 
+#endif
 	if (bShouldEcsTick)
 	{
 		TickEcs(deltaTime);
@@ -218,8 +229,10 @@ void World::Tick(FrameState& frameState)
 
 	DestroyPendingGameObjects();
 
+#if !defined(SAILOR_WEBGPU)
 	GetDebugContext()->Tick(m_commandList, deltaTime);
 	RHI::Renderer::GetDriverCommands()->EndCommandList(m_commandList);
+#endif
 }
 
 void World::ResolveExternalDependencies()

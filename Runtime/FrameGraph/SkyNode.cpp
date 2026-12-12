@@ -11,7 +11,7 @@
 #include "Engine/World.h"
 #include "Engine/GameObject.h"
 #include "Math/Math.h"
-#include "Math/Noise.h"
+#include "FrameGraph/CloudNoise.h"
 #include "AssetRegistry/Texture/TextureImporter.h"
 #include "AssetRegistry/AssetRegistry.h"
 #include "EnvironmentNode.h"
@@ -146,75 +146,21 @@ TVector<uint8_t> SkyNode::LoadCloudsNoise(
 	return noise;
 }
 
-TVector<uint8_t> SkyNode::GenerateCloudsNoiseLow()
+template<bool Detail>
+static TVector<uint8_t> GenerateCloudsNoise()
 {
-	TVector<uint8_t> res;
-	res.Resize(CloudsNoiseLowResolution * CloudsNoiseLowResolution * CloudsNoiseLowResolution);
-
-	// This runs on the dedicated Background queue. Never wait for Worker jobs:
-	// frame preparation drains that queue and would stall behind cloud generation.
-	for (uint32_t z = 0; z < CloudsNoiseLowResolution; z++)
+	constexpr uint32_t size = CloudNoise::Resolution<Detail>;
+	TVector<uint8_t> result;
+	result.Resize(size * size * size);
+	for (uint32_t z = 0; z < size; ++z)
 	{
 		if (App::IsShutdownRequested())
 		{
 			return {};
 		}
-		for (uint32_t y = 0; y < CloudsNoiseLowResolution; y++)
-		{
-			for (uint32_t x = 0; x < CloudsNoiseLowResolution; x++)
-			{
-				uint8_t& value = res[x + y * CloudsNoiseLowResolution + z * CloudsNoiseLowResolution * CloudsNoiseLowResolution];
-
-				vec3 uv = vec3((float)x / CloudsNoiseLowResolution, (float)y / CloudsNoiseLowResolution, (float)z / CloudsNoiseLowResolution) + (0.5f / CloudsNoiseLowResolution);
-
-				const float tiling = 5.0f;
-
-				const float perlinNoiseLow = (Math::fBmTiledPerlin(uv * tiling, 4, (int32_t)tiling) + 1) * 0.5f;
-				const float cellularNoiseLow = Math::fBmTiledWorley(uv * tiling, 4, (int32_t)tiling);
-				const float cellularNoiseMid = Math::fBmTiledWorley(uv * tiling * 2.0f, 4, (int32_t)tiling * 2);
-				const float cellularNoiseHigh = Math::fBmTiledWorley(uv * tiling * 3.0f, 4, (int32_t)tiling * 3);
-
-				const float noise = Math::Remap(perlinNoiseLow, (cellularNoiseLow * 0.625f + cellularNoiseMid * 0.25f + cellularNoiseHigh * 0.125f) - 1.0f, 1.0f, 0.0f, 1.0f);
-
-				value = uint8_t(noise * 255.0f);
-			}
-		}
+		CloudNoise::GenerateSlice<Detail>(result.GetData() + z * size * size, z);
 	}
-
-	return res;
-}
-
-TVector<uint8_t> SkyNode::GenerateCloudsNoiseHigh()
-{
-	TVector<uint8_t> res;
-	res.Resize(CloudsNoiseHighResolution * CloudsNoiseHighResolution * CloudsNoiseHighResolution);
-
-	for (uint32_t z = 0; z < CloudsNoiseHighResolution; z++)
-	{
-		if (App::IsShutdownRequested())
-		{
-			return {};
-		}
-		for (uint32_t y = 0; y < CloudsNoiseHighResolution; y++)
-		{
-			for (uint32_t x = 0; x < CloudsNoiseHighResolution; x++)
-			{
-				uint8_t& value = res[x + y * CloudsNoiseHighResolution + z * CloudsNoiseHighResolution * CloudsNoiseHighResolution];
-
-				vec3 uv = vec3((float)x / CloudsNoiseHighResolution, (float)y / CloudsNoiseHighResolution, (float)z / CloudsNoiseHighResolution);
-
-				const float tiling = 5.0f;
-
-				float noise = 0.5f * (Math::fBmTiledPerlin(uv * tiling, 4, (int32_t)tiling) + 1) * 0.625f +
-					(Math::fBmTiledWorley(uv * tiling * 2.0f, 4, (int32_t)tiling * 2)) * 0.25f +
-					(Math::fBmTiledWorley(uv * tiling * 3.0f, 4, (int32_t)tiling * 3)) * 0.125f;
-
-				value = uint8_t(noise * 255.0f);
-			}
-		}
-	}
-
-	return res;
+	return result;
 }
 
 void SkyNode::SetLocation(float latitudeDegrees, float longitudeDegrees)
@@ -375,9 +321,9 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 	};
 
 	prepareNoise(m_createNoiseHigh, m_pCloudsNoiseHighTexture,
-		CloudsNoiseHighResolution, "PerlinWorleyCloudsNoiseHigh"_h, &GenerateCloudsNoiseHigh);
+		CloudNoise::Resolution<true>, "PerlinWorleyCloudsNoiseHigh"_h, &GenerateCloudsNoise<true>);
 	prepareNoise(m_createNoiseLow, m_pCloudsNoiseLowTexture,
-		CloudsNoiseLowResolution, "PerlinWorleyCloudsNoiseLow"_h, &GenerateCloudsNoiseLow);
+		CloudNoise::Resolution<false>, "PerlinWorleyCloudsNoiseLow"_h, &GenerateCloudsNoise<false>);
 
 	if (!m_pCloudsNoiseFallbackTexture)
 	{

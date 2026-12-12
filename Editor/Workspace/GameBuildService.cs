@@ -102,6 +102,12 @@ public sealed class GameBuildService(IWorkspaceProcessRunner runner)
             {
                 throw new InvalidOperationException(capability.Detail);
             }
+            if (request.Platform == GameBuildPlatform.WebGPU)
+            {
+                staging = CreateStagingDirectory();
+                await WebGpuBuild.ExportAsync(request, engine, workspace, staging, Execute, Report, cancellationToken);
+                return Publish(null);
+            }
             var sourceEngine = File.Exists(Path.Combine(engine, "CMakeLists.txt")) && Directory.Exists(Path.Combine(engine, "Runtime"));
             var configuredBuild = request.EngineBuildDirectory ??
                 (string.IsNullOrWhiteSpace(request.Options.EngineBuildDirectory) ? null : request.Options.EngineBuildDirectory);
@@ -229,10 +235,7 @@ public sealed class GameBuildService(IWorkspaceProcessRunner runner)
                     throw new FileNotFoundException("The game build did not produce the expected module.", module);
                 }
             }
-            var parent = Path.GetDirectoryName(output) ?? throw new IOException("The output has no parent directory.");
-            Directory.CreateDirectory(parent);
-            staging = Path.Combine(parent, ".sailor-build-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(staging);
+            staging = CreateStagingDirectory();
             Report("Preparing standalone runtime");
             if (sourceEngine)
             {
@@ -351,15 +354,22 @@ public sealed class GameBuildService(IWorkspaceProcessRunner runner)
             Report("Validating the packaged game module");
             await RunTarget(Path.Combine(staging, "bin", executableName), ["--validate-workspace-module", staging], staging);
             await WriteLauncher(staging, executableName, request.Platform, startupScene);
-            cancellationToken.ThrowIfCancellationRequested();
-            Directory.Move(staging, output);
-            staging = null;
-            Report("Game build: " + output);
-            return new GameBuildResult(true, output)
+            return Publish(CreateRunInvocation(output, executableName, startupScene, capability.TargetRunner));
+
+            string CreateStagingDirectory()
             {
-                LogFile = logFile,
-                RunInvocation = CreateRunInvocation(output, executableName, startupScene, capability.TargetRunner)
-            };
+                var parent = Path.GetDirectoryName(output) ?? throw new IOException("The output has no parent directory.");
+                return Directory.CreateDirectory(Path.Combine(parent, ".sailor-build-" + Guid.NewGuid().ToString("N"))).FullName;
+            }
+
+            GameBuildResult Publish(WorkspaceProcessInvocation? invocation)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                Directory.Move(staging!, output);
+                staging = null;
+                Report("Game build: " + output);
+                return new(true, output) { LogFile = logFile, RunInvocation = invocation };
+            }
 
             Task<string> RunTarget(string program, IReadOnlyList<string> arguments, string workingDirectory)
             {
@@ -367,14 +377,18 @@ public sealed class GameBuildService(IWorkspaceProcessRunner runner)
                     Run(capability.TargetRunner[0], capability.TargetRunner.Skip(1).Concat(new[] { program }).Concat(arguments).ToArray(), workingDirectory, target: true);
             }
 
-            async Task<string> Run(string program, IReadOnlyList<string> arguments, string workingDirectory, bool target = false)
+            Task<string> Run(string program, IReadOnlyList<string> arguments, string workingDirectory, bool target = false)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                Report(program + " " + string.Join(" ", arguments.Select(argument => JsonSerializer.Serialize(argument))));
-                var invocation = new WorkspaceProcessInvocation(program, arguments, workingDirectory)
+                return Execute(new(program, arguments, workingDirectory)
                 {
                     OutputEncoding = target || Path.GetFileName(program).StartsWith("SailorEngine-", StringComparison.Ordinal) ? Encoding.UTF8 : null
-                };
+                });
+            }
+
+            async Task<string> Execute(WorkspaceProcessInvocation invocation)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                Report(invocation.FileName + " " + string.Join(" ", invocation.Arguments.Select(argument => JsonSerializer.Serialize(argument))));
                 var result = await runner.RunAsync(invocation, cancellationToken);
                 if (!string.IsNullOrWhiteSpace(result.Output))
                 {
@@ -382,7 +396,7 @@ public sealed class GameBuildService(IWorkspaceProcessRunner runner)
                 }
                 if (!result.Succeeded)
                 {
-                    throw new InvalidOperationException($"{program} exited {result.ExitCode}.\n{result.Output}");
+                    throw new InvalidOperationException($"{invocation.FileName} exited {result.ExitCode}.\n{result.Output}");
                 }
                 return result.Output;
             }
@@ -457,7 +471,7 @@ public sealed class GameBuildService(IWorkspaceProcessRunner runner)
             new(targetRunner[0], targetRunner.Skip(1).Concat(new[] { program }).Concat(arguments).ToArray(), output);
     }
 
-    static string ValidateStartupScene(string content, string scene)
+    internal static string ValidateStartupScene(string content, string scene)
     {
         if (string.IsNullOrEmpty(scene))
         {

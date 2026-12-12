@@ -440,7 +440,12 @@ namespace Sailor
 			m_size = sizeof(T);
 			m_alignment = alignof(T);
 			m_bHasAmbiguousProperties = HasAmbiguousPropertyDeclarations<T>();
+#if defined(SAILOR_WEBGPU)
+			// Browser packages need component defaults but do not construct asset importers.
+			if constexpr (IsBaseOf<Object, T> && IsBaseOf<IReflectable, T> && std::is_default_constructible_v<T>)
+#else
 			if constexpr (IsBaseOf<IReflectable, T> && std::is_default_constructible_v<T>)
+#endif
 			{
 				m_getDefaultValues = &CaptureDefaultValues<T>;
 			}

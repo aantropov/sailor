@@ -430,9 +430,7 @@ void PhysicsECS::Tick(float deltaTime)
 	m_accumulator -= m_fixedDeltaTime * numSteps;
 
 	bool bStepSucceeded = true;
-	auto physicsTask = Tasks::CreateTask(
-		"Physics fixed step"_h,
-		[this, numSteps, &bStepSucceeded]()
+	auto simulate = [this, numSteps, &bStepSucceeded]()
 		{
 			for (uint32_t step = 0; step < numSteps; ++step)
 			{
@@ -460,10 +458,14 @@ void PhysicsECS::Tick(float deltaTime)
 					}
 				}
 			}
-		},
-		EThreadType::Physics);
+		};
+#if defined(SAILOR_WEBGPU)
+	simulate();
+#else
+	auto physicsTask = Tasks::CreateTask("Physics fixed step"_h, std::move(simulate), EThreadType::Physics);
 	physicsTask->Run();
 	physicsTask->Wait();
+#endif
 
 	if (bStepSucceeded)
 	{

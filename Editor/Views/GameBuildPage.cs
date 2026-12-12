@@ -24,6 +24,10 @@ public sealed class GameBuildPage : ContentPage
     readonly Entry _toolchain = InputEntry("BuildToolchain", "CMake toolchain file (optional for native builds)");
     readonly Button _build = new() { Text = "Build", AutomationId = "BuildOnly" };
     readonly Button _buildRun = new() { Text = "Build & Run", AutomationId = "BuildAndRun" };
+    readonly Button _stopPreview = new() { Text = "Stop Preview", AutomationId = "StopWebPreview", IsVisible = false };
+    readonly VerticalStackLayout _packaging = new() { Spacing = 12 };
+    readonly Label _webInfo = new() { IsVisible = false, FontSize = 13, LineBreakMode = LineBreakMode.WordWrap,
+        Text = "Exports a static website with your game code and shaders. Build & Run opens a local preview until you close this window." };
     readonly Button _save = new() { Text = "Save Settings" };
     readonly Button _cancel = new() { Text = "Cancel Build", IsEnabled = false };
     readonly Button _browse = new() { Text = "Browse…" };
@@ -44,6 +48,7 @@ public sealed class GameBuildPage : ContentPage
     CancellationTokenSource? _cancellation;
     CancellationTokenSource? _checking;
     Task? _operation;
+    WebGpuPreview? _preview;
     bool _initializing = true;
 
     string Configuration => _debug.IsChecked ? "Debug" : "Release";
@@ -70,7 +75,7 @@ public sealed class GameBuildPage : ContentPage
         _scene.ItemsSource = scenes;
         _scene.SelectedItem = scenes.Contains(_settings.StartupScene) ? _settings.StartupScene :
             currentScene is not null && scenes.Contains(currentScene) ? currentScene : scenes.FirstOrDefault();
-        _scene.Title = scenes.Count == 0 ? "No scenes — creates an empty world" : "Choose a scene";
+        _scene.SelectedIndexChanged += (_, _) => UpdateActions();
 
         var form = new VerticalStackLayout { Spacing = 14 };
         var target = new Grid { ColumnDefinitions = new ColumnDefinitionCollection(new(GridLength.Star), new(GridLength.Star)), ColumnSpacing = 18 };
@@ -86,9 +91,11 @@ public sealed class GameBuildPage : ContentPage
         var packaging = new Grid { ColumnDefinitions = new ColumnDefinitionCollection(new(GridLength.Star), new(GridLength.Star)), ColumnSpacing = 18 };
         packaging.Add(Field("Asset Layout", _assets), 0);
         packaging.Add(Field("Compression", _compression), 1);
-        form.Add(packaging);
-        form.Add(new HorizontalStackLayout { Spacing = 6, Children =
+        _packaging.Add(packaging);
+        _packaging.Add(new HorizontalStackLayout { Spacing = 6, Children =
             { _initialCache, new Label { Text = "Include initial shader and model cache", VerticalOptions = LayoutOptions.Center, FontSize = 13 } } });
+        form.Add(_packaging);
+        form.Add(_webInfo);
         form.Add(_advancedToggle);
         _advanced.Add(Field("Engine Source or SDK", _engine));
         _advanced.Add(Field("Engine Build Directory", _engineBuild));
@@ -106,7 +113,7 @@ public sealed class GameBuildPage : ContentPage
         var actions = new Grid { ColumnDefinitions = new ColumnDefinitionCollection(new(GridLength.Star), new(GridLength.Star)), ColumnSpacing = 12 };
         actions.Add(_build, 0);
         actions.Add(_buildRun, 1);
-        var secondary = new HorizontalStackLayout { Spacing = 12, Children = { _save, _cancel } };
+        var secondary = new HorizontalStackLayout { Spacing = 12, Children = { _save, _cancel, _stopPreview } };
         var footer = new VerticalStackLayout { Spacing = 10, Margin = new Thickness(0, 14, 0, 0), Children = { _activity, _status, actions, secondary } };
         var root = new Grid { RowDefinitions = new RowDefinitionCollection(new(GridLength.Auto), new(GridLength.Star), new(GridLength.Auto)) };
         root.Add(heading, 0, 0);
@@ -119,12 +126,14 @@ public sealed class GameBuildPage : ContentPage
         _build.Clicked += async (_, _) => await BuildAsync(run: false);
         _buildRun.Clicked += async (_, _) => await BuildAsync(run: true);
         _save.Clicked += (_, _) => SaveSettings();
-        _cancel.Clicked += (_, _) => Cancel();
+        _cancel.Clicked += (_, _) => _cancellation?.Cancel();
+        _stopPreview.Clicked += (_, _) => { StopPreview(); _status.Text = "Preview stopped."; };
         _browse.Clicked += async (_, _) => await ChooseOutputAsync();
         _chooseToolchain.Clicked += async (_, _) => await ChooseToolchainAsync();
         _check.Clicked += async (_, _) => await CheckTargetAsync();
         _advancedToggle.Clicked += (_, _) => SetAdvanced(!_advanced.IsVisible);
-        _toolchain.TextChanged += (_, _) => { _capability = null; UpdateActions(); };
+        _toolchain.TextChanged += (_, _) => { _checking?.Cancel(); _capability = null; UpdateActions(); };
+        _engine.TextChanged += (_, _) => UpdateActions();
         _toolchain.Unfocused += async (_, _) => await CheckTargetAsync();
         _platform.SelectedIndexChanged += async (_, _) => await SelectPlatformAsync();
         _debug.CheckedChanged += (_, args) =>
@@ -149,6 +158,14 @@ public sealed class GameBuildPage : ContentPage
     {
         _cancellation?.Cancel();
         _checking?.Cancel();
+        StopPreview();
+    }
+
+    void StopPreview()
+    {
+        _preview?.Dispose();
+        _preview = null;
+        _stopPreview.IsVisible = false;
     }
 
     public async Task CancelAsync()
@@ -186,9 +203,17 @@ public sealed class GameBuildPage : ContentPage
         var platform = (GameBuildPlatform)_platform.SelectedIndex;
         _selectedPlatform = platform;
         var settings = _settings.Platforms[platform];
-        _assets.SelectedIndex = (int)settings.Assets;
+        var web = platform == GameBuildPlatform.WebGPU;
+        _packaging.IsVisible = !web;
+        _webInfo.IsVisible = web;
+        _toolchain.Placeholder = web ? "Auto-detect emsdk or choose Emscripten.cmake" : "CMake toolchain file (optional for native builds)";
+        _engine.Placeholder = web ? "Engine source directory" : "Engine source directory or installed SDK";
+        _scene.Title = _scene.ItemsSource?.Count == 0
+            ? web ? "Add a scene with a game camera" : "No scenes — creates an empty world"
+            : "Choose a scene";
+        _assets.SelectedIndex = web ? 0 : (int)settings.Assets;
         _compression.SelectedItem = settings.Compression.ToString();
-        _initialCache.IsChecked = settings.IncludeInitialCache;
+        _initialCache.IsChecked = !web && settings.IncludeInitialCache;
         _output.Text = settings.OutputDirectory;
         _toolchain.Text = settings.ToolchainFile;
         _engineBuild.Text = settings.EngineBuildDirectory;
@@ -196,7 +221,7 @@ public sealed class GameBuildPage : ContentPage
         {
             _output.Text = NewOutput();
         }
-        if (platform != GameBuildSettings.HostPlatform)
+        if (platform != GameBuildSettings.HostPlatform && (!web || !WebGpuBuild.HasSources(_engine.Text)))
         {
             SetAdvanced(true);
         }
@@ -349,6 +374,22 @@ public sealed class GameBuildPage : ContentPage
             {
                 _status.Text = "Build failed. " + result.Error;
             }
+            else if (run && platform == GameBuildPlatform.WebGPU)
+            {
+                cancellation.Token.ThrowIfCancellationRequested();
+                StopPreview();
+                _preview = new WebGpuPreview(result.OutputDirectory);
+                _stopPreview.IsVisible = true;
+                _status.Text = "Preview running at " + _preview.Address + "\n" + result.OutputDirectory;
+                try
+                {
+                    await Browser.Default.OpenAsync(_preview.Address, BrowserLaunchMode.External);
+                }
+                catch (Exception error)
+                {
+                    progress.Report("Open the preview URL in your browser. " + error.Message);
+                }
+            }
             else if (run)
             {
                 var pid = GameBuildService.Run(result);
@@ -386,12 +427,21 @@ public sealed class GameBuildPage : ContentPage
         }
         _activity.IsVisible = _activity.IsRunning = building;
         _cancel.IsEnabled = building;
+        _stopPreview.IsEnabled = !building;
         UpdateActions();
     }
 
     void UpdateActions()
     {
-        _build.IsEnabled = _buildRun.IsEnabled = _cancellation is null && _capability?.CanBuild == true;
+        var available = _capability?.CanBuild == true;
+        if (_selectedPlatform == GameBuildPlatform.WebGPU && available)
+        {
+            var sources = WebGpuBuild.HasSources(_engine.Text);
+            available = sources && _scene.SelectedIndex >= 0;
+            _availability.Text = !sources ? "Under Advanced, select a Sailor source checkout with WebGPU support." :
+                _scene.SelectedIndex < 0 ? "Select a startup scene with a game camera." : _capability!.Detail;
+        }
+        _build.IsEnabled = _buildRun.IsEnabled = _cancellation is null && available;
     }
 
     void SetAdvanced(bool visible)

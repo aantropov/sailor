@@ -1,0 +1,206 @@
+using System.Net;
+using System.Text.Json;
+using SailorEditor.Workspace;
+
+namespace SailorEditor.Tests;
+
+public sealed class WebGpuBuildTests : IDisposable
+{
+    readonly string root = Directory.CreateTempSubdirectory("sailor-webgpu-").FullName;
+    string Content => Path.Combine(root, "Content");
+    string Jobs => Path.Combine(root, "jobs.json");
+    string Output => Path.Combine(root, "website");
+
+    public void Dispose() => Directory.Delete(root, recursive: true);
+
+    [Fact]
+    public void DesktopSettingsGetAnIndependentWebTargetWithoutModifyingTheProject()
+    {
+        var file = Path.Combine(root, "BuildSettings.json");
+        const string settings = """
+            {"schemaVersion":1,"configuration":"Debug","startupScene":"Island.world","platforms":{
+                "Windows":{"assets":"Zip"},"Linux":{},"MacOS":{"includeInitialCache":true}}}
+            """;
+        File.WriteAllText(file, settings);
+        var loaded = GameBuildSettingsStore.Load(root);
+        Assert.Equal(settings, File.ReadAllText(file));
+        Assert.Equal(new GamePlatformBuildSettings(), loaded.Platforms[GameBuildPlatform.WebGPU]);
+        loaded.Platforms[GameBuildPlatform.WebGPU] = new() { OutputDirectory = "Web build Я" };
+        GameBuildSettingsStore.Save(root, loaded);
+        var saved = GameBuildSettingsStore.Load(root);
+        Assert.Equal("Web build Я", saved.Platforms[GameBuildPlatform.WebGPU].OutputDirectory);
+        Assert.Equal(GameAssetPackaging.Zip, saved.Platforms[GameBuildPlatform.Windows].Assets);
+        Assert.True(saved.Platforms[GameBuildPlatform.MacOS].IncludeInitialCache);
+        Assert.Equal("Island.world", saved.StartupScene);
+    }
+
+    [Fact]
+    public void ManifestLookupMatchesNativeWorkspaceSelection()
+    {
+        Assert.Null(WebGpuBuild.FindManifest(root));
+        File.WriteAllText(Path.Combine(root, "Game.SAILOR"), "");
+        Assert.Equal("Game.SAILOR", Path.GetFileName(WebGpuBuild.FindManifest(root)));
+        File.WriteAllText(Path.Combine(root, "Other.sailor"), "");
+        Assert.Throws<InvalidDataException>(() => WebGpuBuild.FindManifest(root));
+        File.WriteAllText(Path.Combine(root, "workspace.sailor"), "");
+        Assert.Equal("workspace.sailor", Path.GetFileName(WebGpuBuild.FindManifest(root)));
+    }
+
+    [Fact]
+    public void ToolchainRequiresAnActualCompiler()
+    {
+        const string fake = "Emscripten.cmake";
+        File.WriteAllText(Path.Combine(root, fake), "# Empty");
+        var capability = WebGpuBuild.CheckToolchain(root, fake);
+        Assert.False(capability.CanBuild);
+        Assert.Contains("emsdk", capability.Detail);
+    }
+
+    [Fact]
+    public void GltfBuffersCanBeEmbeddedOrContainedLocalFiles()
+    {
+        byte[] bytes = [1, 2, 3];
+        File.WriteAllBytes(Path.Combine(root, "test buffer.bin"), bytes);
+        Assert.Equal(bytes, WorldChunkGeometry.ReadGltfUri(root, "test%20buffer.bin").ToArray());
+        Assert.Equal(bytes, WorldChunkGeometry.ReadGltfUri(root, "data:application/octet-stream;base64,AQID").ToArray());
+        Assert.Throws<InvalidDataException>(() => WorldChunkGeometry.ReadGltfUri(root, "https://example.invalid/mesh.bin"));
+        Assert.Throws<InvalidOperationException>(() => WorldChunkGeometry.ReadGltfUri(root, "%2E%2E/mesh.bin"));
+        Assert.Throws<InvalidDataException>(() => WorldChunkGeometry.ReadGltfUri(root, "data:,example"));
+    }
+
+    string PrepareProbe()
+    {
+        var current = new DirectoryInfo(AppContext.BaseDirectory);
+        while (current != null && !Directory.Exists(Path.Combine(current.FullName, "Tests", "Fixtures", "WebGPU")))
+        {
+            current = current.Parent;
+        }
+        Assert.NotNull(current);
+        Directory.CreateDirectory(Content);
+        Directory.CreateDirectory(Output);
+        foreach (var source in Directory.EnumerateFiles(Path.Combine(current.FullName, "Tests", "Fixtures", "WebGPU", "Content")))
+        {
+            File.Copy(source, Path.Combine(Content, Path.GetFileName(source)));
+        }
+        return Path.Combine(current.FullName, "Content");
+    }
+
+    void Export(string engine, CancellationToken token = default) =>
+        WebGpuAssets.Export(Content, engine, "Probe.world", Output, Jobs, _ => { }, token);
+
+    [Fact]
+    public void ExporterCanReadEveryEngineShader()
+    {
+        var files = Directory.GetFiles(Path.Combine(PrepareProbe(), "Shaders"), "*.shader");
+        Assert.NotEmpty(files);
+        foreach (var file in files)
+        {
+            var shader = WebGpuAssets.ReadShader(file);
+            Assert.True(shader.Children.ContainsKey("glslCompute") ||
+                shader.Children.ContainsKey("glslVertex") && shader.Children.ContainsKey("glslFragment"), file);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CookPreservesObjectIndicesAndCompilesTheReferencedProjectShader(bool useOverride)
+    {
+        var engine = PrepareProbe();
+        if (!useOverride)
+        {
+            var file = Path.Combine(Content, "Probe.mat");
+            File.WriteAllText(file, File.ReadAllText(file).Split("uniformsVec4:")[0]);
+        }
+        Export(engine);
+        using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(Output, "game.json")));
+        var game = manifest.RootElement;
+        Assert.Equal(2, game.GetProperty("objects").GetInt32());
+        Assert.True(game.GetProperty("sky").GetProperty("srgb").GetBoolean());
+        Assert.True(game.GetProperty("sky").GetProperty("mips").GetBoolean());
+        var occlusion = game.GetProperty("occlusion");
+        Assert.Equal(1.5f, occlusion.GetProperty("ao").GetProperty("occlusionRadius").GetSingle());
+        Assert.True(occlusion.GetProperty("noise").GetProperty("nearest").GetBoolean());
+        Assert.Equal(5, occlusion.GetProperty("vertical").GetProperty("radius").GetInt32());
+        Assert.False(game.GetProperty("bloom").GetProperty("dirt").GetProperty("mips").GetBoolean());
+        Assert.Equal(.35f, game.GetProperty("bloom").GetProperty("intensity").GetSingle());
+        Assert.Equal("AGX", game.GetProperty("exposure").GetProperty("tone").GetString());
+        var draw = Assert.Single(game.GetProperty("draws").EnumerateArray());
+        Assert.Equal(1, Assert.Single(draw.GetProperty("objects").EnumerateArray()).GetInt32());
+        Assert.Equal(36, draw.GetProperty("count").GetInt32());
+        Assert.Equal(draw.GetProperty("indexOffset").GetInt64() + 36 * 4, new FileInfo(Path.Combine(Output, "geometry.bin")).Length);
+        var material = Assert.Single(game.GetProperty("materials").EnumerateArray());
+        var sampler = material.GetProperty("textures").GetProperty("baseColorSampler");
+        Assert.True(sampler.GetProperty("srgb").GetBoolean());
+        Assert.True(sampler.GetProperty("repeat").GetBoolean());
+        Assert.True(sampler.GetProperty("nearest").GetBoolean());
+        Assert.True(File.Exists(Path.Combine(Output, sampler.GetProperty("file").GetString()!)));
+        var tint = material.GetProperty("uniforms").GetProperty("tint");
+        Assert.Equal(1f, tint[useOverride ? 0 : 1].GetSingle());
+        using var jobs = JsonDocument.Parse(File.ReadAllText(Jobs));
+        var source = jobs.RootElement.GetProperty(material.GetProperty("program").GetString()!);
+        Assert.Equal("Probe.shader TINT", source.GetProperty("name").GetString());
+        var fragment = source.GetProperty("stages").GetProperty("frag").GetString();
+        Assert.Contains("#define SAILOR_WEBGPU", fragment);
+        Assert.Contains("#define TINT", fragment);
+        Assert.Contains("material.instance[index].tint.rgba", fragment);
+        Assert.DoesNotContain("MeshRendererComponent", File.ReadAllText(Path.Combine(Output, "scene.world")));
+        Assert.DoesNotContain(root, File.ReadAllText(Path.Combine(Output, "game.json")));
+    }
+
+    [Fact]
+    public void InvalidTextureReferencesDoNotSilentlyBecomeWhite()
+    {
+        var engine = PrepareProbe();
+        var path = Path.Combine(Content, "Probe.mat");
+        File.WriteAllText(path, File.ReadAllText(path).Replace("D6731B68", "invalid"));
+        Assert.Contains("baseColorSampler", Assert.Throws<InvalidDataException>(() => Export(engine)).Message);
+        Assert.False(File.Exists(Jobs));
+    }
+
+    [Fact]
+    public void MissingShaderVariantsDoNotSilentlyUseADifferentMaterial()
+    {
+        var engine = PrepareProbe();
+        var path = Path.Combine(Content, "Probe.mat");
+        File.WriteAllText(path, File.ReadAllText(path).Replace("TINT", "MISSING"));
+        var error = Assert.Throws<InvalidDataException>(() => Export(engine));
+        Assert.Contains("Probe.shader MISSING", error.Message);
+        Assert.False(File.Exists(Jobs));
+    }
+
+    [Fact]
+    public void CancelledCookStopsBeforeProcessingAssets()
+    {
+        var engine = PrepareProbe();
+        Assert.Throws<OperationCanceledException>(() => Export(engine, new CancellationToken(true)));
+        Assert.False(File.Exists(Jobs));
+    }
+
+    [Fact]
+    public async Task PreviewServesOnlyBuildAssetsOnLoopbackAndStopsWithItsOwner()
+    {
+        Assert.Throws<InvalidDataException>(() => new WebGpuPreview(root));
+        File.WriteAllText(Path.Combine(root, "index.html"), "game");
+        File.WriteAllBytes(Path.Combine(root, "SailorWeb.wasm"), [0, 97, 115, 109]);
+        File.WriteAllText(Path.Combine(root, "Renderer.mjs"), "");
+        File.WriteAllText(Path.Combine(root, "secret.json"), "unrelated");
+        File.WriteAllText(Path.Combine(root, "secret.png"), "unrelated");
+        using var preview = new WebGpuPreview(root);
+        Assert.Equal("127.0.0.1", preview.Address.Host);
+        using var client = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = preview.Address };
+        Assert.Equal("game", await client.GetStringAsync("/"));
+        using var wasm = await client.GetAsync("SailorWeb.wasm?cache=1");
+        Assert.Equal("application/wasm", wasm.Content.Headers.ContentType?.MediaType);
+        Assert.Equal(4, wasm.Content.Headers.ContentLength);
+        using var script = await client.SendAsync(new HttpRequestMessage(HttpMethod.Head, "Renderer.mjs"));
+        Assert.Equal("text/javascript", script.Content.Headers.ContentType?.MediaType);
+        foreach (var file in new[] { "secret.json", "secret.png", "sub/index.html", "..%2findex.html", "missing" })
+        {
+            using var missing = await client.GetAsync(file);
+            Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        }
+        preview.Dispose();
+        await Assert.ThrowsAsync<HttpRequestException>(() => client.GetAsync("/"));
+    }
+}
