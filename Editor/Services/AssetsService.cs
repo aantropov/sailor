@@ -720,6 +720,16 @@ namespace SailorEditor.Services
             }
         }
 
+        internal async Task<WorldFile?> ResolveWorldAsync(string path)
+        {
+            if (FindAssetBySourcePath(path) is WorldFile world)
+            {
+                return world;
+            }
+            await ResolveFolderAsync(Path.GetDirectoryName(path)!);
+            return FindAssetBySourcePath(path) as WorldFile;
+        }
+
         AssetFile? FindAssetBySourcePath(string sourcePath) =>
             Files.FirstOrDefault(asset =>
                 asset.Asset is not null &&

@@ -17,6 +17,7 @@ public class AppDelegate : MauiUIApplicationDelegate
     static readonly Selector ReloadAssetsSelector = new("reloadAssets:");
     static readonly Selector CompileWorkspaceSelector = new("compileWorkspace:");
     static readonly Selector BuildGameSelector = new("buildGame:");
+    static readonly Selector PrepareWorldChunksSelector = new("prepareWorldChunks:");
     static readonly Selector ReconfigureWorkspaceSelector = new("reconfigureWorkspace:");
     static readonly Selector ClearWorkspaceCacheSelector = new("clearWorkspaceCache:");
     static readonly Selector RerunEngineSelector = new("rerunEngine:");
@@ -103,6 +104,10 @@ public class AppDelegate : MauiUIApplicationDelegate
         builder.InsertSiblingMenuAfter(
             buildMenu,
             UIMenuIdentifier.File.GetConstant().ToString());
+
+        var toolsMenu = UIMenu.Create("Tools", null, new NSString("com.sailor.tools"), 0,
+            new UIMenuElement[] { UICommand.Create("Prepare World Chunks…", null, PrepareWorldChunksSelector, null) });
+        builder.InsertSiblingMenuAfter(toolsMenu, "com.sailor.build");
     }
 
     public static void RequestMenuRebuild()
@@ -166,6 +171,10 @@ public class AppDelegate : MauiUIApplicationDelegate
     [Export("buildGame:")]
     public void BuildGame(NSObject sender)
         => _ = MauiProgram.GetService<GameBuildWindowService>().ShowAsync();
+
+    [Export("prepareWorldChunks:")]
+    public void PrepareWorldChunks(NSObject sender)
+        => _ = MauiProgram.GetService<WorldChunksWindowService>().ShowAsync();
 
     [Export("reconfigureWorkspace:")]
     public void ReconfigureWorkspace(NSObject sender)

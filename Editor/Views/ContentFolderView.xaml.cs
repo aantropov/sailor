@@ -399,35 +399,7 @@ namespace SailorEditor.Views
                 return;
             }
 
-            var worldService = MauiProgram.GetService<WorldService>();
-            var history = MauiProgram.GetService<ICommandHistoryService>();
-            if (history.CanUndo)
-            {
-                var save = await page.DisplayAlert(
-                    "Save current world",
-                    "The current world has editor changes. Save it before opening another world?",
-                    "Save",
-                    "Discard");
-
-                if (save)
-                {
-                    var saveResult = await worldService.SaveCurrentWorldAsync(confirmExisting: false);
-                    if (saveResult.Outcome == SceneSaveOutcome.Cancelled)
-                    {
-                        return;
-                    }
-                    if (!saveResult.Succeeded)
-                    {
-                        await page.DisplayAlert("Save failed", saveResult.Error ?? "Unable to save the current world asset.", "OK");
-                        return;
-                    }
-                }
-            }
-
-            if (!await worldService.LoadWorldAsync(worldFile))
-            {
-                await page.DisplayAlert("Open world failed", $"Unable to open {worldFile.DisplayName}.", "OK");
-            }
+            await MauiProgram.GetService<WorldService>().OpenWorldWithSavePromptAsync(page, worldFile);
         }
 
         async Task<CommandResult> DispatchContentGroupAsync(string description, IEnumerable<IEditorCommand> commands, bool throwOnFailure = true)

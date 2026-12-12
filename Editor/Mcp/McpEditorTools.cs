@@ -1,5 +1,6 @@
 #nullable enable
 
+using ModelContextProtocol;
 using ModelContextProtocol.Server;
 using SailorEditor.AI;
 using SailorEditor.Commands;
@@ -40,6 +41,7 @@ internal sealed class McpEditorTools
     readonly McpAssetOperations _assetOperations;
     readonly McpWorkspaceOperations _workspaceOperations;
     readonly McpCSharpEvaluator _csharpEvaluator;
+    readonly WorldChunkPreparationService _worldChunks;
 
     public McpEditorTools(
         IEditorThreadDispatcher editorThread,
@@ -53,7 +55,8 @@ internal sealed class McpEditorTools
         McpLandscapeOperations landscapeOperations,
         McpAssetOperations assetOperations,
         McpWorkspaceOperations workspaceOperations,
-        McpCSharpEvaluator csharpEvaluator)
+        McpCSharpEvaluator csharpEvaluator,
+        WorldChunkPreparationService worldChunks)
     {
         _editorThread = editorThread;
         _contextProvider = contextProvider;
@@ -67,6 +70,7 @@ internal sealed class McpEditorTools
         _assetOperations = assetOperations;
         _workspaceOperations = workspaceOperations;
         _csharpEvaluator = csharpEvaluator;
+        _worldChunks = worldChunks;
     }
 
     public McpServerTool[] CreateTools() =>
@@ -221,6 +225,19 @@ internal sealed class McpEditorTools
                 UseStructuredContent = true,
             }),
         McpServerTool.Create(
+            (WorldChunkOptions options, IProgress<ProgressNotificationValue> progress, CancellationToken cancellationToken) =>
+                PrepareWorldChunksAsync(options, progress, cancellationToken),
+            new()
+            {
+                Name = "sailor_world_chunks_prepare",
+                Description =
+                    "Prepare a saved .world asset into a streamed world, manifest and near/far HLOD proxies. " +
+                    "World, output and optional reuseFrom paths are relative to the active project's Content. " +
+                    "Output must be a new directory. Settings include distances, HLOD ratios/errors, streaming budgets, " +
+                    "path tracing, resident name prefixes and instance preservation. Supports cancellation and MCP progress.",
+                UseStructuredContent = true,
+            }),
+        McpServerTool.Create(
             (bool confirm,
                 string code,
                 int timeoutMs,
@@ -334,6 +351,25 @@ internal sealed class McpEditorTools
                 UseStructuredContent = true,
             }),
     ];
+
+    async Task<WorldChunkResult> PrepareWorldChunksAsync(WorldChunkOptions options,
+        IProgress<ProgressNotificationValue> progress, CancellationToken cancellationToken)
+    {
+        var context = await _editorThread.InvokeAsync(
+            () => Task.FromResult((_engine.GetLaunchContext(), _engine.EngineContentDirectory)), cancellationToken);
+        return await _worldChunks.PrepareAsync(context.Item1.ContentDirectory, context.Item2, options,
+            new WorldChunkMcpProgress(progress), cancellationToken).ConfigureAwait(false);
+    }
+
+    sealed class WorldChunkMcpProgress(IProgress<ProgressNotificationValue> progress) : IProgress<WorldChunkProgress>
+    {
+        public void Report(WorldChunkProgress update) => progress.Report(new()
+        {
+            Progress = (float)(update.Fraction * 100),
+            Total = 100,
+            Message = update.Detail is null ? update.Stage : $"{update.Stage} · {update.Detail}",
+        });
+    }
 
     public Task<McpEditorStateSnapshot> GetEditorStateAsync(
         CancellationToken cancellationToken = default) =>
