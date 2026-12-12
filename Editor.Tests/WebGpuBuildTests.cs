@@ -139,13 +139,16 @@ public sealed class WebGpuBuildTests : IDisposable
         var tint = material.GetProperty("uniforms").GetProperty("tint");
         Assert.Equal(1f, tint[useOverride ? 0 : 1].GetSingle());
         using var jobs = JsonDocument.Parse(File.ReadAllText(Jobs));
+        Assert.Equal("ImGuiUI.shader", jobs.RootElement.GetProperty("ui").GetProperty("name").GetString());
         var source = jobs.RootElement.GetProperty(material.GetProperty("program").GetString()!);
         Assert.Equal("Probe.shader TINT", source.GetProperty("name").GetString());
         var fragment = source.GetProperty("stages").GetProperty("frag").GetString();
         Assert.Contains("#define SAILOR_WEBGPU", fragment);
         Assert.Contains("#define TINT", fragment);
         Assert.Contains("material.instance[index].tint.rgba", fragment);
-        Assert.DoesNotContain("MeshRendererComponent", File.ReadAllText(Path.Combine(Output, "scene.world")));
+        var world = File.ReadAllText(Path.Combine(Output, "scene.world"));
+        Assert.DoesNotContain("MeshRendererComponent", world);
+        Assert.Contains("WebProbe::Spinner", world);
         Assert.DoesNotContain(root, File.ReadAllText(Path.Combine(Output, "game.json")));
     }
 
@@ -180,6 +183,7 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.Equal(.5f, passes[0].GetProperty("scale").GetSingle());
         using var jobs = JsonDocument.Parse(File.ReadAllText(Jobs));
         Assert.True(jobs.RootElement.TryGetProperty("linearize", out _));
+        Assert.False(jobs.RootElement.TryGetProperty("ui", out _));
     }
 
     [Fact]

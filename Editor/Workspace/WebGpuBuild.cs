@@ -117,7 +117,8 @@ internal static class WebGpuBuild
 
         var toolchain = ToolchainPath(workspace, request.Options.ToolchainFile);
         var configuration = request.Configuration;
-        var identity = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{engine}\n{workspace}\n{toolchain}")))[..16];
+        var identity = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+            $"{engine}\n{workspace}\n{source}\n{toolchain}")))[..16];
         var configured = request.EngineBuildDirectory ?? request.Options.EngineBuildDirectory;
         var build = string.IsNullOrWhiteSpace(configured)
             ? Path.Combine(GameBuildEnvironment.FindEngineBuild(engine, request.Platform, configuration), identity)

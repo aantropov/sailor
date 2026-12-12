@@ -56,6 +56,7 @@ try {
         checkBindings(programs[pass.program], new Set(["frame", "light", "data", "sailorLinear", "sailorRepeat",
             ...Object.keys(pass.inputs)]));
     }
+    if (programs.ui) checkBindings(programs.ui, new Set(["pc", "sTexture", "sailorLinear"]));
     writeFileSync(join(output, "shaders.json"), JSON.stringify({ programs, requiredLimits }));
 } catch (error) {
     console.error(error.message);

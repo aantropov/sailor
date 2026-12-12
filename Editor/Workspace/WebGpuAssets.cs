@@ -178,6 +178,10 @@ internal sealed class WebGpuAssets(string output, string content, string engineC
         {
             _clouds = ReadTexture(FindTexture("Textures/CloudsMap.png"));
         }
+        if (passes.Any(pass => Text(pass, "name") == "RenderImGui"))
+        {
+            AddProgram("ui", Find("Shaders/ImGuiUI.shader"));
+        }
         var eye = passes.FirstOrDefault(pass => Text(pass, "name") == "EyeAdaptation");
         var tone = passes.FirstOrDefault(pass => Text(pass, "tag") == "Tonemapping");
         static Map Option(Map? pass, string name, string section = "vec4") => pass is null ? new() :

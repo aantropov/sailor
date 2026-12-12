@@ -11,6 +11,7 @@
 #include "ECS/LightingECS.h"
 #include "Physics/JoltRuntime.h"
 #include "Workspace/WorkspaceModuleApi.h"
+#include "Platform/Web/Overlay.h"
 #include <cstdarg>
 #include <emscripten.h>
 
@@ -82,6 +83,7 @@ namespace
 	TVector<GameObjectPtr> objects;
 	TVector<glm::mat4> transforms;
 	FrameState previous;
+	Web::Overlay overlay;
 
 	// Borrowed views, valid until the next Tick. GPU buffer layouts are shared
 	// with the desktop engine, including integer fields and std430 padding.
@@ -94,8 +96,9 @@ namespace
 		const RHI::RHILightShaderData* lights;
 		uint32_t lightCount;
 		uint32_t shadowLight;
+		const Web::Overlay::Frame* ui;
 	};
-	static_assert(sizeof(WebFrame) == 7 * sizeof(uint32_t));
+	static_assert(sizeof(WebFrame) == 8 * sizeof(uint32_t));
 	static_assert(sizeof(RHI::UboFrameData) == 232);
 	static_assert(sizeof(SkyParameters) == 124);
 	static_assert(sizeof(RHI::RHILightShaderData) == 96);
@@ -192,6 +195,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE int SailorStart(const char* data, size_t length,
 	{
 		App::Initialize();
 		App::GetMainWindow()->SetRenderArea({ width, height });
+		overlay.Initialize();
 #if defined(SAILOR_WORKSPACE_MODULE)
 		RegisterProject();
 #endif
@@ -205,13 +209,15 @@ extern "C" EMSCRIPTEN_KEEPALIVE int SailorStart(const char* data, size_t length,
 	}
 }
 
-extern "C" EMSCRIPTEN_KEEPALIVE const WebFrame* SailorTick(int time)
+extern "C" EMSCRIPTEN_KEEPALIVE const WebFrame* SailorTick(int time, int clientWidth, int clientHeight)
 {
 	try
 	{
 		auto& window = App::GetMainWindow();
 		FrameState current(world.GetRawPtr(), time, Win32::GlobalInput::GetInputState(), window->GetCenterPointClient(), &previous);
+		overlay.Begin(window->GetRenderArea(), clientWidth, clientHeight, current.GetDeltaTime());
 		world->Tick(current);
+		const auto* ui = overlay.End(window->GetRenderArea());
 		if (App::IsShutdownRequested())
 		{
 			return nullptr;
@@ -237,7 +243,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE const WebFrame* SailorTick(int time)
 		const auto sky = lighting->GetSky();
 		view = { &frameData, &cameraWorld, transforms.GetData(),
 			sky ? &sky->GetSkyParameters() : &defaultSky, lights.GetData(),
-			static_cast<uint32_t>(lights.Num()), lighting->GetShadowLightIndex() };
+			static_cast<uint32_t>(lights.Num()), lighting->GetShadowLightIndex(), ui };
 		return &view;
 	}
 	catch (const std::exception& error)
@@ -257,25 +263,36 @@ extern "C" EMSCRIPTEN_KEEPALIVE void SailorResize(int width, int height)
 	App::GetMainWindow()->SetRenderArea({ width, height });
 }
 
-extern "C" EMSCRIPTEN_KEEPALIVE void SailorKey(uint32_t key, bool down)
+extern "C" EMSCRIPTEN_KEEPALIVE bool SailorKey(uint32_t key, bool down)
 {
-	Win32::GlobalInput::SetKeyState(key, down ? Win32::KeyState::Pressed : Win32::KeyState::Up);
+	Win32::GlobalInput::ApplyEvent({ .m_type = Platform::InputEvent::Type::Key, .m_key = key, .m_bIsPressed = down });
+	return ImGui::GetIO().WantCaptureKeyboard;
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void SailorCharacter(uint32_t character)
+{
+	Win32::GlobalInput::ApplyEvent({ .m_type = Platform::InputEvent::Type::CharacterUtf16, .m_key = character });
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE void SailorButton(uint32_t button, bool down)
 {
-	Win32::GlobalInput::SetMouseButtonState(button, down ? Win32::KeyState::Pressed : Win32::KeyState::Up);
+	const auto cursor = Win32::GlobalInput::GetInputState().GetCursorPos();
+	Win32::GlobalInput::ApplyEvent({ .m_type = Platform::InputEvent::Type::MouseButton,
+		.m_x = float(cursor.x), .m_y = float(cursor.y), .m_button = int(button), .m_bIsPressed = down });
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE void SailorMouse(int x, int y, float dx, float dy, float wheel)
 {
-	Win32::GlobalInput::SetCursorPosition(x, y);
+	Win32::GlobalInput::ApplyEvent({ .m_type = Platform::InputEvent::Type::MousePos, .m_x = float(x), .m_y = float(y) });
 	App::GetMainWindow()->AddMouseDelta({ dx, dy });
-	Win32::GlobalInput::AddMouseWheelDelta(wheel);
+	if (wheel != 0)
+	{
+		Win32::GlobalInput::ApplyEvent({ .m_type = Platform::InputEvent::Type::MouseWheel, .m_y = wheel });
+	}
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE void SailorFocus(bool active)
 {
 	App::GetMainWindow()->SetActive(active);
-	Win32::GlobalInput::Reset();
+	Win32::GlobalInput::ApplyEvent({ .m_type = Platform::InputEvent::Type::Focus, .m_bIsPressed = active });
 }

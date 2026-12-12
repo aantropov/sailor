@@ -1,9 +1,7 @@
 #include "Input.h"
 #include "Core/SpinLock.h"
 #include "Containers/Vector.h"
-#if !defined(SAILOR_WEBGPU)
-#include "Submodules/ImGuiApi.h"
-#endif
+#include "Submodules/ImGuiInput.h"
 #include <algorithm>
 #include <utility>
 #if defined(_WIN32)
@@ -247,7 +245,5 @@ void GlobalInput::ApplyEvent(const Platform::InputEvent& event)
 	default:
 		break;
 	}
-#if !defined(SAILOR_WEBGPU)
-	ImGuiApi::HandleInput(event);
-#endif
+	ImGuiInput::HandleInput(event);
 }

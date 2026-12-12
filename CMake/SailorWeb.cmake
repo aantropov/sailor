@@ -1,5 +1,6 @@
 # Build the engine and the workspace together. Browsers cannot load desktop modules.
 find_package(glm CONFIG REQUIRED)
+find_package(imgui CONFIG REQUIRED)
 find_package(magic_enum CONFIG REQUIRED)
 find_package(yaml-cpp CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
@@ -57,7 +58,7 @@ target_compile_features(SailorWebRuntime PUBLIC cxx_std_20)
 target_compile_definitions(SailorWebRuntime PUBLIC SAILOR_WEBGPU SAILOR_ENGINE_VERSION="${PROJECT_VERSION}")
 target_include_directories(SailorWebRuntime PUBLIC Runtime External "${CMAKE_BINARY_DIR}/include")
 target_compile_options(SailorWebRuntime PUBLIC -fwasm-exceptions -include type_traits)
-target_link_libraries(SailorWebRuntime PUBLIC glm::glm magic_enum::magic_enum yaml-cpp::yaml-cpp
+target_link_libraries(SailorWebRuntime PUBLIC glm::glm imgui::imgui magic_enum::magic_enum yaml-cpp::yaml-cpp
   nlohmann_json::nlohmann_json Jolt::Jolt)
 sailor_generate_workspace_interface(SailorWebRuntime "${PROJECT_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/include" "webgpu")
 

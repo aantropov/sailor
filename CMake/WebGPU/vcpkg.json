@@ -3,6 +3,7 @@
   "version-string": "1",
   "dependencies": [
     "glm",
+    "imgui",
     "joltphysics",
     "magic-enum",
     "nlohmann-json",

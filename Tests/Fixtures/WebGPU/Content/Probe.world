@@ -18,13 +18,13 @@ prefabs:
       zFar: 100
 - gameObjects:
   - name: Box
-    mobilityType: Stationary
+    mobilityType: Dynamic
     instanceId: 382D847023214C53910F
     parentIndex: 4294967295
     position: [0, 0, 0, 1]
     rotation: [0, 0, 0, 1]
     scale: [1, 1, 1, 1]
-    components: [0]
+    components: [0, 1]
   components:
   - typename: Sailor::MeshRendererComponent
     overrideProperties:
@@ -32,3 +32,6 @@ prefabs:
       model: "{A1450002-0000-4000-8000-000000000002}"
       overrideMaterials:
       - "{29CB5BF7-2FDC-42CD-ADC4-5F47ED26BC44}"
+  - typename: WebProbe::Spinner
+    overrideProperties:
+      instanceId: 1D3683AB611B46218DF44650C8D90154_382D847023214C53910F

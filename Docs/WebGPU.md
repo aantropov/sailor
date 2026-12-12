@@ -26,7 +26,9 @@ the shader compiler and validates the exported world. The site needs no build to
 
 Save the project, open **Build → Build Game…** and select **WebGPU**. Choose
 Debug or Release, a startup `.world` with a game camera, and a new directory
-outside the project and engine. **Build** writes the site. **Build & Run** also
+outside the project and engine. If the project references an installed SDK,
+point **Advanced Options → Engine Source or SDK** to the source checkout
+containing the WebGPU target. **Build** writes the site. **Build & Run** also
 opens a loopback preview. **Stop Preview** or closing the build window stops the
 server. **Save Settings** stores WebGPU options alongside the desktop targets
 in `BuildSettings.json`.
@@ -40,6 +42,10 @@ dotnet run --project Tools/SailorBuild -c Release -- \
   --workspace "$PWD/Tests/Fixtures/WebGPU" --startup-scene Probe.world \
   --output "$HOME/SailorBuilds/Probe" --run
 ```
+
+In the example, click **Spin** to rotate the cube, change **Speed** and click
+**Pause**. Edit **Label** to change the window title. The controls run in the
+[project's C++ component](../Tests/Fixtures/WebGPU/Source/WorkspaceModule.cpp).
 
 For your own project, replace the workspace and scene. The scene path is
 relative to the project's content directory. Omit `--startup-scene` to reuse
@@ -65,6 +71,12 @@ A click or key press may be needed for sound.
   workspace module API used by desktop builds. The player ticks the engine
   world with keyboard and pointer input and reads the camera, transforms,
   lights and sky parameters after each tick.
+- A camera with a `RenderImGui` pass draws project widgets after tonemapping.
+  The game uses its normal ImGui calls in `Tick`. The browser sends keyboard,
+  text and pointer events through Sailor input and scales the widget positions
+  independently of render resolution. The WebGPU overlay supports the default
+  font atlas and built-in widgets. Custom GPU textures and draw callbacks are
+  unsupported.
 - The exporter resolves project assets before engine assets. It reads imported
   glTF and GLB meshes, material overrides, textures and auto-play sounds.
   Repeated meshes share GPU buffers. Keep the project's asset sidecars with
@@ -122,9 +134,11 @@ node Tests/Fixtures/WebGPU/Smoke.mjs "$test_tools/runtime"
 WEBGPU_BROWSER=webkit node Tests/Fixtures/WebGPU/Smoke.mjs "$test_tools/runtime"
 ```
 
-The test samples two material textures, verifies the depth of a box through a
-custom camera pass and checks changed pixels after editing GLSL while keeping
-the WASM binary identical. It links the base shader catalog and each individual
-keyword variant, exercises Jolt motion in the uploaded instance buffers and
-checks that invalid exports leave no published game. Pipeline creation checks
+The test compiles the example workspace, edits its ImGui title and rotates
+the mesh after a HiDPI resize. It samples two material textures, verifies the
+depth of a box through a custom camera pass and checks changed pixels after
+editing GLSL while keeping the WASM binary identical. It links the base shader
+catalog and each individual keyword variant, checks Jolt motion in the
+uploaded instance buffers and verifies that invalid exports leave no
+published game. Pipeline creation checks
 shader compatibility. It does not establish visual parity for every desktop pass.

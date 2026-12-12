@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -17,9 +17,14 @@ const fixture = fileURLToPath(new URL(".", import.meta.url));
 const engine = resolve(fixture, "../../..");
 const cli = join(engine, "Tools/SailorBuild/bin/Release/net10.0/SailorBuild.dll");
 const root = mkdtempSync(join(tmpdir(), "Sailor WebGPU "));
-const workspace = join(root, "Game Я");
+// CMake caches the workspace source path. Give it a stable, private path
+// across browser runs and never replace an existing project.
+const scratch = process.argv[2] ? resolve(process.argv[2]) : root;
+mkdirSync(scratch, { recursive: true });
+const workspace = join(scratch, "Game Я");
+mkdirSync(workspace);
 const source = join(workspace, "Content/Probe.shader");
-const build = process.argv[2] ? resolve(process.argv[2]) : join(root, "runtime");
+const build = join(scratch, "runtime");
 
 function publish(name, expectedError) {
     const output = join(root, name);
@@ -117,16 +122,17 @@ async function verifyShaderCatalog(page) {
 async function verify(browser, directory, channel) {
     const preview = spawn("dotnet", [cli, "--preview", directory], { stdio: ["ignore", "pipe", "inherit"] });
     const exit = once(preview, "exit");
-    const page = await browser.newPage({ viewport: { width: 640, height: 360 } });
+    const page = await browser.newPage({ viewport: { width: 640, height: 360 }, deviceScaleFactor: channel === 0 ? 2 : 1 });
     try {
         const errors = [];
-        if (channel === undefined) {
-            // Observe the matrices actually uploaded for the dynamic box in
-            // PhysicsFallingBodies. No test hooks are compiled into the game.
+        if (channel !== 2) {
+            // Observe the matrices uploaded for the project cube and the
+            // dynamic box in PhysicsFallingBodies without in-game test hooks.
             await page.addInitScript(() => {
                 const write = GPUQueue.prototype.writeBuffer;
                 GPUQueue.prototype.writeBuffer = function (buffer, offset, data, ...rest) {
                     if (buffer.label === "PerInstanceData" && data[15] === 1) {
+                        window.rotation = data[48 + 2];
                         const y = data[3 * 48 + 13];
                         window.initialHeight ??= y;
                         window.currentHeight = y;
@@ -152,7 +158,7 @@ async function verify(browser, directory, channel) {
             return;
         }
         await page.setViewportSize({ width: 420, height: 520 });
-        await page.waitForFunction(() => document.querySelector("canvas").height === 520);
+        await page.waitForFunction(() => document.querySelector("canvas").height === 520 * devicePixelRatio);
         const pixels = await page.evaluate(async data => {
             const bitmap = await createImageBitmap(await (await fetch("data:image/png;base64," + data)).blob());
             const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d");
@@ -168,7 +174,19 @@ async function verify(browser, directory, channel) {
         assert.ok(corner.every(v => v > 10), "Default sky missing " + JSON.stringify(pixels));
         assert.deepEqual(errors, []);
         console.log(browser.browserType().name(), "left/right RGB", left, right, "background RGB", corner);
-        if (channel === 0) await verifyShaderCatalog(page);
+        if (channel === 0) {
+            const title = { clip: { x: 22, y: 17, width: 135, height: 17 } };
+            const before = await page.screenshot(title);
+            await page.mouse.click(65, 107);
+            await page.keyboard.type("Cube");
+            await page.keyboard.press("Backspace");
+            await page.mouse.click(58, 55);
+            await page.waitForFunction(() => Math.abs(window.rotation) > .1);
+            assert.notDeepEqual(await page.screenshot(title), before);
+            assert.deepEqual(errors, []);
+            console.log(browser.browserType().name(), "C++ ImGui controls rotated the mesh after a HiDPI resize.");
+            await verifyShaderCatalog(page);
+        }
     } finally {
         if (preview.exitCode == null) preview.kill("SIGINT");
         await exit;
@@ -178,6 +196,8 @@ async function verify(browser, directory, channel) {
 
 try {
     cpSync(join(fixture, "Content"), join(workspace, "Content"), { recursive: true });
+    cpSync(join(fixture, "Source"), join(workspace, "Source"), { recursive: true });
+    cpSync(join(fixture, "workspace.sailor"), join(workspace, "workspace.sailor"));
     const original = readFileSync(source, "utf8");
     const red = publish("red");
     // The front of the 1 m box sits 2.5 m from the camera. Sample its
@@ -226,5 +246,6 @@ try {
     }
     console.log("WebGPU export and shader smoke passed.");
 } finally {
+    rmSync(workspace, { recursive: true, force: true });
     rmSync(root, { recursive: true, force: true });
 }

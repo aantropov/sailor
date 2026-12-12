@@ -31,8 +31,13 @@ function bindInput(game) {
         if (event.type === "keydown" && (event.metaKey || event.ctrlKey && !event.code.startsWith("Control"))) return;
         const code = /^Key[A-Z]$|^Digit[0-9]$/.test(event.code) ? event.code.at(-1).charCodeAt(0)
             : keys[event.code] ?? event.keyCode;
-        if (code > 0 && code < 256) game._SailorKey(code, event.type === "keydown");
-        if (event.code === "Space" || event.code.startsWith("Arrow")) event.preventDefault();
+        const captured = code > 0 && code < 256 && game._SailorKey(code, event.type === "keydown");
+        if (event.type === "keydown" && !event.altKey && [...event.key].length === 1) {
+            for (let i = 0; i < event.key.length; i++) game._SailorCharacter(event.key.charCodeAt(i));
+        }
+        if (captured || event.code === "Space" || event.code === "Backspace" || event.code.startsWith("Arrow")) {
+            event.preventDefault();
+        }
     };
     listen(window, "keydown", key);
     listen(window, "keyup", key);
@@ -51,8 +56,14 @@ function bindInput(game) {
         mouse(event);
         game._SailorButton([0, 2, 1][event.button] ?? 3, true);
     });
-    listen(canvas, "pointerup", event => game._SailorButton([0, 2, 1][event.button] ?? 3, false));
-    listen(canvas, "pointercancel", () => game._SailorFocus(document.hasFocus()));
+    listen(canvas, "pointerup", event => {
+        mouse(event);
+        game._SailorButton([0, 2, 1][event.button] ?? 3, false);
+    });
+    listen(canvas, "pointercancel", () => {
+        game._SailorFocus(false);
+        if (document.hasFocus()) game._SailorFocus(true);
+    });
     listen(canvas, "contextmenu", event => event.preventDefault());
     listen(canvas, "wheel", event => { event.preventDefault(); mouse(event); }, { passive: false });
 }
@@ -162,16 +173,16 @@ async function start() {
             if (resize()) game._SailorResize(canvas.width, canvas.height);
             if (previous !== undefined) elapsed += Math.min(now - previous, 100);
             previous = now;
-            const address = game._SailorTick(Math.round(elapsed));
+            const address = game._SailorTick(Math.round(elapsed), canvas.clientWidth, canvas.clientHeight);
             if (!game._SailorRunning()) return stop();
             if (!address) throw new Error(diagnostic || "The engine stopped.");
             // WebFrame in App.cpp. Reacquire these views after each Tick because the heap can grow.
             const heap = game.HEAPU8.buffer;
-            const [frameData, camera, models, sky, lights, count, shadowLight] = new Uint32Array(heap, address, 7);
+            const [frameData, camera, models, sky, lights, count, shadowLight, ui] = new Uint32Array(heap, address, 8);
             const view = {
                 frame: new Float32Array(heap, frameData, 58), camera: new Float32Array(heap, camera, 16),
                 models: new Float32Array(heap, models, objects * 16), sky: sky && new Float32Array(heap, sky, 31),
-                lights: new Float32Array(heap, lights, count * 24), shadowLight
+                lights: new Float32Array(heap, lights, count * 24), shadowLight, ui: ui && new Uint32Array(heap, ui, 9)
             };
             renderer.draw(view);
             audio?.(view);

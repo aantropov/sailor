@@ -4,6 +4,9 @@ const vertices = [{ arrayStride: 72, attributes: [3, 3, 2, 4, 3, 3].map((width, 
     ({ shaderLocation: i, offset: [0, 12, 24, 32, 48, 60][i], format: "float32x" + width })) }];
 const fullscreen = [{ arrayStride: 20, attributes: [{ shaderLocation: 0, offset: 0, format: "float32x3" },
     { shaderLocation: 2, offset: 12, format: "float32x2" }] }];
+const uiVertices = [{ arrayStride: 20, attributes: [
+    { shaderLocation: 0, offset: 0, format: "float32x2" }, { shaderLocation: 2, offset: 8, format: "float32x2" },
+    { shaderLocation: 3, offset: 16, format: "unorm8x4" }] }];
 const alpha = { color: { operation: "add", srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha" },
     alpha: { operation: "add", srcFactor: "one", dstFactor: "one-minus-src-alpha" } };
 const preserve = { srcFactor: "zero", dstFactor: "one" };
@@ -132,9 +135,10 @@ export async function createRenderer(device, canvas, scene, geometry, programs, 
         const source = programs[id];
         const description = {
             label: source.name, layout: "auto",
-            vertex: { module: module(source.name + " vertex", source.vert.code), buffers: material ? vertices : fullscreen },
+            vertex: { module: module(source.name + " vertex", source.vert.code),
+                buffers: id === "ui" ? uiVertices : material ? vertices : fullscreen },
             fragment: { module: module(source.name + " fragment", source.frag.code),
-                targets: [{ format: target, blend: id === "blit" && target === hdr ? alpha : blending[material?.blend] }] },
+                targets: [{ format: target, blend: id === "ui" || (id === "blit" && target === hdr) ? alpha : blending[material?.blend] }] },
             primitive: { cullMode: material?.cull?.toLowerCase() ?? "none" }
         };
         if (material) {
@@ -519,6 +523,40 @@ export async function createRenderer(device, canvas, scene, geometry, programs, 
         pass.executeBundles([bundles.get(kind)]);
         pass.end();
     }
+    const ui = programs.ui && await program("ui", null, format);
+    let uiBindings, uiTransform, uiVertexBuffer, uiIndexBuffer;
+    function drawOverlay(pass, frame) {
+        const [atlas, width, height, vtx, vBytes, idx, iBytes, cmd, count] = frame;
+        const heap = frame.buffer;
+        if (!uiBindings) {
+            const font = texture("ImGui fonts", "rgba8unorm", width, height, COPY_DST | TEXTURE_BINDING);
+            queue.writeTexture({ texture: font }, new Uint8Array(heap, atlas, width * height * 4),
+                { bytesPerRow: width * 4 }, [width, height]);
+            uiTransform = uniform("ImGui projection", 16);
+            uiBindings = ui.bind({ pc: uiTransform, sTexture: font.createView(), sailorLinear: linear });
+        }
+        function upload(previous, usage, offset, bytes) {
+            if (!previous || previous.size < bytes) {
+                previous?.destroy();
+                previous = buffer("ImGui geometry", usage, bytes + 16384);
+            }
+            queue.writeBuffer(previous, 0, heap, offset, bytes);
+            return previous;
+        }
+        uiVertexBuffer = upload(uiVertexBuffer, VERTEX, vtx, vBytes);
+        uiIndexBuffer = upload(uiIndexBuffer, INDEX, idx, iBytes);
+        queue.writeBuffer(uiTransform.buffer, 0, new Float32Array([
+            2 / (canvas.clientWidth || canvas.width), -2 / (canvas.clientHeight || canvas.height), -1, 1]));
+        uiBindings(pass);
+        pass.setVertexBuffer(0, uiVertexBuffer);
+        pass.setIndexBuffer(uiIndexBuffer, "uint16");
+        const draws = new Uint32Array(heap, cmd, count * 7);
+        for (let i = 0; i < draws.length; i += 7) {
+            pass.setScissorRect(draws[i + 3], draws[i + 4], draws[i + 5], draws[i + 6]);
+            pass.drawIndexed(draws[i], 1, draws[i + 1], draws[i + 2]);
+        }
+        pass.end();
+    }
     let sceneColor;
     return { draw(view) {
         const { width, height } = canvas;
@@ -587,7 +625,9 @@ export async function createRenderer(device, canvas, scene, geometry, programs, 
             eye.dispatchWorkgroups(x, y);
         }
         eye.end();
-        full("Tonemapping", context.getCurrentTexture().createView({ format: display }), toneMap);
+        const output = context.getCurrentTexture();
+        full("Tonemapping", output.createView({ format: display }), toneMap);
+        if (ui && view.ui) drawOverlay(render("ImGui", output.createView(), true), view.ui);
         queue.submit([encoder.finish()]);
     }};
 }
