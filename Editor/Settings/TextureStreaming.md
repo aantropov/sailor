@@ -24,13 +24,16 @@ textureStreamingHysteresisMiB: 128
 Material textures start with a preview up to 128 texels on the long edge.
 Projected size across cameras determines how much detail to request. The engine
 publishes one finer mip at a time after the GPU upload completes. Under pressure
-it first evicts images unused for at least two seconds, then reduces excess
-detail. Explicit asset unloads still follow the normal asset lifetime rules.
+it first trims images unused for at least two seconds. A material keeps a real
+preview even off screen. If the previews exceed the budget, smaller mips take
+their place only after the GPU upload completes. The planner reduces larger
+previews first to avoid repeatedly shrinking the smallest ones. Garbage
+collection releases the final mip only after the last consumer lets go.
 
 Streaming applies to mipmapped RGBA8 material textures in the global sampler
 array, including sRGB images. Direct bindings, CPU-retained images, storage
 textures and unsupported formats stay pinned. If pinned assets and the smallest
-visible mips exceed the target, they remain usable. In-flight replacements can
+retained mips exceed the target, they remain usable. In-flight replacements can
 also temporarily exceed the target.
 
 **Render Stats → Texture assets** shows the current total and budget, pinned

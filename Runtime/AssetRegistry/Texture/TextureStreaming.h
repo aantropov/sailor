@@ -47,6 +47,7 @@ namespace Sailor::TextureStreaming
 		double m_lastSeen = -1.0;
 		uint32_t m_targetMip = NoMip;
 		bool m_bShadowOnly = false;
+		bool m_bCanEvict = false;
 		// Driver padding varies by mip. Remember it when comparing a discarded
 		// level with a resident one or the decision can reverse on every frame.
 		uint64_t m_measuredBytes[32]{};

@@ -1368,6 +1368,8 @@ bool TextureImporter::LoadAsset(FileId uid, TObjectPtr<Object>& out, bool bImmed
 
 void TextureImporter::CollectGarbage()
 {
+	// Recheck ownership before removing any slot marked by the previous sample.
+	CollectPendingUnloads();
 	const bool sample = m_streaming && m_streaming->m_bSampled;
 	uint64_t pinnedBytes = 0;
 	m_textures.LockAll();
@@ -1389,6 +1391,7 @@ void TextureImporter::CollectGarbage()
 			{
 				// A failed direct load leaves the last good streamed image in place.
 				item.m_bPinned = false;
+				item.m_texture->m_residency->m_bCanEvict = item.m_texture.GetNumRetainedReferences() == 1;
 				m_streaming->m_active.Add(item.m_texture->m_residency);
 			}
 		}
@@ -1407,7 +1410,6 @@ void TextureImporter::CollectGarbage()
 	{
 		m_textureAssetBytes.store(pinnedBytes + (sample ? m_streaming->m_stats.m_residentBytes : 0), std::memory_order_relaxed);
 	}
-	CollectPendingUnloads();
 }
 
 void TextureImporter::ProcessStreaming()
@@ -1429,19 +1431,8 @@ void TextureImporter::ProcessStreaming()
 				auto previous = entry->m_texture->GetRHI();
 				if (UpdateTextureSamplerBinding(replacement, t.m_slot))
 				{
-					if (t.m_residentMip != NoMip && previous)
-					{
-						c.m_retiring.Add(std::move(previous));
-					}
-					if (mip == NoMip)
-					{
-						++stats.m_evictions;
-						if (entry->m_texture.GetNumRetainedReferences() == 1)
-						{
-							UnloadAsset(id);
-						}
-					}
-					else if (mip < t.m_residentMip)
+					c.m_retiring.Add(std::move(previous));
+					if (mip < t.m_residentMip)
 					{
 						++stats.m_promotions;
 					}
@@ -1449,7 +1440,7 @@ void TextureImporter::ProcessStreaming()
 					{
 						++stats.m_demotions;
 					}
-					t.SetResident(mip, mip == NoMip ? 0 : replacement->GetSize());
+					t.SetResident(mip, replacement->GetSize());
 				}
 				else
 				{
@@ -1481,11 +1472,11 @@ void TextureImporter::ProcessStreaming()
 				t.m_upload.Clear();
 			}
 		}
-		if (!t.m_upload && t.m_targetMip == NoMip && t.m_residentMip != NoMip && t.m_retryAt <= c.m_time)
+		if (t.m_targetMip == NoMip)
 		{
-			publish(t, NoMip, RHI::Renderer::GetDriver()->GetDefaultTexture());
+			UnloadAsset(t.m_source.m_fileId);
 		}
-		stats.m_resident += t.m_residentMip != NoMip;
+		++stats.m_resident;
 		stats.m_residentBytes += t.m_residentBytes;
 		stats.m_shadowOnlyBytes += t.m_bShadowOnly ? t.m_residentBytes : 0;
 		if (t.m_upload)
@@ -1509,7 +1500,7 @@ void TextureImporter::ProcessStreaming()
 		const uint32_t mip = t.NextMip();
 		const uint64_t reservation = t.Bytes(mip);
 		const uint64_t committed = stats.m_residentBytes + stats.m_pendingBytes + stats.m_retiringBytes;
-		const bool refinement = t.m_residentMip != NoMip && mip < t.m_residentMip;
+		const bool refinement = mip < t.m_residentMip;
 		if (committed + reservation > available &&
 			(stats.m_pending || (refinement && committed - t.m_residentBytes + reservation > available)))
 		{
@@ -1581,12 +1572,17 @@ bool TextureImporter::TryUnloadAsset(FileId uid, bool bForce)
 			{
 				size_t index = 0;
 				m_textureSamplersIndices.TryGet(uid, index);
-				if (IsUserTextureSamplerIndexValid(index) &&
-					(!entry->m_texture || !entry->m_texture->m_residency ||
-						entry->m_texture->m_residency->m_residentMip != TextureStreaming::NoMip))
+				if (IsUserTextureSamplerIndexValid(index))
 				{
+					const bool evict = !bForce && m_streaming && entry->m_texture && entry->m_texture->IsStreamed();
+					auto previous = evict ? entry->m_texture->GetRHI() : RHI::RHITexturePtr{};
 					// Preserve the sampler index across reload and release its GPU reference.
 					bUnloaded = UpdateTextureSamplerBinding(RHI::Renderer::GetDriver()->GetDefaultTexture(), static_cast<uint32_t>(index));
+					if (bUnloaded && previous)
+					{
+						m_streaming->m_retiring.Add(std::move(previous));
+						++m_streaming->m_stats.m_evictions;
+					}
 				}
 				if (bUnloaded)
 				{

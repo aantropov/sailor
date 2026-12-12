@@ -479,11 +479,13 @@ namespace
 		State visible{ 1, 1024, 1024, 0, 850 * MiB, 1024 };
 		State recent{ 2, 512, 512, 0, 80 * MiB, 0, 9.5 };
 		State old{ 3, 512, 512, 0, 80 * MiB, 0, 1.0 };
+		old.m_bCanEvict = true;
 		TVector<State*> states{ &visible, &recent, &old };
 		bool trimming = false;
 		Plan(states, 1024 * MiB, 128 * MiB, 10.0, trimming);
 		Require(!trimming && old.m_targetMip == 0, "keep unused images under budget");
 		State cold{ 4, 512, 512, 0, 100 * MiB, 0, 0.5 };
+		cold.m_bCanEvict = true;
 		states.Add(&cold);
 		Plan(states, 1024 * MiB, 128 * MiB, 10.0, trimming);
 		Require(trimming && cold.m_targetMip == NoMip && old.m_targetMip == NoMip &&
@@ -491,12 +493,29 @@ namespace
 			"trim cold images to the absolute low watermark and keep recent images usable");
 		Plan(states, 1024 * MiB, 0, 10.0, trimming);
 		Require(cold.m_targetMip == NoMip && old.m_targetMip == 0, "zero hysteresis must stop at the budget");
+		cold.m_bCanEvict = false;
+		Plan(states, 1024 * MiB, 128 * MiB, 10.0, trimming);
+		Require(cold.m_targetMip == PreviewMip(cold.m_width) && old.m_targetMip == NoMip,
+			"only cache-owned textures may lose their last mip after leaving the camera");
+		TVector<State*> retained{ &cold };
+		Plan(retained, 1, 0, 10.0, trimming);
+		Require(cold.m_targetMip == cold.MipForSize(1), "an impossible budget must still preserve real texels");
+		State small{ 8, 1024, 1024, 5, 0, 0, 1.0 };
+		State large{ 9, 1024, 1024, 3, 0, 128 };
+		TVector<State*> previews{ &small, &large };
+		const auto tight = small.Bytes(5) + large.Bytes(4);
+		Plan(previews, tight, 0, 10.0, trimming);
+		Require(small.m_targetMip == 5 && large.m_targetMip == 4,
+			"a 32px tail must survive when reducing a 128px preview to 64px is sufficient");
+		large.SetResident(4, large.Bytes(4));
+		Plan(previews, tight, 0, 10.1, trimming);
+		Require(small.m_targetMip == 5 && large.m_targetMip == 4, "repeated sampling must not erode the smaller tail");
 		State mip{ 5, 2048, 512, 4, 0, 1800 };
 		TVector<State*> one{ &mip };
 		Plan(one, 16 * MiB, MiB, 11.0, trimming);
 		Require(mip.m_targetMip == 0 && mip.NextMip() == 3, "promotions must move one level at a time");
 		mip.m_residentMip = NoMip;
-		Require(mip.NextMip() == 4, "reappearing textures must restart at the preview");
+		Require(mip.NextMip() == 4, "a newly loaded texture must start at the preview");
 		mip.m_residentMip = 0;
 		Plan(one, MiB, MiB / 4u, 12.0, trimming);
 		Require(mip.m_targetMip > 0 && mip.m_targetMip != NoMip && mip.Bytes(mip.m_targetMip) <= 3 * MiB / 4u,

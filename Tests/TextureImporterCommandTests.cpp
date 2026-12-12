@@ -118,8 +118,10 @@ namespace
 				importer.CollectGarbage();
 				drain();
 				const auto snapshot = importer.GetTextureSamplersSnapshot({ slot });
-				Require(importer.GetTextureIndex(fixture.m_id) == slot && texture->GetRHI() == snapshot.m_slots[0].m_texture,
-					"the GPU image must follow its original sampler slot");
+				Require(importer.GetTextureIndex(fixture.m_id) == slot && texture->IsReady() &&
+					texture->GetRHI() == snapshot.m_slots[0].m_texture &&
+					texture->GetRHI() != RHI::Renderer::GetDriver()->GetDefaultTexture(),
+					"a retained material slot must always contain a ready mip of the source texture");
 				return texture->GetRHI()->GetExtent().x;
 			};
 		Require(step(1024) == 128 && c.m_stats.m_pendingBytes > 0 && step(1024) == 256 &&
@@ -150,17 +152,37 @@ namespace
 		c.m_shadowDemand.Clear();
 		c.m_stats.m_budgetBytes = 1u;
 		c.m_stats.m_hysteresisBytes = 0;
-		step(0, 3.0);
-		Require(texture->GetRHI() == RHI::Renderer::GetDriver()->GetDefaultTexture() &&
-			c.m_stats.m_evictions == 1 && c.m_stats.m_residentBytes == 0,
-			"inactive textures must release the complete GPU image after the grace period");
+		Require(step(0, 3.0) == 128 && step(0) == 1 && c.m_stats.m_evictions == 0 &&
+			c.m_stats.m_residentBytes == texture->GetRHI()->GetSize(),
+			"a retained image must keep its last mip even below the minimum allocation size");
+		Tests::RequireTexturePixels(texture->GetRHI(), { 0xff0000ffu });
 		c.m_stats.m_budgetBytes = 8u << 20u;
-		step(1024);
-		step(0);
-		Require(texture->GetRHI() == RHI::Renderer::GetDriver()->GetDefaultTexture() && c.m_stats.m_pending == 0,
-			"obsolete preview uploads must not be published");
-		step(1024);
-		Require(step(1024) == 128, "reappearing objects must load their preview again");
+		Require(step(1024) == 1 && step(0) == 1 && c.m_stats.m_pending == 0,
+			"rapid camera reversals must discard obsolete upgrades without blanking the slot");
+		Require(step(1024) == 1 && step(1024) == 2, "returning textures must refine from the resident tail");
+		c.m_stats.m_budgetBytes = 1u;
+		Require(step(0, 3.0) == 2 && step(0) == 1, "the pending higher mip must yield to memory pressure");
+		texture.Clear();
+		c.m_bSampled = true;
+		importer.CollectGarbage();
+		auto reacquired = importer.LoadTexture(fixture.m_id, texture, true);
+		Require(reacquired && reacquired->IsFinished() && reacquired->GetResult() == texture && step(0) == 1,
+			"reacquiring a texture between marking and collection must preserve its image");
+		reacquired.Clear();
+		texture.Clear();
+		importer.CollectGarbage();
+		Require(!importer.GetLoadedTexture(fixture.m_id),
+			"collection must release a cold texture after its last consumer leaves");
+		Require(c.m_stats.m_evictions == 1, "count a streamed eviction once, when its slot is released");
+		c.m_stats.m_budgetBytes = 8u << 20u;
+		c.m_bSampled = true;
+		importer.CollectGarbage();
+		load = importer.LoadTexture(fixture.m_id, texture, true);
+		load->Wait();
+		drain();
+		Require(load->GetResult() == texture && step(1024) == 128,
+			"loading a collected asset must republish its preview in the original slot");
+		load.Clear();
 		decode.CheckWorker(2);
 		fixture.Write(0, 255, 512, 128);
 		importer.OnUpdateAssetInfo(fixture.m_info, true);
@@ -183,7 +205,7 @@ namespace
 		direct.Clear();
 		texture.Clear();
 		Require(importer.UnloadAssetForce(fixture.m_id), "pinned texture must still support strict unload");
-		std::cout << "Texture streaming GPU preview, refinement, budget, eviction, restoration and direct binding passed\n";
+		std::cout << "Texture streaming GPU preview, resident mip, refinement, eviction, restoration and direct binding passed\n";
 	}
 
 	void TestLinearHeightPrecision(const std::filesystem::path& workspace)

@@ -61,11 +61,11 @@ namespace Sailor::TextureStreaming
 
 	uint32_t State::NextMip() const
 	{
-		if (m_targetMip >= m_residentMip)
+		if (m_residentMip == NoMip)
 		{
-			return m_targetMip;
+			return (std::max)(PreviewMip((std::max)(m_width, m_height)), m_targetMip);
 		}
-		return m_residentMip == NoMip ? (std::max)(PreviewMip((std::max)(m_width, m_height)), m_targetMip) : m_residentMip - 1u;
+		return m_targetMip < m_residentMip ? m_residentMip - 1u : m_targetMip;
 	}
 
 	void Plan(TVector<State*>& textures, uint64_t budgetBytes, uint64_t hysteresisBytes,
@@ -121,7 +121,8 @@ namespace Sailor::TextureStreaming
 			}
 			if (!t->m_pixels && !t->m_bShadowOnly && now - t->m_lastSeen >= IdleSeconds)
 			{
-				reduce(*t, NoMip);
+				// Off-screen materials can return before the next demand sample.
+				reduce(*t, t->m_bCanEvict ? NoMip : PreviewMip((std::max)(t->m_width, t->m_height)));
 			}
 		}
 		for (State* t : textures)
@@ -133,9 +134,9 @@ namespace Sailor::TextureStreaming
 			reduce(*t, t->MipForSize((std::max)(PreviewSize, t->m_pixels)));
 		}
 
-		// Keep previews intact while larger images still have detail to give up.
-		// Only budgets smaller than the combined previews can force a smaller tail.
-		for (bool keepPreviews : { true, false })
+		// Lower the shared preview size one level at a time. Otherwise each sample
+		// strips another mip from cold images that are already smaller than their peers.
+		for (uint32_t edge = PreviewSize; edge && wanted > low; edge /= 2u)
 		{
 			bool changed = true;
 			while (wanted > low && changed)
@@ -147,7 +148,7 @@ namespace Sailor::TextureStreaming
 					{
 						return;
 					}
-					const auto limit = keepPreviews ? PreviewMip((std::max)(t->m_width, t->m_height)) : t->MipForSize(1);
+					const auto limit = PreviewMip((std::max)(t->m_width, t->m_height), edge);
 					if (t->m_targetMip < limit)
 					{
 						reduce(*t, t->m_targetMip + 1u);
@@ -204,20 +205,17 @@ namespace Sailor::TextureStreaming
 			m_stats.m_retiringBytes += image->GetSize();
 		}
 
-		// Restore missing images before reducing excess detail and refining large surfaces.
+		// Reclaim excess detail before refining large surfaces.
 		m_plan.RemoveAll([](const State* t)
 			{
 				return t->m_targetMip == t->m_residentMip || t->m_targetMip == NoMip;
 			});
-		auto rank = [](const State* t)
+		std::sort(m_plan.begin(), m_plan.end(), [](const State* a, const State* b)
 			{
-				return t->m_residentMip == NoMip ? 0 : (t->m_targetMip > t->m_residentMip ? 1 : 2);
-			};
-		std::sort(m_plan.begin(), m_plan.end(), [&](const State* a, const State* b)
-			{
-				if (rank(a) != rank(b))
+				const bool demote = a->m_targetMip > a->m_residentMip;
+				if (demote != (b->m_targetMip > b->m_residentMip))
 				{
-					return rank(a) < rank(b);
+					return demote;
 				}
 				return a->m_pixels != b->m_pixels ? a->m_pixels > b->m_pixels : a->m_slot < b->m_slot;
 			});
