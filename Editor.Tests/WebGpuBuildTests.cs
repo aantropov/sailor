@@ -118,10 +118,11 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.Equal(2, game.GetProperty("objects").GetInt32());
         Assert.True(game.GetProperty("sky").GetProperty("srgb").GetBoolean());
         Assert.True(game.GetProperty("sky").GetProperty("mips").GetBoolean());
-        var occlusion = game.GetProperty("occlusion");
-        Assert.Equal(1.5f, occlusion.GetProperty("ao").GetProperty("occlusionRadius").GetSingle());
-        Assert.True(occlusion.GetProperty("noise").GetProperty("nearest").GetBoolean());
-        Assert.Equal(5, occlusion.GetProperty("vertical").GetProperty("radius").GetInt32());
+        var passes = game.GetProperty("screenPasses");
+        Assert.Equal(1.5f, passes[0].GetProperty("uniforms").GetProperty("occlusionRadius")[0].GetSingle());
+        Assert.True(game.GetProperty("screenTextures").GetProperty("g_noiseSampler").GetProperty("nearest").GetBoolean());
+        Assert.Equal(5, passes[1].GetProperty("uniforms").GetProperty("radius")[0].GetInt32());
+        Assert.Equal("g_AO", passes[2].GetProperty("target").GetString());
         Assert.False(game.GetProperty("bloom").GetProperty("dirt").GetProperty("mips").GetBoolean());
         Assert.Equal(.35f, game.GetProperty("bloom").GetProperty("intensity").GetSingle());
         Assert.Equal("AGX", game.GetProperty("exposure").GetProperty("tone").GetString());
@@ -146,6 +147,39 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.Contains("material.instance[index].tint.rgba", fragment);
         Assert.DoesNotContain("MeshRendererComponent", File.ReadAllText(Path.Combine(Output, "scene.world")));
         Assert.DoesNotContain(root, File.ReadAllText(Path.Combine(Output, "game.json")));
+    }
+
+    [Fact]
+    public void CameraGraphResolvesDepthInputsAndRepeatedTargetWritesInExecutionOrder()
+    {
+        var engine = PrepareProbe();
+        File.WriteAllText(Path.Combine(Content, "DefaultRenderer.renderer"), """
+            renderTargets:
+            - {name: Contact, format: R16G16_SFLOAT, width: RenderWidth/2, height: RenderHeight/2}
+            - {name: Temp, format: R16G16_SFLOAT, width: RenderWidth/2, height: RenderHeight/2}
+            frame:
+            - name: PostProcess
+              string: [{shader: Shaders/Blit.shader}]
+              renderTargets: [{color: Contact}, {colorSampler: LinearDepth}]
+            - name: PostProcess
+              string: [{shader: Shaders/Blit.shader}]
+              renderTargets: [{color: Temp}, {colorSampler: Contact}]
+            - name: PostProcess
+              string: [{shader: Shaders/Blit.shader}]
+              renderTargets: [{color: Contact}, {colorSampler: Temp}]
+            - name: RenderScene
+              renderTargets: [{sceneDepth: Contact}]
+            """);
+        Export(engine);
+        using var game = JsonDocument.Parse(File.ReadAllText(Path.Combine(Output, "game.json")));
+        Assert.Equal("Contact", game.RootElement.GetProperty("sceneDepth").GetString());
+        var passes = game.RootElement.GetProperty("screenPasses");
+        Assert.Equal(new[] { "Contact", "Temp", "Contact" },
+            passes.EnumerateArray().Select(pass => pass.GetProperty("target").GetString()));
+        Assert.Equal("rg16float", passes[0].GetProperty("format").GetString());
+        Assert.Equal(.5f, passes[0].GetProperty("scale").GetSingle());
+        using var jobs = JsonDocument.Parse(File.ReadAllText(Jobs));
+        Assert.True(jobs.RootElement.TryGetProperty("linearize", out _));
     }
 
     [Fact]

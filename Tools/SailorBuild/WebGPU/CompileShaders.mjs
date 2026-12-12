@@ -44,6 +44,46 @@ function flattenInterfaces(source, stage) {
         "\nvoid main() {\n" + before.join("\n") + "\nsailorMain();\n" + after.join("\n") + "\n}\n";
 }
 
+function lowerMaterialTextures(source, bind) {
+    const aliases = new Map([["inBaseColorSampler", "baseColorSampler"]]);
+    const compact = s => s.replace(/\b(?:nonuniformEXT|ResolveTextureSamplerIndex)\b|[()\s]/g, "");
+    const field = s => /^\w+(?:\.instance\[[^\]]+\])?\.(\w+)$/.exec(s)?.[1] ?? aliases.get(s);
+    for (const [, name, value] of source.matchAll(/\buint\s+(\w+)\s*=\s*([^;]+);/g)) {
+        const index = compact(value);
+        const choice = /^(\w+)\?([^?:]+):([^?:]+)$/.exec(index);
+        const selected = choice ? { test: choice[1], yes: field(choice[2]), no: field(choice[3]) } : field(index);
+        if (selected) aliases.set(name, selected);
+    }
+    // WGSL cannot select between opaque sampler handles. Select the sample
+    // results instead, preserving coordinates and explicit texture gradients.
+    const access = /\b(texture\w*|texelFetch\w*)\s*\(\s*textureSamplers\s*\[((?:[^\[\]]|\[[^\]]*\])+)\]/g;
+    let output = "", start = 0, match;
+    while ((match = access.exec(source))) {
+        const [, fn, expression] = match;
+        const selected = field(compact(expression));
+        output += source.slice(start, match.index);
+        start = access.lastIndex;
+        if (typeof selected === "string") {
+            output += fn + "(" + bind(selected);
+        } else if (typeof selected?.yes === "string" && typeof selected.no === "string") {
+            let depth = 1;
+            while (depth && access.lastIndex < source.length) {
+                const c = source[access.lastIndex++];
+                if (c === "(") depth++;
+                if (c === ")") depth--;
+            }
+            if (depth) throw new Error("Unclosed " + fn + " call.");
+            const args = source.slice(start, access.lastIndex);
+            const sample = name => fn + "(" + bind(name) + args;
+            output += "(" + selected.test + " ? " + sample(selected.yes) + " : " + sample(selected.no) + ")";
+            start = access.lastIndex;
+        } else {
+            throw new Error("Dynamic texture selection needs a material sampler field. Found " + expression);
+        }
+    }
+    return output + source.slice(start);
+}
+
 // The portable binding model has no unbounded descriptor arrays. A draw group
 // uses one material. Map its named sampler fields to stable slots in group 3.
 function lowerBindings(source, slots) {
@@ -63,18 +103,9 @@ function lowerBindings(source, slots) {
             .replace(/\blocal_size_x\s*=\s*32\s*,\s*local_size_y\s*=\s*32/g, "local_size_x=16,local_size_y=16");
     }
     source = source.replace(/\bimageCube\b/g, "image2DArray");
-    const aliases = new Map([["inBaseColorSampler", "baseColorSampler"]]);
-    for (const [, variable, field] of source.matchAll(/\buint\s+(\w+)\s*=\s*\w*SamplerIndex\(\s*\w+\.(\w+)\s*\)/g)) {
-        aliases.set(variable, field);
-    }
     const used = new Set();
     source = source.replace(/layout\s*\([^)]*\)\s+uniform\s+sampler2D\s+textureSamplers\s*\[\s*\]\s*;/g, "");
-    // Both a local material and material.instance[index] may select a field.
-    // An arbitrary expression over indices cannot be reduced to a fixed binding.
-    source = source.replace(/\btextureSamplers\s*\[((?:[^\[\]]|\[[^\]]*\])+)\]/g, (_, expression) => {
-        const index = expression.replace(/\b(?:nonuniformEXT|ResolveTextureSamplerIndex)\b|[()\s]/g, "");
-        const field = /^\w+(?:\.instance\[[^\]]+\])?\.(\w+)$/.exec(index)?.[1] ?? aliases.get(index);
-        if (!field) throw new Error("Dynamic texture selection needs a material sampler field. Found " + expression);
+    source = lowerMaterialTextures(source, field => {
         if (!slots.has(field)) slots.set(field, slots.size + 1);
         used.add(field);
         return "sailor_" + field;
@@ -117,8 +148,10 @@ function lowerMath(source) {
 
 // Keep OpName and OpMemberName for material reflection. Naga's SPIR-V reader
 // rejects line records between type declarations, so remove only source/debug records.
-function reflect(binary, depthInput) {
+function reflect(binary, stage, { name, varyings }) {
     const words = new Uint32Array(binary.buffer, binary.byteOffset, binary.byteLength / 4);
+    const depthInput = name === "LinearizeDepth.shader" && stage === "frag";
+    const locations = new Map(), interstage = new Set();
     const types = new Map(), names = new Map(), decorations = new Map(), fields = new Map();
     const resources = [];
     const decode = data => Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString().split("\0")[0];
@@ -138,7 +171,11 @@ function reflect(binary, depthInput) {
         if (op === 6) member(args[0], args[1]).name = decode(args.subarray(2));
         if (op >= 21 && op <= 32) types.set(args[0], { op, args: args.slice(1) });
         if (op === 59 && [0, 2, 12].includes(args[2])) resources.push([args[0], args[1]]);
+        if (op === 59 && (stage === "vert" && args[2] === 3 || stage === "frag" && args[2] === 1)) {
+            interstage.add(args[1]);
+        }
         if (op === 71) {
+            if (args[1] === 30) locations.set(args[0], end + 3);
             if (!decorations.has(args[0])) decorations.set(args[0], {});
             decorations.get(args[0])[args[1]] = args[2];
         }
@@ -149,6 +186,13 @@ function reflect(binary, depthInput) {
         }
         offset += length;
     }
+    // Compact only when an interstage location exceeds the default 16 slots.
+    // Leave vertex attributes and fragment attachments at their declared slots.
+    const io = [...interstage].filter(id => locations.has(id)).map(id => locations.get(id));
+    if (stage === "vert" && io.some(at => words[at] >= 16)) {
+        io.sort((a, b) => words[a] - words[b]).forEach((at, i) => varyings.set(words[at], i));
+    }
+    for (const at of io) words[at] = varyings.get(words[at]) ?? words[at];
     const bindings = [];
     let textures = 0, samplers = 0;
     for (const [pointer, id] of resources) {
@@ -183,12 +227,12 @@ function reflect(binary, depthInput) {
     return { words: words.subarray(0, end), bindings, textures, samplers };
 }
 
-function compile(glslc, naga, source, stage, slots, name, limits) {
+function compile(glslc, naga, source, stage, layout, limits) {
+    const { slots } = layout;
     const preprocessed = glsl(glslc, source, stage, ["-E"]).toString();
     const lowered = lowerMath(lowerBindings(flattenInterfaces(preprocessed, stage), slots));
     const translate = optimization => {
-        const { words, ...reflection } = reflect(glsl(glslc, lowered, stage, ["-g", optimization]),
-            name === "LinearizeDepth.shader" && stage === "frag");
+        const { words, ...reflection } = reflect(glsl(glslc, lowered, stage, ["-g", optimization]), stage, layout);
         return { wgsl: naga.translate({ from: "spirv", to: "wgsl", source: words }), ...reflection };
     };
     let result;
@@ -222,11 +266,13 @@ export async function compileShaders(tools, jobs, report = console.log) {
     const programs = {};
     const requiredLimits = { maxSampledTexturesPerShaderStage: 0, maxSamplersPerShaderStage: 0 };
     for (const [id, job] of Object.entries(jobs)) {
-        const slots = new Map();
+        const layout = { name: job.name, slots: new Map(), varyings: new Map() };
         const program = { name: job.name };
-        for (const [stage, source] of Object.entries(job.stages)) {
+        for (const stage of ["vert", "frag", "comp"]) {
+            const source = job.stages[stage];
+            if (!source) continue;
             try {
-                program[stage] = compile(glslc, naga, source, stage, slots, job.name, requiredLimits);
+                program[stage] = compile(glslc, naga, source, stage, layout, requiredLimits);
             } catch (error) {
                 throw new Error(job.name + " (" + stage + ") failed to compile for WebGPU.\n" +
                     (error.stderr?.toString().trim() || error.formatted || error.message));

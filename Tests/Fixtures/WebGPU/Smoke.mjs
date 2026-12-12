@@ -41,6 +41,10 @@ function publish(name, expectedError) {
         assert.ok(requiredLimits.maxSamplersPerShaderStage > 0);
         assert.match(shader.vert.code, /@vertex/);
         assert.match(shader.frag.code, /@fragment/);
+        if (shader.name === "Probe.shader TINT") {
+            assert.doesNotMatch(shader.vert.code + shader.frag.code, /@location\(16\)/);
+            assert.ok(shader.frag.bindings.some(b => b.name === "sailor_detailSampler"));
+        }
         assert.ok(WebAssembly.validate(readFileSync(join(output, "SailorWeb.wasm"))));
         assert.match(readFileSync(join(output, "ThirdPartyLicenses.txt"), "utf8"), /joltphysics/);
         return output;
@@ -154,13 +158,16 @@ async function verify(browser, directory, channel) {
             const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d");
             ctx.drawImage(bitmap, 0, 0);
             const pixel = (x, y) => Array.from(ctx.getImageData(x, y, 1, 1).data).slice(0, 3);
-            return [pixel(bitmap.width / 2, bitmap.height / 2), pixel(0, 0)];
+            const x = bitmap.width / 2, y = bitmap.height / 2;
+            return [pixel(x - 10, y), pixel(x + 10, y), pixel(0, 0)];
         }, (await page.screenshot()).toString("base64"));
-        const [center, corner] = pixels;
-        assert.ok(center[channel] > 120 && center.every((v, i) => i === channel || v < center[channel] - 60), JSON.stringify(pixels));
+        const [left, right, corner] = pixels;
+        for (const center of [left, right]) {
+            assert.ok(center[channel] > 120 && center.every((v, i) => i === channel || v < center[channel] - 60), JSON.stringify(pixels));
+        }
         assert.ok(corner.every(v => v > 10), "Default sky missing " + JSON.stringify(pixels));
         assert.deepEqual(errors, []);
-        console.log(browser.browserType().name(), "center RGB", center, "background RGB", corner);
+        console.log(browser.browserType().name(), "left/right RGB", left, right, "background RGB", corner);
         if (channel === 0) await verifyShaderCatalog(page);
     } finally {
         if (preview.exitCode == null) preview.kill("SIGINT");
@@ -173,8 +180,28 @@ try {
     cpSync(join(fixture, "Content"), join(workspace, "Content"), { recursive: true });
     const original = readFileSync(source, "utf8");
     const red = publish("red");
-    writeFileSync(source, original.replace("tint.rgba", "tint.bgra"));
+    // The front of the 1 m box sits 2.5 m from the camera. Sample its
+    // linear depth after a project-defined pass and an aspect ratio change.
+    const graph = join(workspace, "Content/DefaultRenderer.renderer");
+    const passes = [
+        "renderTargets:",
+        "- {name: Contact, format: R16_SFLOAT, width: RenderWidth/2, height: RenderHeight/2}",
+        "frame:",
+        "- name: Sky",
+        "- name: PostProcess",
+        "  string: [{shader: Shaders/Blit.shader}]",
+        "  renderTargets: [{color: Contact}, {colorSampler: LinearDepth}]",
+        "- name: RenderScene",
+        "  renderTargets: [{sceneDepth: Contact}]"
+    ].join("\n");
+    writeFileSync(source, original.replace("tint.rgba", "tint.bgra")
+        .replace("  struct MaterialData", "  layout(set=2, binding=3) uniform sampler2D g_sceneDepthSampler; struct MaterialData")
+        .replace("if(base", "if(abs(texture(g_sceneDepthSampler, vec2(0.5)).r - 2.5) > 0.02 || base"));
+    writeFileSync(graph, passes.replace("colorSampler", "badInput"));
+    publish("missing-screen-input", /unsupported WebGPU resource colorSampler/);
+    writeFileSync(graph, passes);
     const blue = publish("blue");
+    rmSync(graph);
     assert.deepEqual(readFileSync(join(red, "SailorWeb.wasm")), readFileSync(join(blue, "SailorWeb.wasm")));
     writeFileSync(source, original.replace("tint.rgba", "missing"));
     const errorLine = original.split("tint.rgba")[0].split("\n").length;

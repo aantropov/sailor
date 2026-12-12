@@ -24,6 +24,8 @@ internal sealed class WebGpuAssets(string output, string content, string engineC
     sealed record Exposure(float[] Metering, float[] Adaptation, float[] WhitePoint, float[] Compensation, string Tone);
     sealed record Texture(string File, bool Srgb, bool Mips, bool Repeat, bool Nearest);
     sealed record Bloom(float Intensity, float Scatter, float Threshold, float Knee, float DirtIntensity, Texture? Dirt);
+    sealed record ScreenPass(string Program, string Target, string Format, float Scale,
+        Dictionary<string, string> Inputs, Dictionary<string, float[]> Uniforms);
     readonly Dictionary<Guid, Asset> _assets = [];
     readonly Dictionary<string, List<Draw>> _models = [];
     readonly Dictionary<Guid, int> _materialIds = [];
@@ -33,7 +35,9 @@ internal sealed class WebGpuAssets(string output, string content, string engineC
     int _objectCount;
     Exposure? _exposure;
     Bloom? _bloom;
-    object? _occlusion;
+    readonly List<ScreenPass> _screenPasses = [];
+    readonly Dictionary<string, Texture> _screenTextures = [];
+    string? _sceneDepth;
     bool _directionalShadows;
 
     public static bool Export(string content, string engineContent, string scene, string output, string jobFile,
@@ -157,7 +161,8 @@ internal sealed class WebGpuAssets(string output, string content, string engineC
         var manifest = new
         {
             name, objects = _objectCount, draws, materials, audio = _audio,
-            shadows = _directionalShadows, sky = _clouds, exposure = _exposure, bloom = _bloom, occlusion = _occlusion
+            shadows = _directionalShadows, sky = _clouds, exposure = _exposure, bloom = _bloom,
+            screenPasses = _screenPasses, screenTextures = _screenTextures, sceneDepth = _sceneDepth
         };
         File.WriteAllText(Path.Combine(output, "game.json"), JsonSerializer.Serialize(manifest, JsonSerializerOptions.Web));
         report($"WebGPU prepared {_objectCount} objects, {draws.Length} draw groups, {materials.Length} materials and {_audio.Count} sound sources.");
@@ -182,20 +187,7 @@ internal sealed class WebGpuAssets(string output, string content, string engineC
             var sampler = Items(graph, "samplers").Cast<Map>().FirstOrDefault(map => Text(map, "name") == name);
             return sampler == null ? null : ReadTexture(Reference(sampler, "fileId") ?? FindTexture(Text(sampler, "path")));
         }
-        Map? PostProcess(string shader, string? define = null) => passes.FirstOrDefault(pass =>
-            Text(Option(pass, "shader", "string"), "shader") == "Shaders/" + shader + ".shader" &&
-            (define == null || Text(Option(pass, "defines", "string"), "defines") == define));
-        static Dictionary<string, float> Parameters(Map pass) => Items(pass, "float").Cast<Map>()
-            .SelectMany(map => map.Children).ToDictionary(pair => pair.Key.ToString().Split('.').Last(), pair => Parse(pair.Value));
-        if (PostProcess("HBAO") is { } ao && PostProcess("HBAO_Blur", "VERTICAL") is { } vertical &&
-            PostProcess("HBAO_Blur", "HORIZONTAL") is { } horizontal && Sampler("g_noiseSampler") is { } noise)
-        {
-            _occlusion = new { noise, ao = Parameters(ao), vertical = Parameters(vertical), horizontal = Parameters(horizontal) };
-            var quality = Text(Option(ao, "defines", "string"), "defines");
-            AddProgram("ao", Find("Shaders/HBAO.shader"), quality == "LOW_QUALITY" ? [quality] : []);
-            AddProgram("vertical", Find("Shaders/HBAO_Blur.shader"), "VERTICAL");
-            AddProgram("horizontal", Find("Shaders/HBAO_Blur.shader"), "HORIZONTAL");
-        }
+        ReadScreenPasses(graph, passes, Sampler);
         if (passes.FirstOrDefault(pass => Text(pass, "name") == "Bloom") is { } bloom)
         {
             float Amount(string name) => Vector(Option(bloom, name), name, 0)[0];
@@ -212,6 +204,62 @@ internal sealed class WebGpuAssets(string output, string content, string engineC
             Vector(Option(tone, "data.whitePoint"), "data.whitePoint", 11.2f, 11.2f, 11.2f, 0),
             Vector(Option(tone, "data.exposureCompensation"), "data.exposureCompensation", .15f, 0, 0, 0),
             op is "ACES" or "UNCHARTED2" ? op : "AGX");
+    }
+
+    // Trace the camera's depth and occlusion inputs back through the full-screen
+    // passes before the first geometry pass. A blur may write the same target twice.
+    void ReadScreenPasses(Map graph, Map[] passes, Func<string, Texture?> sampler)
+    {
+        static Dictionary<string, string> Links(Map pass, string section) => Items(pass, section).Cast<Map>()
+            .SelectMany(map => map.Children).ToDictionary(pair => pair.Key.ToString(), pair => pair.Value.ToString());
+        var scene = Array.FindIndex(passes, pass => Text(pass, "name") == "RenderScene");
+        if (scene < 0) return;
+        var depth = Links(passes[scene], "renderTargets").GetValueOrDefault("sceneDepth");
+        _sceneDepth = depth is "" or "~" or "null" ? null : depth;
+        var needed = new HashSet<string> { "g_AO" };
+        if (_sceneDepth != null) needed.Add(_sceneDepth);
+        for (int i = scene - 1; i >= 0; i--)
+        {
+            var pass = passes[i];
+            if (Text(pass, "name") != "PostProcess") continue;
+            var inputs = Links(pass, "renderTargets");
+            if (!inputs.Remove("color", out var target) || !needed.Remove(target)) continue;
+            needed.UnionWith(inputs.Values);
+            var info = Items(graph, "renderTargets").Cast<Map>().FirstOrDefault(map => Text(map, "name") == target)
+                ?? throw new InvalidDataException($"Missing render target {target}.");
+            var scale = (Text(info, "width"), Text(info, "height")) switch
+            {
+                ("RenderWidth", "RenderHeight") => 1f,
+                ("RenderWidth/2", "RenderHeight/2") => .5f,
+                _ => throw new InvalidDataException($"Unsupported dimensions for {target}.")
+            };
+            var format = Text(info, "format") switch
+            {
+                "R8_UNORM" => "r8unorm",
+                "R16_SFLOAT" => "r16float",
+                "R16G16_SFLOAT" => "rg16float",
+                "R16G16B16A16_SFLOAT" => "rgba16float",
+                _ => throw new InvalidDataException($"Unsupported render target format for {target}.")
+            };
+            var uniforms = new[] { "float", "vec4" }.SelectMany(section => Items(pass, section).Cast<Map>())
+                .SelectMany(map => map.Children).ToDictionary(pair => pair.Key.ToString().Split('.').Last(),
+                    pair => pair.Value is Sequence vector ? vector.Children.Select(Parse).ToArray() : [Parse(pair.Value)]);
+            var options = Links(pass, "string");
+            var defines = options.GetValueOrDefault("defines");
+            var program = "screen" + i;
+            AddProgram(program, Find(options["shader"]), defines is null or "~" or "null"
+                ? [] : defines.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+            _screenPasses.Add(new(program, target, format, scale, inputs, uniforms));
+        }
+        _screenPasses.Reverse();
+        if (needed.Contains("LinearDepth"))
+        {
+            AddProgram("linearize", Find("Shaders/LinearizeDepth.shader"));
+        }
+        foreach (var name in needed.Except(["LinearDepth", "DepthBuffer", "HalfDepth", "g_AO"]))
+        {
+            _screenTextures[name] = sampler(name) ?? throw new InvalidDataException($"Unresolved screen input {name}.");
+        }
     }
 
     // Return true for components instantiated in WebAssembly. Browser-only data is cooked separately.
@@ -343,7 +391,7 @@ internal sealed class WebGpuAssets(string output, string content, string engineC
         string? shadow = null;
         string? depth = null;
         bool masked = queue == "Masked" || defines.Contains("ALPHA_CUTOUT");
-        if (_occlusion != null && queue is "Opaque" or "Masked" && Bool(data, "bEnableZWrite", true))
+        if ((_screenPasses.Count != 0 || _sceneDepth != null) && (queue is "Opaque" or "Masked") && Bool(data, "bEnableZWrite", true))
         {
             depth = masked ? "depthMasked" : "depth";
             if (!_jobs.ContainsKey(depth))

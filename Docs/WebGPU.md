@@ -75,14 +75,24 @@ A click or key press may be needed for sound.
   `shaders.json` contains the selected programs, binding metadata and maximum
   texture and sampler counts per stage. The player requests those limits
   from the adapter and reports any missing capacity before starting the game.
-  Material sampler fields replace unbounded Vulkan texture arrays. Unsupported
-  shader resources, missing assets and unknown component types fail the export.
+  Material sampler fields replace unbounded Vulkan texture arrays. Direct field
+  access, local aliases and simple conditional choices between two sampler
+  fields are supported. The compiler compacts sparse interstage locations.
+  Unsupported shader resources, missing assets and unknown component types
+  fail the export.
 - The browser renders a game camera to a resizable canvas. The supported
   passes include opaque, masked and transparent meshes, half-resolution HBAO
   with bilateral upsampling, one directional PCF shadow map, refraction,
   sky and volumetric clouds, filtered environment lighting, histogram
   exposure, bloom and tonemapping. The build prepares
   the engine's cloud noise volumes with their mip chains once per build tree.
+  WebGPU render bundles reuse mesh draw commands across frames. The player
+  refreshes the bindings when the viewport or number of lights changes.
+- Before the first `RenderScene`, the exporter follows `sceneDepth` and `g_AO`
+  through the camera's `PostProcess` passes. These can use linear depth, raw
+  depth, named textures and previous pass outputs. The supported targets are
+  full or half resolution R8_UNORM, R16_SFLOAT, R16G16_SFLOAT and
+  R16G16B16A16_SFLOAT. Parameters include floats, vec4 values and shader defines.
 - The renderer uses a fixed sequence of passes. It reads supported settings
   from the startup camera's renderer. Arbitrary frame graphs, offscreen
   cameras, local reflection probes, baked GI, animated or skinned models,
@@ -112,9 +122,9 @@ node Tests/Fixtures/WebGPU/Smoke.mjs "$test_tools/runtime"
 WEBGPU_BROWSER=webkit node Tests/Fixtures/WebGPU/Smoke.mjs "$test_tools/runtime"
 ```
 
-The test samples a known texel with the material's sRGB and filtering settings,
-then checks changed pixels after editing the project GLSL while keeping the
-WASM binary identical. It links the base shader catalog and each individual
+The test samples two material textures, verifies the depth of a box through a
+custom camera pass and checks changed pixels after editing GLSL while keeping
+the WASM binary identical. It links the base shader catalog and each individual
 keyword variant, exercises Jolt motion in the uploaded instance buffers and
 checks that invalid exports leave no published game. Pipeline creation checks
 shader compatibility. It does not establish visual parity for every desktop pass.
