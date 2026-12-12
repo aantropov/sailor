@@ -9,7 +9,6 @@
 #include <cstdint>
 #include <optional>
 #include <string>
-#include <vector>
 #include <unordered_map>
 
 namespace Sailor
@@ -54,7 +53,7 @@ namespace Sailor
 
 		// Keep the final owner on the CPU thread: ImGui allocation accounting is
 		// context-owned too. RHI tasks only release their shared references.
-		std::vector<PreparedFramePtr> m_preparedFrames;
+		TVector<PreparedFramePtr> m_preparedFrames;
 		std::unordered_map<ImTextureID, RHI::RHIShaderBindingSetPtr> m_textureBindings;
 
 		struct InitInfo

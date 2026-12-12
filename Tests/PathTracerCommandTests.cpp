@@ -45,7 +45,6 @@
 #include <stdexcept>
 #include <string_view>
 #include <utility>
-#include <vector>
 
 using namespace Sailor;
 using namespace Sailor::Raytracing;
@@ -1469,9 +1468,9 @@ namespace Sailor::Tests
 			}
 			WriteScene(workspace, enginePath, msaaSamples);
 			const auto root = workspace.Get().string();
-			std::vector<const char*> arguments(argv, argv + argc);
-			arguments.insert(arguments.end(), { "--workspace", root.c_str(), "--editor", "--port", "0", "--world", "" });
-			Require(App::Initialize(arguments.data(), static_cast<int32_t>(arguments.size())) == EAppInitializationResult::Ready &&
+			TVector<const char*> arguments(argv, static_cast<size_t>(argc));
+			arguments.AddRange({ "--workspace", root.c_str(), "--editor", "--port", "0", "--world", "" });
+			Require(App::Initialize(arguments.GetData(), static_cast<int32_t>(arguments.Num())) == EAppInitializationResult::Ready &&
 				App::IsRendererInitialized(), "render contracts must initialize a hidden native renderer");
 			if (argc > 1 && std::string_view(argv[1]) == "--gpu-release-shaders")
 			{
@@ -1480,7 +1479,7 @@ namespace Sailor::Tests
 				Require(App::Shutdown(), "warm shader runtime must shut down before cold reload");
 				const auto debug = workspace.Get() / "Cache" / "CompiledShadersWithDebug";
 				std::filesystem::remove_all(debug);
-				Require(App::Initialize(arguments.data(), static_cast<int32_t>(arguments.size())) == EAppInitializationResult::Ready,
+				Require(App::Initialize(arguments.GetData(), static_cast<int32_t>(arguments.Num())) == EAppInitializationResult::Ready,
 					"release-only runtime must restart");
 				Require(RunReleaseShaderCacheCommandTests(workspace.Get(), false) == generation,
 					"cold reload must use the same immutable generation without recompiling");
@@ -1559,9 +1558,9 @@ namespace Sailor::Tests
 			}
 			WriteScene(workspace, enginePath, 1);
 			const auto root = workspace.Get().string();
-			std::vector<const char*> arguments(argv, argv + argc);
-			arguments.insert(arguments.end(), { "--workspace", root.c_str(), "--editor", "--port", "0", "--world", "", "--null-audio" });
-			Require(App::Initialize(arguments.data(), static_cast<int32_t>(arguments.size())) == EAppInitializationResult::Ready,
+			TVector<const char*> arguments(argv, static_cast<size_t>(argc));
+			arguments.AddRange({ "--workspace", root.c_str(), "--editor", "--port", "0", "--world", "", "--null-audio" });
+			Require(App::Initialize(arguments.GetData(), static_cast<int32_t>(arguments.Num())) == EAppInitializationResult::Ready,
 				"the audio fixture must initialize the native application");
 			RunAudioCommandTests(workspace.Get());
 			result = 0;
@@ -1589,9 +1588,9 @@ namespace Sailor::Tests
 				if (std::string_view(argv[i]) == "--workspace") enginePath = argv[i + 1];
 			WriteScene(workspace, enginePath, 1);
 			const auto root = workspace.Get().string();
-			std::vector<const char*> arguments(argv, argv + argc);
-			arguments.insert(arguments.end(), { "--workspace", root.c_str(), "--editor", "--port", "0", "--world", "" });
-			Require(App::Initialize(arguments.data(), static_cast<int32_t>(arguments.size())) == EAppInitializationResult::Ready &&
+			TVector<const char*> arguments(argv, static_cast<size_t>(argc));
+			arguments.AddRange({ "--workspace", root.c_str(), "--editor", "--port", "0", "--world", "" });
+			Require(App::Initialize(arguments.GetData(), static_cast<int32_t>(arguments.Num())) == EAppInitializationResult::Ready &&
 				App::IsRendererInitialized(), "the terrain fixture must initialize a hidden native renderer");
 			RunLandscapeCommandTests(workspace.Get());
 			result = 0;
@@ -1628,9 +1627,9 @@ namespace Sailor::Tests
 			}
 			std::ofstream(settingsPath) << settings;
 			const auto root = workspace.Get().string();
-			std::vector<const char*> arguments(argv, argv + argc);
-			arguments.insert(arguments.end(), { "--workspace", root.c_str(), "--editor", "--port", "0", "--world", "" });
-			Require(App::Initialize(arguments.data(), static_cast<int32_t>(arguments.size())) == EAppInitializationResult::Ready &&
+			TVector<const char*> arguments(argv, static_cast<size_t>(argc));
+			arguments.AddRange({ "--workspace", root.c_str(), "--editor", "--port", "0", "--world", "" });
+			Require(App::Initialize(arguments.GetData(), static_cast<int32_t>(arguments.Num())) == EAppInitializationResult::Ready &&
 				App::IsRendererInitialized(), "the sky fixture must initialize a hidden native renderer");
 			if (bTestStars) RunSkyStarsCommandTests(workspace.Get());
 			else RunCloudNoiseCommandTests(workspace.Get());
@@ -1659,9 +1658,9 @@ namespace Sailor::Tests
 			// Exercise private single-sample targets while the scene uses MSAA.
 			WriteScene(workspace, enginePath, 2);
 			const auto root = workspace.Get().string();
-			std::vector<const char*> arguments(argv, argv + argc);
-			arguments.insert(arguments.end(), { "--workspace", root.c_str(), "--editor", "--port", "0", "--world", "" });
-			Require(App::Initialize(arguments.data(), static_cast<int32_t>(arguments.size())) == EAppInitializationResult::Ready &&
+			TVector<const char*> arguments(argv, static_cast<size_t>(argc));
+			arguments.AddRange({ "--workspace", root.c_str(), "--editor", "--port", "0", "--world", "" });
+			Require(App::Initialize(arguments.GetData(), static_cast<int32_t>(arguments.Num())) == EAppInitializationResult::Ready &&
 				App::IsRendererInitialized(), "material preview fixture must initialize the native renderer");
 			RunMaterialPreviewCommandTests(workspace.Get());
 			result = 0;
@@ -1715,9 +1714,9 @@ namespace Sailor::Tests
 			}
 
 			const auto root = Workspace::PathToUtf8(workspace.Get());
-			std::vector<const char*> arguments(argv, argv + argc);
-			arguments.insert(arguments.end(), { "--workspace", root.c_str(), "--world", "" });
-			Require(App::Initialize(arguments.data(), static_cast<int32_t>(arguments.size())) == EAppInitializationResult::Ready &&
+			TVector<const char*> arguments(argv, static_cast<size_t>(argc));
+			arguments.AddRange({ "--workspace", root.c_str(), "--world", "" });
+			Require(App::Initialize(arguments.GetData(), static_cast<int32_t>(arguments.Num())) == EAppInitializationResult::Ready &&
 				App::IsRendererInitialized() &&
 				!App::HasEditor(), "camera routing fixture must initialize the native renderer without editor");
 			RunCameraRoutingChecks(workspace.Get());
@@ -1751,9 +1750,9 @@ namespace Sailor::Tests
 			}
 			WriteScene(workspace, enginePath, 2);
 			const auto root = Workspace::PathToUtf8(workspace.Get());
-			std::vector<const char*> arguments(argv, argv + argc);
-			arguments.insert(arguments.end(), { "--workspace", root.c_str(), "--editor", "--port", "0", "--world", "" });
-			Require(App::Initialize(arguments.data(), static_cast<int32_t>(arguments.size())) == EAppInitializationResult::Ready &&
+			TVector<const char*> arguments(argv, static_cast<size_t>(argc));
+			arguments.AddRange({ "--workspace", root.c_str(), "--editor", "--port", "0", "--world", "" });
+			Require(App::Initialize(arguments.GetData(), static_cast<int32_t>(arguments.Num())) == EAppInitializationResult::Ready &&
 				App::IsRendererInitialized(), "texture importer fixture must initialize the native renderer");
 			RunTextureImporterCommandTests(workspace.Get());
 			result = 0;
@@ -1788,16 +1787,16 @@ namespace Sailor::Tests
 			WriteScene(workspace, enginePath, msaaSamples);
 			const std::string root = workspace.Get().string();
 			const std::string output = workspace.Path("command.png").string();
-			std::vector<const char*> arguments(argv, argv + argc);
+			TVector<const char*> arguments(argv, static_cast<size_t>(argc));
 			if (giShutdown)
 			{
-				arguments.insert(arguments.end(), { "--workspace", root.c_str(), "--editor", "--port", "0", "--world", "" });
-				return RunGIShutdownCommandTests(static_cast<int>(arguments.size()), arguments.data(), workspace.Get());
+				arguments.AddRange({ "--workspace", root.c_str(), "--editor", "--port", "0", "--world", "" });
+				return RunGIShutdownCommandTests(static_cast<int>(arguments.Num()), arguments.GetData(), workspace.Get());
 			}
-			arguments.insert(arguments.end(), { "--workspace", root.c_str(), "--editor", "--port", "0", "--pathtracer",
+			arguments.AddRange({ "--workspace", root.c_str(), "--editor", "--port", "0", "--pathtracer",
 				"--in", "Quad.gltf", "--out", output.c_str(), "--camera", "Front", "--height", "16",
 				"--samples", "1", "--ambientSamples", "1", "--bounces", "1", "--ambient", "000000" });
-			Require(App::Initialize(arguments.data(), static_cast<int32_t>(arguments.size())) == EAppInitializationResult::Completed,
+			Require(App::Initialize(arguments.GetData(), static_cast<int32_t>(arguments.Num())) == EAppInitializationResult::Completed,
 				"the offline command must complete");
 			TextureImporter::CpuDecodeRequest request;
 			request.m_filepath = output;

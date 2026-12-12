@@ -1,8 +1,8 @@
 #pragma once
+#include "Containers/Containers.h"
 #include <atomic>
 #include <cstdint>
 #include <functional>
-#include <vector>
 #include <vulkan/vulkan.h>
 
 namespace Sailor::Tests
@@ -15,8 +15,8 @@ namespace Sailor::Tests
 	};
 
 	// Observe the calling thread's real transfer commands; Vulkan still executes them.
-	std::vector<VulkanBufferWrite> CaptureVulkanBufferWrites(const std::function<void()>& record);
-	std::vector<VkImageMemoryBarrier> CaptureVulkanImageBarriers(const std::function<void()>& record);
+	TVector<VulkanBufferWrite> CaptureVulkanBufferWrites(const std::function<void()>& record);
+	TVector<VkImageMemoryBarrier> CaptureVulkanImageBarriers(const std::function<void()>& record);
 
 	struct VulkanBufferCreation
 	{
@@ -26,8 +26,8 @@ namespace Sailor::Tests
 		VkSharingMode m_sharingMode;
 	};
 
-	std::vector<VulkanBufferCreation> CaptureVulkanBufferCreations(const std::function<void()>& create);
-	std::vector<VkCommandBuffer> CaptureVulkanCommandBufferReleases(const std::function<void()>& release);
+	TVector<VulkanBufferCreation> CaptureVulkanBufferCreations(const std::function<void()>& create);
+	TVector<VkCommandBuffer> CaptureVulkanCommandBufferReleases(const std::function<void()>& release);
 
 	struct VulkanComputeInputEvent
 	{
@@ -40,7 +40,7 @@ namespace Sailor::Tests
 		VkAccessFlags m_sourceAccess = 0, m_destinationAccess = 0;
 	};
 
-	std::vector<VulkanComputeInputEvent> CaptureVulkanComputeInputs(const std::function<void()>& record);
+	TVector<VulkanComputeInputEvent> CaptureVulkanComputeInputs(const std::function<void()>& record);
 
 	struct VulkanDescriptorAllocationFailure
 	{

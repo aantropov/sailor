@@ -9,7 +9,6 @@
 #include <deque>
 #include <limits>
 #include <mutex>
-#include <vector>
 
 namespace Sailor::RuntimeGIProbesInternal
 {
@@ -44,8 +43,8 @@ namespace Sailor
 			RuntimeGIProbesStartRequest m_request{};
 			// Ready results only; unfinished probes remain environment-fallback slots.
 			GIProbesDataPtr m_workingData{};
-			std::vector<ProbeWork> m_probes{};
-			std::vector<uint32_t> m_initialQueue{};
+			TVector<ProbeWork> m_probes{};
+			TVector<uint32_t> m_initialQueue{};
 			std::deque<uint32_t> m_warmingQueue{};
 			std::deque<uint32_t> m_refinementQueue{};
 			std::atomic<bool> m_cancel{false};
@@ -63,7 +62,7 @@ namespace Sailor
 			bool IsFullyRefined() const noexcept
 			{
 				return m_progressSampleCount ==
-					static_cast<uint64_t>(m_probes.size()) * m_request.m_qualitySettings.m_targetSamplesPerProbe;
+					static_cast<uint64_t>(m_probes.Num()) * m_request.m_qualitySettings.m_targetSamplesPerProbe;
 			}
 		};
 
@@ -90,7 +89,7 @@ namespace Sailor
 		};
 
 		mutable std::mutex m_mutex;
-		std::vector<Tasks::ITaskPtr> m_workerTasks{};
+		TVector<Tasks::ITaskPtr> m_workerTasks{};
 		TSharedPtr<Generation> m_generation{};
 		GIProbesDataPtr m_publishedData{};
 		RuntimeGIProbesStartRequest m_lastRequest{};
@@ -112,7 +111,7 @@ namespace Sailor
 			const GIProbesBakeSettings& rhs) noexcept;
 		static bool AreIrradianceSettingsCompatible(const GIProbesBakeSettings& lhs,
 			const GIProbesBakeSettings& rhs) noexcept;
-		static std::vector<uint32_t> BuildProgressiveProbeOrder(const Generation& generation);
+		static TVector<uint32_t> BuildProgressiveProbeOrder(const Generation& generation);
 		TSharedPtr<Generation> BuildGeneration(const RuntimeGIProbesStartRequest& request,
 			uint64_t generationId,
 			std::string& outDiagnostic);

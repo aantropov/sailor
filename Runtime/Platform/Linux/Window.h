@@ -1,10 +1,10 @@
 #pragma once
+#include "Containers/Containers.h"
 #include "Platform/Window.h"
 #include <atomic>
 #include <mutex>
 #include <thread>
 #include <functional>
-#include <vector>
 
 struct GLFWwindow;
 
@@ -75,7 +75,7 @@ namespace Sailor::Linux
 		std::atomic<int32_t> m_positionY = 0;
 		std::thread::id m_ownerThread;
 		std::mutex m_commandsMutex;
-		std::vector<std::function<void()>> m_pendingCommands;
+		TVector<std::function<void()>> m_pendingCommands;
 		bool DeferToOwner(std::function<void()> command);
 		std::mutex m_mouseMutex;
 		glm::vec2 m_mouseDelta{};

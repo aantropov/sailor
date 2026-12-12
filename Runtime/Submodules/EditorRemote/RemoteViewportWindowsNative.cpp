@@ -767,8 +767,8 @@ namespace Sailor::EditorRemote
 		ConnectionEpoch epoch,
 		SurfaceGeneration generation)
 	{
-		if (transport.m_nativeHandles.empty() ||
-			!transport.m_nativeHandles.front().IsValid())
+		if (transport.m_nativeHandles.IsEmpty() ||
+			!transport.m_nativeHandles[0].IsValid())
 		{
 			m_impl->m_lastFailure = Failure::FromDomain(
 				ErrorDomain::Protocol,
@@ -787,7 +787,7 @@ namespace Sailor::EditorRemote
 		ComPtr<ID3D11Texture2D> sharedTexture;
 		ComPtr<IDXGIKeyedMutex> keyedMutex;
 		const HANDLE sharedHandle = reinterpret_cast<HANDLE>(
-			transport.m_nativeHandles.front().m_sharedTextureHandle);
+			transport.m_nativeHandles[0].m_sharedTextureHandle);
 		HRESULT nativeResult = m_impl->m_device->OpenSharedResource1(
 			sharedHandle,
 			IID_PPV_ARGS(&sharedTexture));

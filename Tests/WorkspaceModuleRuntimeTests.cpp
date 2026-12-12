@@ -22,7 +22,6 @@
 #include <string>
 #include <string_view>
 #include <utility>
-#include <vector>
 #include <yaml-cpp/yaml.h>
 
 using namespace Sailor;
@@ -291,17 +290,17 @@ namespace
 		const ReflectedData* addressBeforeGrowth = &Reflection::GetCDO(sentinelType.Name());
 		const ReflectedData snapshot = *addressBeforeGrowth;
 
-		std::vector<TypeInfo> fillerTypes;
-		fillerTypes.reserve(64);
+		TVector<TypeInfo> fillerTypes;
+		fillerTypes.Reserve(64);
 		TVector<Reflection::WorkspaceTypeRegistration> growthRegistrations;
 		growthRegistrations.Reserve(64);
 		for (size_t i = 0; i < 64; ++i)
 		{
-			fillerTypes.emplace_back(sentinelType);
-			YAML::Node fillerType = fillerTypes.back().Serialize();
+			fillerTypes.Emplace(sentinelType);
+			YAML::Node fillerType = fillerTypes.Last()->Serialize();
 			fillerType["typename"] = "WorkspaceCdoAddressFiller::Type" + std::to_string(i);
-			fillerTypes.back().Deserialize(fillerType);
-			growthRegistrations.Add(makeRegistration(fillerTypes.back(), YAML::Node(YAML::NodeType::Map)));
+			fillerTypes.Last()->Deserialize(fillerType);
+			growthRegistrations.Add(makeRegistration(*fillerTypes.Last(), YAML::Node(YAML::NodeType::Map)));
 		}
 
 		const bool bGrowthRegistered = Reflection::RegisterWorkspaceTypes(
@@ -519,7 +518,7 @@ namespace
 	}
 
 	void TestInvalidModules(const std::filesystem::path& tempRoot, const std::filesystem::path& validLibrary,
-		const std::vector<std::filesystem::path>& invalidLibraries, const std::string& buildConfig)
+		const TVector<std::filesystem::path>& invalidLibraries, const std::string& buildConfig)
 	{
 		const std::string config = buildConfig + reinterpret_cast<const char*>(u8" \u042f \u8239");
 		const auto liveRoot = tempRoot / "live-owner";
@@ -547,7 +546,7 @@ namespace
 			{ Status::RegistrationFailed, "conflicts" },
 			{ Status::ApiInvalid, "API table" }
 		};
-		Require(invalidLibraries.size() == std::size(cases), "all compiled invalid fixtures must be supplied");
+		Require(invalidLibraries.Num() == std::size(cases), "all compiled invalid fixtures must be supplied");
 		WorkspaceModuleManager manager;
 		for (size_t i = 0; i < std::size(cases); ++i)
 		{
@@ -818,8 +817,11 @@ int main(int argc, char** argv)
 	const auto missingEntryLibrary = std::filesystem::absolute(argv[3]);
 	const auto interfaceMismatchLibrary = std::filesystem::absolute(argv[4]);
 	const auto reloadedLibrary = std::filesystem::absolute(argv[5]);
-	std::vector<std::filesystem::path> invalidLibraries;
-	for (int i = 6; i < 18; ++i) invalidLibraries.push_back(std::filesystem::absolute(argv[i]));
+	TVector<std::filesystem::path> invalidLibraries;
+	for (int i = 6; i < 18; ++i)
+	{
+		invalidLibraries.Add(std::filesystem::absolute(argv[i]));
+	}
 	const std::string config = argv[18];
 	const auto uniqueSuffix = std::chrono::steady_clock::now().time_since_epoch().count();
 	const std::filesystem::path tempRoot = std::filesystem::temp_directory_path() /

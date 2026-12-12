@@ -71,7 +71,7 @@ namespace Sailor
 			return;
 		}
 		const Generation& generation = *m_generation;
-		const uint32_t probeCount = static_cast<uint32_t>(generation.m_probes.size());
+		const uint32_t probeCount = static_cast<uint32_t>(generation.m_probes.Num());
 		m_status.m_sceneGeneration = generation.m_request.m_geometryGeneration;
 		m_status.m_lightingGeneration = generation.m_request.m_lightingGeneration;
 		m_status.m_capacity = generation.m_effectiveCapacity;
@@ -115,7 +115,7 @@ namespace Sailor
 			UpdateStatusLocked();
 			return false;
 		}
-		const uint32_t probeCount = static_cast<uint32_t>(m_generation->m_probes.size());
+		const uint32_t probeCount = static_cast<uint32_t>(m_generation->m_probes.Num());
 		const uint32_t configuredReadyCount = static_cast<uint32_t>(std::ceil(
 			static_cast<float>(probeCount) * m_generation->m_request.m_qualitySettings.m_initialPublicationCoverage));
 		const uint32_t minimumCellReadyCount = (std::min)(probeCount, 8u);

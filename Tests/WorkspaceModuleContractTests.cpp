@@ -19,7 +19,6 @@
 #include <string_view>
 #include <thread>
 #include <utility>
-#include <vector>
 
 using namespace Sailor;
 using namespace Sailor::Workspace;
@@ -304,11 +303,11 @@ namespace
 			"fixture metadata should have a canonical value");
 		// YAML's const traversal updates lazy caches; share only the comparison text.
 		std::atomic<bool> failed = false;
-		std::vector<std::thread> threads;
+		TVector<std::thread> threads;
 
 		for (size_t threadIndex = 0; threadIndex < 8; ++threadIndex)
 		{
-			threads.emplace_back([&]()
+			threads.Emplace([&]()
 				{
 					for (size_t iteration = 0; iteration < 32; ++iteration)
 					{

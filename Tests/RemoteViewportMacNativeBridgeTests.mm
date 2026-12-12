@@ -333,7 +333,7 @@ namespace
 			m_transport.m_width = width;
 			m_transport.m_height = height;
 			m_transport.m_pixelFormat = PixelFormat::B8G8R8A8_UNorm;
-			m_transport.m_macSurfaces.push_back(handle);
+			m_transport.m_macSurfaces.Add(handle);
 		}
 
 		~NativeSurface() { CFRelease(m_surface); }
@@ -562,7 +562,7 @@ namespace
 		frame.m_pixelFormat = PixelFormat::B8G8R8A8_UNorm;
 		frame.m_bytesPerRow = 64 * 4;
 		frame.m_sourceToken = 42;
-		frame.m_cpuBytes = Sailor::TSharedPtr<std::vector<uint8_t>>::Make(64 * 48 * 4, 0x30);
+		frame.m_cpuBytes = Sailor::TSharedPtr<Sailor::TVector<uint8_t>>::Make(64 * 48 * 4, 0x30);
 		source.m_next = frame;
 		Require(binding.PumpFrame().IsOk() && binding.GetRuntimeSession().GetLastPublishedFrameIndex() == 1,
 			"first real frame must publish without a skipped index");
@@ -591,7 +591,7 @@ namespace
 			Require(ReadIOSurfaceBGRA8Pixel((IOSurfaceRef)allocation->m_surfaceObject, allocation->m_plane.m_bytesPerRow, 23, 11) == 0x30303030u,
 				"no-frame-yet must preserve the last real pixels");
 		}
-		frame.m_cpuBytes = Sailor::TSharedPtr<std::vector<uint8_t>>::Make(64 * 48 * 4, 0x55);
+		frame.m_cpuBytes = Sailor::TSharedPtr<Sailor::TVector<uint8_t>>::Make(64 * 48 * 4, 0x55);
 		frame.m_sourceToken = 43;
 		source.m_next = frame;
 		Require(binding.PumpFrame().IsOk() && binding.GetRuntimeSession().GetLastPublishedFrameIndex() == 2,
@@ -624,7 +624,7 @@ namespace
 		Require(!result.IsValid() && binding->m_presentToken == 0 && binding->m_lastSourceTextureObject == 0,
 			"failed import must not publish a successful native frame");
 		NativeSurface surface(64, 48);
-		Require(PresentMacNativeLayerFrame(*binding, surface.m_transport.m_macSurfaces.front(), frame, result).IsOk() && result.IsValid(),
+		Require(PresentMacNativeLayerFrame(*binding, surface.m_transport.m_macSurfaces[0], frame, result).IsOk() && result.IsValid(),
 			"valid IOSurface must recover on the same binding");
 		const auto presentedToken = binding->m_presentToken;
 		const auto presentedSource = binding->m_lastSourceTextureObject;
@@ -632,7 +632,7 @@ namespace
 			"invalid import after a good frame must still fail");
 		Require(binding->m_presentToken == presentedToken && binding->m_lastSourceTextureObject == presentedSource,
 			"failed import must preserve the prior native frame");
-		Require(PresentMacNativeLayerFrame(*binding, surface.m_transport.m_macSurfaces.front(), frame, result).IsOk() &&
+		Require(PresentMacNativeLayerFrame(*binding, surface.m_transport.m_macSurfaces[0], frame, result).IsOk() &&
 			binding->m_presentToken == presentedToken + 1, "valid retry must use the next present token");
 	}
 
@@ -783,7 +783,7 @@ namespace
 			FramePacket frame;
 			MacNativeBridgePresentResult present;
 			NativeSurface surface(64, 48);
-			Require(PresentMacNativeLayerFrame(*binding, surface.m_transport.m_macSurfaces.front(), frame, present).IsOk(), "prior binding must still present after rejected replacements");
+			Require(PresentMacNativeLayerFrame(*binding, surface.m_transport.m_macSurfaces[0], frame, present).IsOk(), "prior binding must still present after rejected replacements");
 		}
 	}
 
@@ -911,7 +911,7 @@ namespace
 			FramePacket frame;
 			MacNativeBridgePresentResult present;
 			NativeSurface surface(64, 48);
-			Require(PresentMacNativeLayerFrame(*binding, surface.m_transport.m_macSurfaces.front(), frame, present).IsOk(), "native owner must present a source texture");
+			Require(PresentMacNativeLayerFrame(*binding, surface.m_transport.m_macSurfaces[0], frame, present).IsOk(), "native owner must present a source texture");
 			ObserveNativeRelease((id)present.m_sourceTextureObject, textures);
 			id<MTLCommandBuffer> completion = [(id<MTLCommandQueue>)binding->m_commandQueueObject commandBuffer];
 			[completion commit];
@@ -962,7 +962,7 @@ namespace
 			out.m_height = state.m_viewport.m_height;
 			out.m_pixelFormat = state.m_viewport.m_pixelFormat;
 			out.m_bytesPerRow = out.m_width * 4;
-			out.m_cpuBytes = Sailor::TSharedPtr<std::vector<uint8_t>>::Make(out.m_bytesPerRow * out.m_height, static_cast<uint8_t>(frameIndex));
+			out.m_cpuBytes = Sailor::TSharedPtr<Sailor::TVector<uint8_t>>::Make(out.m_bytesPerRow * out.m_height, static_cast<uint8_t>(frameIndex));
 			return Failure::Ok();
 		}
 	};
@@ -1026,7 +1026,7 @@ namespace
 			{
 				FramePacket frame;
 				MacNativeBridgePresentResult result;
-				Require(PresentMacNativeLayerFrame(*binding, surface.m_transport.m_macSurfaces.front(), frame, result).IsOk(),
+				Require(PresentMacNativeLayerFrame(*binding, surface.m_transport.m_macSurfaces[0], frame, result).IsOk(),
 					"replacement IOSurface must present through the current binding");
 				id<MTLCommandBuffer> completion = [(id<MTLCommandQueue>)binding->m_commandQueueObject commandBuffer];
 				[completion commit];
@@ -1128,7 +1128,7 @@ namespace
 		}
 		IOSurfaceUnlock(surface.m_surface, 0, nullptr);
 		MacNativeSurfaceFrameEvidence evidence;
-		const auto& handle = surface.m_transport.m_macSurfaces.front();
+		const auto& handle = surface.m_transport.m_macSurfaces[0];
 		Require(CaptureMacIOSurfaceFrameEvidence(handle, 4, 4, PixelFormat::B8G8R8A8_UNorm, evidence).IsOk() &&
 			evidence.m_center.m_r == 0x33 && evidence.m_center.m_b == 0x11 && evidence.m_nonBlackPixelCount == 64,
 			"BGRA capture must preserve real channel values");
@@ -1184,7 +1184,7 @@ namespace
 			Require(!binding.GetTransportBackend().BeginFrame(viewport, 1, 1).IsOk(), "direct producer begin must also reject early reuse");
 			MacNativeBridgeRendererFrameInfo info;
 			const auto& bytes = *allocation->m_lastRendererSource.m_cpuBytes;
-			Require(!UploadMacRendererBytesToProducerTexture(*allocation, bytes.data(), viewport.m_width * 4, info).IsOk(),
+			Require(!UploadMacRendererBytesToProducerTexture(*allocation, bytes.GetData(), viewport.m_width * 4, info).IsOk(),
 				"direct CPU upload must also reject the pending native read");
 			uintptr_t blockedSource = 0;
 			Require(CreateMacRendererIntermediateTexture(allocation->m_producerDeviceObject, 64, 48, PixelFormat::B8G8R8A8_UNorm, blockedSource).IsOk(), "reuse check needs a source texture");
@@ -1467,9 +1467,9 @@ namespace
 			presenter.BindHostHandle(viewport.m_viewportId, LayerHandle([CAMetalLayer layer]));
 			Require(binding.Create().IsOk(), "delayed producer test needs a local surface");
 			auto allocation = std::as_const(binding.GetTransportBackend()).FindSurface(viewport.m_viewportId, 1, 1)->m_nativeAllocation;
-			const std::vector<uint8_t> priorPixels(64 * 48 * 4, 0x44);
+			const Sailor::TVector<uint8_t> priorPixels(64 * 48 * 4, 0x44);
 			MacNativeBridgeRendererFrameInfo info;
-			Require(UploadMacRendererBytesToProducerTexture(*allocation, priorPixels.data(), 64 * 4, info).IsOk(), "destination must have known prior pixels");
+			Require(UploadMacRendererBytesToProducerTexture(*allocation, priorPixels.GetData(), 64 * 4, info).IsOk(), "destination must have known prior pixels");
 			source.m_gate = [[(id<MTLDevice>)allocation->m_producerDeviceObject newSharedEvent] autorelease];
 			Require(source.m_gate != nil, "delayed producer test needs a native gate");
 			std::promise<void> finished;
@@ -1493,7 +1493,7 @@ namespace
 				FramePacket early;
 				Require(binding.GetTransportBackend().ExportFrame(viewport, 1, 1, early).m_nativeCode == 1036,
 					"direct export must report pending completion without discarding preparation");
-				Require(UploadMacRendererBytesToProducerTexture(*allocation, priorPixels.data(), 64 * 4, info).m_nativeCode == 1036,
+				Require(UploadMacRendererBytesToProducerTexture(*allocation, priorPixels.GetData(), 64 * 4, info).m_nativeCode == 1036,
 					"CPU upload must not race a submitted copy");
 				uintptr_t blockedSource = 0;
 				Require(CreateMacRendererIntermediateTexture(allocation->m_producerDeviceObject, 64, 48, PixelFormat::B8G8R8A8_UNorm, blockedSource).IsOk(), "pending-copy check needs a source texture");
@@ -1813,7 +1813,7 @@ namespace
 		FramePacket frame;
 		MacNativeBridgePresentResult present;
 		NativeSurface surface(64, 48);
-		Require(PresentMacNativeLayerFrame(*binding, surface.m_transport.m_macSurfaces.front(), frame, present).IsOk(), "original layer must still present after queue creation failure");
+		Require(PresentMacNativeLayerFrame(*binding, surface.m_transport.m_macSurfaces[0], frame, present).IsOk(), "original layer must still present after queue creation failure");
 	}
 
 	void TestPresenterResizeResetAndDestructionReleaseQueues()
@@ -1892,7 +1892,7 @@ namespace
 			frame.m_width = 64;
 			frame.m_height = 48;
 			Require(presenter.PresentFrame(viewport.m_viewportId, frame).IsOk(), "prior imported surface must still present after failed host replacement");
-			Require(state->m_layerBinding->m_importedIOSurfaceObject == surface.m_transport.m_macSurfaces.front().m_surfaceObject,
+			Require(state->m_layerBinding->m_importedIOSurfaceObject == surface.m_transport.m_macSurfaces[0].m_surfaceObject,
 				"recovered presentation must read the real imported IOSurface");
 			id<MTLCommandBuffer> completion = [(id<MTLCommandQueue>)original->m_commandQueueObject commandBuffer];
 			[completion commit];
@@ -2061,7 +2061,7 @@ namespace
 			{
 				state->m_failure = PresentMacNativeLayerFrame(
 					*state->m_binding,
-					state->m_surface.m_transport.m_macSurfaces.front(),
+					state->m_surface.m_transport.m_macSurfaces[0],
 					state->m_frame,
 					state->m_presentResult);
 				{

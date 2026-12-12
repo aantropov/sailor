@@ -7,7 +7,6 @@
 #include <string>
 #include <string_view>
 #include <utility>
-#include <vector>
 
 #include "Platform/Win32/Input.h"
 #include "Submodules/EditorRemote/RemoteViewportRuntime.h"
@@ -71,7 +70,7 @@ namespace
 	public:
 		Failure EnsureSurface(const ViewportDescriptor& viewport, ConnectionEpoch epoch, SurfaceGeneration generation, TransportDescriptor& outTransport) override
 		{
-			m_ensureCalls.push_back({ viewport.m_viewportId, epoch, generation });
+			m_ensureCalls.Add({ viewport.m_viewportId, epoch, generation });
 			if (!m_nextEnsureFailure.IsOk())
 			{
 				m_lastFailure = m_nextEnsureFailure;
@@ -87,7 +86,7 @@ namespace
 
 		Failure BeginFrame(const ViewportDescriptor& viewport, ConnectionEpoch epoch, SurfaceGeneration generation) override
 		{
-			m_beginCalls.push_back({ viewport.m_viewportId, epoch, generation });
+			m_beginCalls.Add({ viewport.m_viewportId, epoch, generation });
 			if (!m_nextBeginFailure.IsOk())
 			{
 				m_lastFailure = m_nextBeginFailure;
@@ -102,7 +101,7 @@ namespace
 
 		Failure ExportFrame(const ViewportDescriptor& viewport, ConnectionEpoch epoch, SurfaceGeneration generation, FramePacket& outFrame) override
 		{
-			m_exportCalls.push_back({ viewport.m_viewportId, epoch, generation });
+			m_exportCalls.Add({ viewport.m_viewportId, epoch, generation });
 			if (!m_nextExportFailure.IsOk())
 			{
 				m_lastFailure = m_nextExportFailure;
@@ -123,7 +122,7 @@ namespace
 
 		Failure ReleaseSurface(ViewportId viewportId, ConnectionEpoch epoch, SurfaceGeneration generation) override
 		{
-			m_releaseCalls.push_back({ viewportId, epoch, generation });
+			m_releaseCalls.Add({ viewportId, epoch, generation });
 			if (!m_nextReleaseFailure.IsOk())
 			{
 				m_lastFailure = m_nextReleaseFailure;
@@ -148,10 +147,10 @@ namespace
 			SurfaceGeneration m_generation = 0;
 		};
 
-		std::vector<Call> m_ensureCalls{};
-		std::vector<Call> m_beginCalls{};
-		std::vector<Call> m_exportCalls{};
-		std::vector<Call> m_releaseCalls{};
+		Sailor::TVector<Call> m_ensureCalls{};
+		Sailor::TVector<Call> m_beginCalls{};
+		Sailor::TVector<Call> m_exportCalls{};
+		Sailor::TVector<Call> m_releaseCalls{};
 		Failure m_nextEnsureFailure = Failure::Ok();
 		Failure m_nextBeginFailure = Failure::Ok();
 		Failure m_nextExportFailure = Failure::Ok();
@@ -263,16 +262,16 @@ namespace
 		Require(!session.IsReady() && session.GetState() == SessionState::Negotiating,
 			"backend allocation alone must not acknowledge host import");
 		Require(session.MarkTransportReady(transport).IsOk() && session.IsReady(), "host acknowledgement should mark the session ready");
-		Require(backend.m_ensureCalls.size() == 1, "ensure should be invoked exactly once");
-		Require(backend.m_ensureCalls.front().m_generation == 1, "initial ensure should use generation one");
+		Require(backend.m_ensureCalls.Num() == 1, "ensure should be invoked exactly once");
+		Require(backend.m_ensureCalls[0].m_generation == 1, "initial ensure should use generation one");
 
 		Require(session.PublishFrameFromBackend(backend).IsOk(), "backend should drive frame export");
 		Require(session.GetLastPublishedFrameIndex() == 1, "exported frame should publish through session");
-		Require(backend.m_beginCalls.size() == 1 && backend.m_exportCalls.size() == 1, "frame publish should invoke begin and export once");
+		Require(backend.m_beginCalls.Num() == 1 && backend.m_exportCalls.Num() == 1, "frame publish should invoke begin and export once");
 
 		Require(session.ReleaseBackendTransport(backend).IsOk(), "backend release should succeed");
 		Require(!session.IsReady(), "release should invalidate ready state");
-		Require(backend.m_releaseCalls.size() == 1, "release should hit backend exactly once");
+		Require(backend.m_releaseCalls.Num() == 1, "release should hit backend exactly once");
 	}
 
 	void TestRemoteViewportSessionBackendFailurePropagation()

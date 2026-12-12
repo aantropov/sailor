@@ -12,7 +12,6 @@
 #include <cmath>
 #include <mutex>
 #include <thread>
-#include <vector>
 
 using namespace Sailor;
 
@@ -111,8 +110,8 @@ namespace
 		{
 			return false;
 		}
-		std::vector<SharedProbeEntry> entries;
-		entries.reserve(data.m_probes.Num());
+		TVector<SharedProbeEntry> entries;
+		entries.Reserve(data.m_probes.Num());
 		for (const GIProbeBrick& brick : data.m_bricks)
 		{
 			for (uint32_t z = 0u; z < brick.m_probeCounts.z; ++z)
@@ -142,7 +141,7 @@ namespace
 							brick.m_min,
 							brick.m_max,
 							fraction);
-						entries.push_back({
+						entries.Add({
 							{
 								CanonicalFloatBits(nominalPosition.x),
 								CanonicalFloatBits(nominalPosition.y),
@@ -150,7 +149,7 @@ namespace
 							},
 							brick.m_subdivisionLevel,
 							probeIndex });
-						if (entries.size() % 256u == 0u &&
+						if (entries.Num() % 256u == 0u &&
 							!ReportProgress(request, "Collecting shared probe samples", totalProbes, totalProbes))
 						{
 							return false;
@@ -179,14 +178,14 @@ namespace
 				ReportProgress(request, "Canonicalizing shared probe samples", totalProbes, totalProbes);
 		};
 
-		for (size_t begin = 0u; begin < entries.size();)
+		for (size_t begin = 0u; begin < entries.Num();)
 		{
 			if (!continueCanonicalization())
 			{
 				return false;
 			}
 			size_t end = begin + 1u;
-			while (end < entries.size() &&
+			while (end < entries.Num() &&
 				HasSameNominalPosition(entries[begin], entries[end]))
 			{
 				if (!continueCanonicalization())
@@ -602,9 +601,9 @@ namespace
 	}
 
 	bool CalculateProbeVisibilityMaxDistances(const GIProbesData& data,
-		const GIProbesBakeRequest& request, std::vector<float>& outDistances)
+		const GIProbesBakeRequest& request, TVector<float>& outDistances)
 	{
-		outDistances.resize(data.m_probes.Num(), data.m_bakeSettings.m_maxRayDistance);
+		outDistances = TVector<float>(data.m_probes.Num(), data.m_bakeSettings.m_maxRayDistance);
 		for (const GIProbeBrick& brick : data.m_bricks)
 		{
 			const float maxDistance = CalculateGIProbeVisibilityMaxDistance(
@@ -612,7 +611,7 @@ namespace
 				brick);
 			const uint32_t endProbeIndex = (std::min)(
 				brick.m_firstProbeIndex + brick.m_probeCount,
-				static_cast<uint32_t>(outDistances.size()));
+				static_cast<uint32_t>(outDistances.Num()));
 			for (uint32_t probeIndex = brick.m_firstProbeIndex;
 				probeIndex < endProbeIndex;
 				++probeIndex)
@@ -840,7 +839,7 @@ GIProbesBakeResult GIProbesBaker::Bake(
 		effectiveRequest.m_volumeMax = data->m_volumeMax;
 		const uint32_t totalProbes = static_cast<uint32_t>(
 			data->m_probes.Num());
-		std::vector<float> visibilityMaxDistances;
+		TVector<float> visibilityMaxDistances;
 		if (!ReportProgress(request, "Preparing probe visibility", 0u, totalProbes) ||
 			!CalculateProbeVisibilityMaxDistances(*data, request, visibilityMaxDistances))
 		{
@@ -964,15 +963,15 @@ GIProbesBakeResult GIProbesBaker::Bake(
 			}
 		};
 
-		std::vector<std::thread> workers;
-		workers.reserve(threadCount > 0u ? threadCount - 1u : 0u);
+		TVector<std::thread> workers;
+		workers.Reserve(threadCount > 0u ? threadCount - 1u : 0u);
 		try
 		{
 			for (uint32_t threadIndex = 1u;
 				threadIndex < threadCount;
 				++threadIndex)
 			{
-				workers.emplace_back(bakeWorker);
+				workers.Emplace(bakeWorker);
 			}
 		}
 		catch (...)

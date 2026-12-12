@@ -13,7 +13,6 @@
 #include <stdexcept>
 #include <thread>
 #include <utility>
-#include <vector>
 
 using namespace Sailor;
 
@@ -117,12 +116,12 @@ namespace
 
 		constexpr size_t phaseSize = 32;
 		std::array<std::atomic<uint32_t>, phaseSize * 3> calls{};
-		std::vector<Tasks::ITaskPtr> continuations;
+		TVector<Tasks::ITaskPtr> continuations;
 		auto addContinuations = [&](size_t first)
 			{
 				for (size_t i = first; i < first + phaseSize; ++i)
 				{
-					continuations.emplace_back(parent->Then([&, i](Result value)
+					continuations.Emplace(parent->Then([&, i](Result value)
 						{
 							++calls[i];
 							if (value != expected || !parent->IsFinished())
@@ -135,7 +134,7 @@ namespace
 
 		addContinuations(0);
 		// An already queued sibling must not prevent scheduling later siblings.
-		scheduler.Run(continuations.front(), false);
+		scheduler.Run(continuations[0], false);
 		parent->Run();
 		std::jthread executor([&]() { scheduler.ProcessTasksOnMainThread(); });
 		started.wait();
@@ -201,10 +200,10 @@ namespace
 					}
 				});
 			std::barrier start(static_cast<std::ptrdiff_t>(registrarCount + 1));
-			std::vector<std::jthread> registrars;
+			TVector<std::jthread> registrars;
 			for (size_t registrar = 0; registrar < registrarCount; ++registrar)
 			{
-				registrars.emplace_back([&, registrar]()
+				registrars.Emplace([&, registrar]()
 					{
 						start.arrive_and_wait();
 						for (size_t offset = 0; offset < perRegistrar; ++offset)
@@ -317,16 +316,16 @@ namespace
 		auto parked = parent->Then([&](int) { ++parkedCalls; }, "Parked sibling"_h, EThreadType::Main);
 		scheduler.Run(parent, false);
 
-		std::vector<Tasks::TaskPtr<int, int>> children;
+		TVector<Tasks::TaskPtr<int, int>> children;
 		for (int i = 0; i < 128; ++i)
 		{
-			children.emplace_back(parent->Then<int>([i](int value) { return value + i; },
+			children.Emplace(parent->Then<int>([i](int value) { return value + i; },
 				"New continuation"_h, EThreadType::Main));
 		}
 		auto copiedResult = parent->ToTaskWithResult();
 		Require(!parked->IsInQueue(), "adding a continuation must not reschedule the parent's other branches");
 		scheduler.ProcessTasksOnMainThread();
-		for (size_t i = 0; i < children.size(); ++i)
+		for (size_t i = 0; i < children.Num(); ++i)
 		{
 			Require(children[i]->IsFinished() && children[i]->GetResult() == 42 + static_cast<int>(i),
 				"a newly registered child must execute without traversing parked sibling branches");
@@ -515,25 +514,25 @@ namespace
 		auto& scheduler = app.GetScheduler();
 		scheduler.AttachCurrentThreadAsMainThread();
 		auto dependent = Tasks::CreateTask<>("Large fan-in"_h, [&]() { ++calls; }, EThreadType::Main);
-		std::vector<Tasks::TaskPtr<>> prerequisites;
-		prerequisites.reserve(prerequisiteCount);
+		TVector<Tasks::TaskPtr<>> prerequisites;
+		prerequisites.Reserve(prerequisiteCount);
 		for (size_t i = 0; i < prerequisiteCount; ++i)
 		{
 			auto prerequisite = Tasks::CreateTask<>("Prerequisite"_h, []() {}, EThreadType::Main);
 			dependent->Join(prerequisite);
-			prerequisites.emplace_back(std::move(prerequisite));
+			prerequisites.Emplace(std::move(prerequisite));
 		}
 		dependent->Run();
 		Require(!dependent->IsReadyToStart(), "65536 prerequisites must not wrap the blocker count to zero");
 		scheduler.ProcessTasksOnMainThread();
 		Require(calls == 0, "large fan-in must not execute before its prerequisites");
-		for (size_t i = 0; i + 1 < prerequisites.size(); ++i)
+		for (size_t i = 0; i + 1 < prerequisites.Num(); ++i)
 		{
 			prerequisites[i]->Run();
 			scheduler.ProcessTasksOnMainThread();
 		}
 		Require(calls == 0 && !dependent->IsReadyToStart(), "the final prerequisite must still block execution");
-		prerequisites.back()->Run();
+		(*prerequisites.Last())->Run();
 		scheduler.ProcessTasksOnMainThread();
 		Require(calls == 1 && dependent->IsFinished(), "the final prerequisite must release the dependent once");
 	}

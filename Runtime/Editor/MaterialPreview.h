@@ -1,9 +1,9 @@
 #pragma once
+#include "Containers/Containers.h"
 
 #include "Core/Defines.h"
 #include <cstdint>
 #include <string>
-#include <vector>
 
 namespace Sailor::EditorRuntime
 {
@@ -31,7 +31,7 @@ namespace Sailor::EditorRuntime
 		EMaterialPreviewState m_state = EMaterialPreviewState::Closed;
 		uint32_t m_width = 0;
 		uint32_t m_height = 0;
-		std::vector<uint8_t> m_png;
+		TVector<uint8_t> m_png;
 		std::string m_diagnostic;
 	};
 

@@ -172,7 +172,7 @@ namespace Sailor::Linux
 			return false;
 		}
 		std::lock_guard lock(m_commandsMutex);
-		m_pendingCommands.emplace_back(std::move(command));
+		m_pendingCommands.Emplace(std::move(command));
 		return true;
 	}
 
@@ -459,7 +459,7 @@ namespace Sailor::Linux
 		m_shown.store(false);
 		m_active.store(false);
 		std::lock_guard lock(m_commandsMutex);
-		m_pendingCommands.clear();
+		m_pendingCommands.Clear();
 	}
 
 	glm::ivec2 Window::GetRenderArea() const
@@ -562,10 +562,10 @@ namespace Sailor::Linux
 		{
 			return;
 		}
-		std::vector<std::function<void()>> commands;
+		TVector<std::function<void()>> commands;
 		{
 			std::lock_guard lock(m_commandsMutex);
-			commands.swap(m_pendingCommands);
+			commands = std::move(m_pendingCommands);
 		}
 		for (auto& command : commands)
 		{

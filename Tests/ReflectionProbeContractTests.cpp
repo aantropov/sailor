@@ -87,10 +87,10 @@ namespace
 		Require(snapshot->FindNearest(glm::vec3(-101, 0, 0)) == 8u, "negative fractional bounds and sphere boundaries must remain queryable");
 		Require(snapshot->FindNearest(glm::vec3(0, 4, 0)) == RHI::InvalidReflectionProbeIndex,
 			"an AABB candidate outside the exact sphere must fall back to the sky");
-		std::vector<std::future<void>> workers;
+		TVector<std::future<void>> workers;
 		for (uint32_t worker = 0u; worker < 8u; ++worker)
 		{
-			workers.emplace_back(std::async(std::launch::async, [snapshot]()
+			workers.Emplace(std::async(std::launch::async, [snapshot]()
 			{
 				for (uint32_t repeat = 0u; repeat < 1000u; ++repeat)
 				{

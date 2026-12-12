@@ -11,7 +11,6 @@
 #include <string>
 #include <string_view>
 #include <utility>
-#include <vector>
 #include <yaml-cpp/yaml.h>
 
 using namespace Sailor::Workspace;
@@ -456,7 +455,7 @@ namespace
 
 	void TestExplicitOptionalFieldsAreInvalid()
 	{
-		const std::vector<std::string> fields
+		const Sailor::TVector<std::string> fields
 		{
 			"engineReferenceKind",
 			"buildPath",
@@ -468,7 +467,7 @@ namespace
 			const char* m_label;
 			const char* m_yaml;
 		};
-		const std::vector<InvalidValue> invalidValues
+		const Sailor::TVector<InvalidValue> invalidValues
 		{
 			{ "null", "null" },
 			{ "empty", "''" }
@@ -636,7 +635,7 @@ namespace
 			const char* m_declaration;
 			const char* m_expectedDiagnostic;
 		};
-		const std::vector<InvalidVersion> invalidVersions
+		const Sailor::TVector<InvalidVersion> invalidVersions
 		{
 			{ "missing-version", "", "required" },
 			{ "zero-version", "manifestVersion: 0\n", "unsupported manifestVersion" },
@@ -758,7 +757,7 @@ namespace
 			std::string ManifestSpec::* m_value;
 		};
 
-		const std::vector<OwnedPathField> fields
+		const Sailor::TVector<OwnedPathField> fields
 		{
 			{ "contentPath", &ManifestSpec::m_content },
 			{ "cachePath", &ManifestSpec::m_cache },
@@ -767,7 +766,7 @@ namespace
 			{ "buildPath", &ManifestSpec::m_build },
 			{ "logicOutputPath", &ManifestSpec::m_logicOutput }
 		};
-		const std::vector<std::string> unsafePaths
+		const Sailor::TVector<std::string> unsafePaths
 		{
 			"../Outside",
 			"Nested/../../Outside",
@@ -778,9 +777,9 @@ namespace
 			std::string("Content\0Invalid", 15)
 		};
 
-		for (size_t fieldIndex = 0; fieldIndex < fields.size(); ++fieldIndex)
+		for (size_t fieldIndex = 0; fieldIndex < fields.Num(); ++fieldIndex)
 		{
-			for (size_t pathIndex = 0; pathIndex < unsafePaths.size(); ++pathIndex)
+			for (size_t pathIndex = 0; pathIndex < unsafePaths.Num(); ++pathIndex)
 			{
 				TempDirectory workspace(("unsafe-" + std::to_string(fieldIndex) + "-" +
 					std::to_string(pathIndex)).c_str());
@@ -910,7 +909,7 @@ namespace
 		WriteManifest(manifestPath, spec);
 		const auto canonicalRoot = Canonical(root);
 		const std::string expectedRoot = PathToUtf8(canonicalRoot) + "/";
-		const std::vector<std::string> worldArguments{ Sailor::Utils::wchar_to_UTF8(L"\"literal \u00e9 \U0001f6a2\""),
+		const Sailor::TVector<std::string> worldArguments{ Sailor::Utils::wchar_to_UTF8(L"\"literal \u00e9 \U0001f6a2\""),
 			"", "\"", "\"unfinished", "Sea path with spaces.world", "--literal" };
 		for (bool bExplicitRoot : { true, false })
 		{

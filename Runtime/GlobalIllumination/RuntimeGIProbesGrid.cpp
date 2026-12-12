@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <queue>
 
 namespace Sailor::RuntimeGIProbesInternal
 {
@@ -98,18 +97,20 @@ namespace Sailor::RuntimeGIProbesInternal
 		}
 		struct Candidate { ProbeGrid grid; float priority; };
 		auto compare = [](const Candidate& a, const Candidate& b) { return a.priority < b.priority; };
-		std::priority_queue<Candidate, std::vector<Candidate>, decltype(compare)> queue(compare);
+		TVector<Candidate> queue;
 		auto enqueue = [&](const ProbeGrid& grid)
 		{
 			const glm::vec3 nearest = glm::clamp(eye, grid.m_min, grid.m_max);
 			const float priority = grid.m_spacing / (minimumSpacing + glm::distance(eye, nearest));
-			queue.push({grid, priority});
+			queue.Add({grid, priority});
+			std::push_heap(queue.begin(), queue.end(), compare);
 		};
 		enqueue({origin, origin + 2.0f * step, glm::uvec3(3u), step});
-		while (!queue.empty())
+		while (!queue.IsEmpty())
 		{
-			const ProbeGrid parent = queue.top().grid;
-			queue.pop();
+			std::pop_heap(queue.begin(), queue.end(), compare);
+			const ProbeGrid parent = queue.Last()->grid;
+			queue.RemoveLast();
 			if (parent.m_spacing > minimumSpacing)
 			{
 				ProbeGrid children[8];
@@ -133,7 +134,7 @@ namespace Sailor::RuntimeGIProbesInternal
 						children[count++] = {lo, hi, glm::uvec3(3u), parent.m_spacing * 0.5f};
 					}
 				}
-				if (leaves.Num() + queue.size() + count <= brickBudget)
+				if (leaves.Num() + queue.Num() + count <= brickBudget)
 				{
 					for (uint32_t i = 0; i < count; ++i)
 					{

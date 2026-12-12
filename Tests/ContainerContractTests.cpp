@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <iostream>
 #include <iterator>
@@ -7,7 +8,6 @@
 #include <type_traits>
 #include <unordered_set>
 #include <utility>
-#include <vector>
 
 #include "Memory/Memory.h"
 #include "Containers/Vector.h"
@@ -130,28 +130,32 @@ namespace
 					{
 						{
 							TVector<T> values;
-							std::vector<int> expected;
 							for (size_t i = 0; i < size; ++i)
 							{
 								values.Emplace(static_cast<int>(i));
-								expected.push_back(static_cast<int>(i));
 							}
 							if (swapRemoval)
 							{
-								const size_t moved = std::min(count, size - index - count);
-								for (size_t i = 0; i < moved; ++i) expected[index + i] = expected[size - moved + i];
-								expected.resize(size - count);
 								values.RemoveAtSwap(index, count);
 							}
 							else
 							{
-								expected.erase(expected.begin() + index, expected.begin() + index + count);
 								values.RemoveAt(index, count);
 							}
-							Require(values.Num() == expected.size(), "erase must remove exactly count elements");
-							for (size_t i = 0; i < expected.size(); ++i)
+							Require(values.Num() == size - count, "erase must remove exactly count elements");
+							const size_t moved = std::min(count, size - index - count);
+							for (size_t i = 0; i < values.Num(); ++i)
 							{
-								Require(ValueOf(values[i]) == expected[i], "erase must preserve the surviving values");
+								size_t source = i;
+								if (!swapRemoval && i >= index)
+								{
+									source += count;
+								}
+								else if (swapRemoval && i >= index && i < index + moved)
+								{
+									source = size - moved + i - index;
+								}
+								Require(ValueOf(values[i]) == static_cast<int>(source), "erase must preserve the surviving values");
 							}
 							CheckLifetime(std::is_same_v<T, int> ? 0 : values.Num());
 						}
@@ -160,6 +164,26 @@ namespace
 				}
 			}
 		}
+	}
+
+	template<typename T>
+	void TestVectorFilter()
+	{
+		TVector<T> values;
+		const auto even = [](const T& value) { return ValueOf(value) % 2 == 0; };
+		Require(values.RemoveAll(even) == 0, "filtering an empty vector must be a no-op");
+		for (int i = 0; i < 7; ++i)
+		{
+			values.Emplace(i);
+		}
+		const auto* storage = values.GetData();
+		Require(values.RemoveAll(even) == 4 && values.Num() == 3 && values.GetData() == storage,
+			"filtering must keep the existing allocation");
+		Require(ValueOf(values[0]) == 1 && ValueOf(values[1]) == 3 && ValueOf(values[2]) == 5,
+			"filtering must preserve the order of remaining elements");
+		Require(values.RemoveAll(even) == 0 && values.GetData() == storage, "a pending queue must reuse its storage");
+		Require(values.RemoveAll([](const T&) { return true; }) == 3 && values.IsEmpty(), "filter must support removing all elements");
+		CheckLifetime(0);
 	}
 
 	void TestVectorStableSort()
@@ -206,8 +230,7 @@ namespace
 			TVector<Entry> input;
 			for (size_t index = 0u; index < count; ++index)
 				input.Emplace(static_cast<int>((count - index) % 37u), std::to_string(index));
-			std::vector<Entry> expected;
-			for (const auto& entry : input) expected.push_back(entry);
+			auto expected = input;
 			std::stable_sort(expected.begin(), expected.end(),
 				[](const Entry& lhs, const Entry& rhs) { return lhs.first < rhs.first; });
 			size_t comparisons = 0u, lastComparisons = 0u, maxBatchComparisons = 0u, checkpoints = 0u;
@@ -405,17 +428,17 @@ namespace
 		{
 			if (i % 2) values.PushBack(i); else values.PushFront(i);
 		}
-		const std::vector<int> inserted{ 6, 4, 2, 0, 1, 3, 5, 7 };
+		constexpr std::array inserted{ 6, 4, 2, 0, 1, 3, 5, 7 };
 		Require(std::equal(values.begin(), values.end(), inserted.begin(), inserted.end()), "alternating pushes must preserve both ends and sequence order");
 		values.PopFront();
 		values.PopBack();
-		const std::vector<int> popped{ 4, 2, 0, 1, 3, 5 };
+		constexpr std::array popped{ 4, 2, 0, 1, 3, 5 };
 		Require(values.Num() == popped.size() && std::equal(values.begin(), values.end(), popped.begin(), popped.end()),
 			"front/back pops must remove different ends without rearranging survivors");
 		values.PushFront(3);
 		values.PushBack(3);
 		Require(values.RemoveAll(3) == 3 && values.RemoveAll(42) == 0, "RemoveAll must remove duplicates, including both ends, and count only matches");
-		const std::vector<int> removed{ 4, 2, 0, 1, 5 };
+		constexpr std::array removed{ 4, 2, 0, 1, 5 };
 		Require(values.Num() == removed.size() && std::equal(values.begin(), values.end(), removed.begin(), removed.end()),
 			"value removal must retain survivor order");
 	}
@@ -435,31 +458,31 @@ namespace
 	void TestOctreeSpatialContents()
 	{
 		TOctree<size_t> tree(glm::ivec3(0), 128, 2);
-		std::vector<glm::ivec3> positions;
-		std::vector<bool> present;
+		TVector<glm::ivec3> positions;
+		TVector<bool> present;
 		for (int z = -36; z <= 36; z += 24)
 			for (int y = -36; y <= 36; y += 24)
 				for (int x = -36; x <= 36; x += 24)
 				{
-					positions.emplace_back(x, y, z);
-					present.push_back(true);
-					Require(tree.Insert(positions.back(), glm::ivec3(3), positions.size() - 1), "spatial fixture must insert each bound");
+					positions.Emplace(x, y, z);
+					present.Add(true);
+					Require(tree.Insert(*positions.Last(), glm::ivec3(3), positions.Num() - 1), "spatial fixture must insert each bound");
 				}
 		const auto checkQueries = [&]
 		{
 			Require(tree.Num() == std::count(present.begin(), present.end(), true), "spatial mutations must preserve the element count");
-			for (size_t query = 0; query <= positions.size(); ++query)
+			for (size_t query = 0; query <= positions.Num(); ++query)
 			{
-				const auto target = query == positions.size() ? glm::ivec3(0, 90, 90) : positions[query];
+				const auto target = query == positions.Num() ? glm::ivec3(0, 90, 90) : positions[query];
 				const float distance = query % 2 ? 180.0f : 80.0f;
 				TVector<size_t> actual;
 				tree.TraceRay(Math::Ray(glm::vec3(-100, target.y, target.z), glm::vec3(1, 0, 0)), actual, distance);
-				std::vector<size_t> expected;
-				for (size_t i = 0; i < positions.size(); ++i)
+				TVector<size_t> expected;
+				for (size_t i = 0; i < positions.Num(); ++i)
 				{
 					const auto& p = positions[i];
 					if (present[i] && p.x + 3 >= -100 && p.x - 3 <= -100 + distance &&
-						std::abs(p.y - target.y) <= 3 && std::abs(p.z - target.z) <= 3) expected.push_back(i);
+						std::abs(p.y - target.y) <= 3 && std::abs(p.z - target.z) <= 3) expected.Add(i);
 				}
 				std::sort(actual.begin(), actual.end());
 				Require(std::equal(actual.begin(), actual.end(), expected.begin(), expected.end()),
@@ -467,13 +490,13 @@ namespace
 			}
 		};
 		checkQueries();
-		for (size_t i = 1; i < positions.size(); i += 2)
+		for (size_t i = 1; i < positions.Num(); i += 2)
 		{
 			positions[i] += glm::ivec3(5, -7, 4);
 			Require(tree.Update(positions[i], glm::ivec3(3), i), "moving bounds must retain their identity");
 		}
 		checkQueries();
-		for (size_t i = 0; i < positions.size(); i += 3)
+		for (size_t i = 0; i < positions.Num(); i += 3)
 		{
 			Require(tree.Remove(i), "spatial fixture removal must succeed");
 			present[i] = false;
@@ -687,11 +710,11 @@ namespace
 	{
 		TOctree2<int> tree(glm::ivec3(0), 130, 4);
 		Require(tree.Insert(glm::ivec3(0), glm::ivec3(10), 99), "spanning bounds must fit at the root");
-		std::vector<glm::ivec3> positions;
+		TVector<glm::ivec3> positions;
 		for (int i = 0; i < 16; ++i)
 		{
-			positions.emplace_back((i & 1) ? 20 + i : -20 - i, (i & 2) ? 24 : -24, (i & 4) ? 24 : -24);
-			Require(tree.Insert(positions.back(), glm::ivec3(1), i), "sparse octree must retain every split element");
+			positions.Emplace((i & 1) ? 20 + i : -20 - i, (i & 2) ? 24 : -24, (i & 4) ? 24 : -24);
+			Require(tree.Insert(*positions.Last(), glm::ivec3(1), i), "sparse octree must retain every split element");
 		}
 		Require(tree.Insert(glm::ivec3(63, 20, 20), glm::ivec3(1), 100), "bounds outside a rounded child but inside its parent must remain in the parent");
 		Require(tree.Num() == 18 && tree.NumNodes() > 1, "split must preserve element and node counts");
@@ -810,6 +833,11 @@ int main()
 		TestVectorEraseRanges<int>();
 		TestVectorEraseRanges<MoveOnly>();
 		TestVectorEraseRanges<CopyOnly>();
+		TestVectorFilter<int>();
+		TestVectorFilter<MoveOnly>();
+		TestVectorFilter<CopyOnly>();
+		Require(TVector<int>{ 3, 5 } < TVector<int>{ 3, 6 } && TVector<int>{ 3 } < TVector<int>{ 3, 5 },
+			"ordered descriptors must compare values and break prefix ties by length");
 		TestVectorConstructionAndAssignment();
 		TestVectorStableSort();
 		TestCancellableStableSort();

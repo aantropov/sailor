@@ -2,6 +2,7 @@
 #include <cassert>
 #include <memory>
 #include <functional>
+#include <compare>
 #include <concepts>
 #include <type_traits>
 #include <iterator>
@@ -216,6 +217,11 @@ namespace Sailor
 				}
 			}
 			return true;
+		}
+
+		auto operator<=>(const TVector& other) const requires std::three_way_comparable<TElementType>
+		{
+			return std::lexicographical_compare_three_way(begin(), end(), other.begin(), other.end());
 		}
 
 		TVector& operator=(std::initializer_list<TElementType> initList)
@@ -484,47 +490,32 @@ namespace Sailor
 
 		size_t RemoveAll(const TPredicate<TElementType>& predicate)
 		{
-			size_t num = 0;
-
-			if constexpr (IsMoveConstructible<TAllocator>)
+			if (IsEmpty())
 			{
-				TVector<TElementType> tmp;
-				tmp.Reserve(m_arrayNum);
-
-				for (size_t i = 0; i < m_arrayNum; i++)
-				{
-					if (predicate(m_pRawPtr[i]))
-					{
-						num++;
-						continue;
-					}
-
-					if constexpr (IsMoveConstructible<TElementType>)
-					{
-						tmp.Emplace(std::move(m_pRawPtr[i]));
-					}
-					else
-					{
-						tmp.Add(m_pRawPtr[i]);
-					}
-				}
-
-				(*this) = std::move(tmp);
+				return 0;
+			}
+			const size_t previousNum = m_arrayNum;
+			if constexpr (IsMoveAssignable<TElementType>)
+			{
+				const auto retainedEnd = std::remove_if(begin(), end(), std::cref(predicate));
+				const size_t removed = end() - retainedEnd;
+				RemoveAt(m_arrayNum - removed, removed);
 			}
 			else
 			{
-				for (size_t i = 0; i < m_arrayNum; i++)
+				for (size_t i = 0; i < m_arrayNum;)
 				{
 					if (predicate(m_pRawPtr[i]))
 					{
-						num++;
 						RemoveAt(i);
-						i--;
+					}
+					else
+					{
+						++i;
 					}
 				}
 			}
-
-			return num;
+			return previousNum - m_arrayNum;
 		}
 
 		void RemoveAt(size_t index, size_t count = 1)

@@ -185,7 +185,7 @@ ImGuiApi::~ImGuiApi()
 	SAILOR_PROFILE_FUNCTION();
 	ImGui::SetCurrentContext(m_pContext);
 	g_requestedMouseCursor.store(ImGuiMouseCursor_COUNT, std::memory_order_relaxed);
-	m_preparedFrames.clear();
+	m_preparedFrames.Clear();
 	m_textureBindings.clear();
 
 #if defined(_WIN32)
@@ -199,10 +199,7 @@ ImGuiApi::~ImGuiApi()
 void ImGuiApi::NewFrame()
 {
 	SAILOR_PROFILE_FUNCTION();
-	std::erase_if(m_preparedFrames, [](const PreparedFramePtr& frame)
-		{
-			return !frame.IsShared();
-		});
+	m_preparedFrames.RemoveAll([](const PreparedFramePtr& frame) { return !frame.IsShared(); });
 
 	Data* bd = ImGui_GetBackendData();
 	IM_ASSERT(bd != nullptr && "Did you call ImGui_Init()?");
@@ -319,7 +316,7 @@ ImGuiApi::PreparedFramePtr ImGuiApi::PrepareFrame(RHI::RHICommandListPtr transfe
 	}
 	m_textureBindings = frame->TextureBindings;
 	ImGui_UpdateDrawData(*frame, transferCmdList);
-	m_preparedFrames.push_back(frame);
+	m_preparedFrames.Add(frame);
 	return frame;
 }
 

@@ -11,7 +11,6 @@
 #include <stdexcept>
 #include <string_view>
 #include <thread>
-#include <vector>
 
 using namespace Sailor;
 
@@ -39,9 +38,9 @@ namespace
 		std::streambuf* m_oldErrors;
 	};
 
-	std::vector<std::string> PullEditorMessages()
+	TVector<std::string> PullEditorMessages()
 	{
-		std::vector<std::string> result;
+		TVector<std::string> result;
 		std::array<char*, 1024> messages{};
 		const uint32_t count = EditorRuntime::PullEditorMessages(messages.data(), static_cast<uint32_t>(messages.size()));
 		for (uint32_t i = 0; i < count; ++i)
@@ -50,7 +49,7 @@ namespace
 			delete[] messages[i];
 			Require(message.size() >= 11 && message[0] == '[' && message[3] == ':' &&
 				message[6] == ':' && message[9] == ']' && message[10] == ' ', "editor logs must retain their timestamp");
-			result.push_back(message.substr(11));
+			result.Add(message.substr(11));
 		}
 		return result;
 	}
@@ -89,7 +88,7 @@ namespace
 	void TestQueuedMessages(Tasks::Scheduler& scheduler, EThreadType producer, bool hasEditor)
 	{
 		ConsoleCapture capture;
-		std::vector<std::string> expectedMessages;
+		TVector<std::string> expectedMessages;
 		std::string expectedOutput, expectedErrors;
 		const std::string prefix = producer == EThreadType::Render ? "Renderer thread: " : "";
 		auto task = Tasks::CreateTask("Produce log messages"_h, [&]()
@@ -97,16 +96,16 @@ namespace
 				for (int i = 0; i < 24; ++i)
 				{
 					std::string message = "queued-" + std::to_string(i) + "-" + std::string(i == 23 ? 5000 : i * 7, 'a' + i % 26);
-					expectedMessages.push_back(message.substr(0, 4095));
+					expectedMessages.Add(message.substr(0, 4095));
 					if (i % 2 == 0)
 					{
 						SAILOR_LOG("%s", message.c_str());
-						expectedOutput += prefix + expectedMessages.back() + "\n";
+						expectedOutput += prefix + *expectedMessages.Last() + "\n";
 					}
 					else
 					{
 						SAILOR_LOG_ERROR("%s", message.c_str());
-						expectedErrors += prefix + expectedMessages.back() + "\n";
+						expectedErrors += prefix + *expectedMessages.Last() + "\n";
 					}
 					message.assign(512, '!');
 				}
@@ -114,15 +113,15 @@ namespace
 		task->Run()->Wait();
 		Require(capture.output.str().empty() && capture.errors.str().empty(),
 			"worker console output must wait for the Main queue");
-		Require(scheduler.GetNumTasks(EThreadType::Main) == expectedMessages.size(),
+		Require(scheduler.GetNumTasks(EThreadType::Main) == expectedMessages.Num(),
 			"each queued message must have an owned pending delivery");
 		const auto messages = PullEditorMessages();
-		Require(messages == (hasEditor ? expectedMessages : std::vector<std::string>{}),
+		Require(messages == (hasEditor ? expectedMessages : TVector<std::string>{}),
 			"editor messages must be immediate, ordered and independent of console labels");
 		scheduler.ProcessTasksOnMainThread();
 		Require(capture.output.str() == expectedOutput && capture.errors.str() == expectedErrors,
 			"deferred messages must own their text and retain order, severity and Render labels");
-		Require(scheduler.GetNumTasks(EThreadType::Main) == 0 && PullEditorMessages().empty(),
+		Require(scheduler.GetNumTasks(EThreadType::Main) == 0 && PullEditorMessages().IsEmpty(),
 			"draining console delivery must not duplicate editor messages or leave tasks");
 	}
 
@@ -147,7 +146,7 @@ namespace
 		}
 		for (auto& task : tasks) task->Wait();
 		const auto editorMessages = PullEditorMessages();
-		Require(editorMessages.size() == producers.size() * 16, "concurrent producers must not lose editor messages");
+		Require(editorMessages.Num() == producers.size() * 16, "concurrent producers must not lose editor messages");
 		scheduler.ProcessTasksOnMainThread();
 		for (size_t producer = 0; producer < producers.size(); ++producer)
 		{
@@ -191,7 +190,7 @@ namespace Sailor::Tests
 			source.assign(1024, 'x');
 		}
 		editor->PushMessage({});
-		Require(PullEditorMessages() == std::vector<std::string>{ "borrowed editor message", "" },
+		Require(PullEditorMessages() == TVector<std::string>{ "borrowed editor message", "" },
 			"queued messages must own bounded input and accept a default-empty view");
 		std::cout << "Editor message views: bounded input survived source modification and destruction\n";
 	}
@@ -227,7 +226,7 @@ namespace Sailor::Tests
 			SAILOR_LOG("main %d", 1);
 			SAILOR_LOG_ERROR("main error %d", 2);
 			Require(capture.output.str() == "main 1\n" && capture.errors.str() == "main error 2\n" &&
-				PullEditorMessages() == std::vector<std::string>{ "main 1", "main error 2" },
+				PullEditorMessages() == TVector<std::string>{ "main 1", "main error 2" },
 				"Main logs must reach both outputs immediately with no duplicate formatting");
 		}
 		for (const auto producer : { EThreadType::Worker, EThreadType::Render, EThreadType::RHI, EThreadType::Editor,
@@ -243,7 +242,7 @@ namespace Sailor::Tests
 					SAILOR_LOG("editor-detach-pending");
 				}, EThreadType::Worker);
 			pending->Run()->Wait();
-			Require(PullEditorMessages() == std::vector<std::string>{ "editor-detach-pending" },
+			Require(PullEditorMessages() == TVector<std::string>{ "editor-detach-pending" },
 				"the editor must receive its message before detaching");
 			App::RemoveSubmodule<Editor>();
 			scheduler->ProcessTasksOnMainThread();

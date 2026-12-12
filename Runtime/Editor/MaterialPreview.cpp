@@ -213,9 +213,9 @@ namespace
 		TRefPtr<RHISceneProxyResource> m_proxy;
 		RHIMeshPtr m_mesh;
 		TSharedPtr<ReadbackFrame> m_readback;
-		std::vector<ShaderSetPtr> m_shaders;
-		std::vector<std::array<RHIShaderPtr, 6>> m_shaderStages;
-		std::vector<std::pair<TexturePtr, RHITexturePtr>> m_textures;
+		TVector<ShaderSetPtr> m_shaders;
+		TVector<std::array<RHIShaderPtr, 6>> m_shaderStages;
+		TVector<TPair<TexturePtr, RHITexturePtr>> m_textures;
 	};
 
 	struct PreviewSession
@@ -275,16 +275,16 @@ namespace
 		for (auto material : job->m_materials)
 		{
 			job->m_materialRevisions.Add(material->GetContentRevision());
-			job->m_shaders.push_back(material->GetShader());
+			job->m_shaders.Add(material->GetShader());
 			for (const auto& sampler : material->GetSamplers())
 			{
 				auto texture = sampler.m_second;
-				job->m_textures.emplace_back(texture, texture->GetRHI());
+				job->m_textures.Emplace(texture, texture->GetRHI());
 			}
 		}
 		for (auto shader : job->m_shaders)
 		{
-			job->m_shaderStages.push_back(ShaderStages(shader));
+			job->m_shaderStages.Add(ShaderStages(shader));
 		}
 	}
 
@@ -297,7 +297,7 @@ namespace
 				return false;
 			}
 		}
-		for (size_t i = 0; i < job->m_shaders.size(); ++i)
+		for (size_t i = 0; i < job->m_shaders.Num(); ++i)
 		{
 			if (ShaderStages(job->m_shaders[i]) != job->m_shaderStages[i])
 			{
@@ -1000,13 +1000,13 @@ namespace
 		}
 		const auto append = [](void* context, void* bytes, int count)
 		{
-			auto& png = *static_cast<std::vector<uint8_t>*>(context);
+			auto& png = *static_cast<TVector<uint8_t>*>(context);
 			const auto* first = static_cast<const uint8_t*>(bytes);
-			png.insert(png.end(), first, first + count);
+			png.AddRange(first, static_cast<size_t>(count));
 		};
 		if (!stbi_write_png_to_func(append, &result.m_png, request.m_width, request.m_height, 4, pixels.GetData(), request.m_width * 4))
 		{
-			result.m_png.clear();
+			result.m_png.Clear();
 			result.m_diagnostic = "Preview PNG encoding failed.";
 			return result;
 		}
@@ -1143,7 +1143,7 @@ bool Sailor::EditorRuntime::UpdateMaterialPreview(MaterialPreviewRequest request
 	if (state.m_result.m_revision >= request.m_revision)
 	{
 		result = state.m_result;
-		result.m_png.clear();
+		result.m_png.Clear();
 		return true;
 	}
 	state.m_result = {};
@@ -1179,7 +1179,7 @@ MaterialPreviewResult Sailor::EditorRuntime::GetMaterialPreview(uint64_t session
 	auto result = session->second.m_result;
 	if (result.m_revision <= afterRevision)
 	{
-		result.m_png.clear();
+		result.m_png.Clear();
 	}
 	return result;
 }

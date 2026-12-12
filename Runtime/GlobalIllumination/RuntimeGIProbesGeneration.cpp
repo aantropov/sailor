@@ -10,7 +10,6 @@
 #include <chrono>
 #include <cmath>
 #include <utility>
-#include <vector>
 
 namespace Sailor
 {
@@ -54,11 +53,11 @@ namespace Sailor
 			   lhs.m_bIncludeDirectLighting == rhs.m_bIncludeDirectLighting;
 	}
 
-	std::vector<uint32_t> RuntimeGIProbesService::Impl::BuildProgressiveProbeOrder(const Generation& generation)
+	TVector<uint32_t> RuntimeGIProbesService::Impl::BuildProgressiveProbeOrder(const Generation& generation)
 	{
 		SAILOR_PROFILE_FUNCTION();
-		std::vector<uint32_t> result;
-		result.reserve(generation.m_probes.size());
+		TVector<uint32_t> result;
+		result.Reserve(generation.m_probes.Num());
 		if (generation.m_workingData->m_bricks.IsEmpty())
 		{
 			return result;
@@ -71,8 +70,8 @@ namespace Sailor
 			float m_distanceSquared = 0.0f;
 		};
 
-		std::vector<OrderedCell> cells;
-		cells.reserve(generation.m_probes.size());
+		TVector<OrderedCell> cells;
+		cells.Reserve(generation.m_probes.Num());
 		for (uint32_t brickIndex = 0; brickIndex < generation.m_workingData->m_bricks.Num(); ++brickIndex)
 		{
 			const auto& brick = generation.m_workingData->m_bricks[brickIndex];
@@ -86,7 +85,7 @@ namespace Sailor
 					{
 						const glm::vec3 center = brick.m_min + (glm::vec3(x, y, z) + glm::vec3(0.5f)) * cellSpacing;
 						const glm::vec3 delta = center - generation.m_request.m_priorityPosition;
-						cells.push_back(OrderedCell{glm::uvec3(x, y, z), brickIndex, glm::dot(delta, delta)});
+						cells.Add(OrderedCell{glm::uvec3(x, y, z), brickIndex, glm::dot(delta, delta)});
 					}
 				}
 			}
@@ -114,7 +113,7 @@ namespace Sailor
 				return lhs.m_cell.x < rhs.m_cell.x;
 			});
 
-		std::vector<uint8_t> scheduled(generation.m_probes.size(), 0u);
+		TVector<uint8_t> scheduled(generation.m_probes.Num(), 0u);
 		const auto appendProbe = [&result, &scheduled](const GIProbeBrick& brick, uint32_t x, uint32_t y, uint32_t z)
 		{
 			const uint32_t probeIndex =
@@ -122,7 +121,7 @@ namespace Sailor
 			if (!scheduled[probeIndex])
 			{
 				scheduled[probeIndex] = 1u;
-				result.push_back(probeIndex);
+				result.Add(probeIndex);
 			}
 		};
 		for (const OrderedCell& cell : cells)
@@ -188,8 +187,8 @@ namespace Sailor
 		}
 		generation->m_effectiveCapacity = publicationLimitedCapacity;
 		data.m_probes.Reserve(publicationLimitedCapacity);
-		generation->m_probes.reserve(publicationLimitedCapacity);
-		generation->m_initialQueue.reserve(publicationLimitedCapacity);
+		generation->m_probes.Reserve(publicationLimitedCapacity);
+		generation->m_initialQueue.Reserve(publicationLimitedCapacity);
 		const float geometryPadding =
 			(std::max)(request.m_worldSettings.m_normalBias + request.m_worldSettings.m_viewBias, spacing * 0.01f);
 		const ProbeGridBounds geometryBounds{request.m_geometryBounds.m_min - glm::vec3(geometryPadding),
@@ -277,7 +276,7 @@ namespace Sailor
 						work.m_key.m_worldCell = request.m_worldSettings.m_cameraRelative ?
 							glm::ivec3(glm::floor(probe.m_position / spacing)) : glm::ivec3(x, y, z);
 						work.m_key.m_geometryGeneration = request.m_geometryGeneration;
-						generation->m_probes.push_back(std::move(work));
+						generation->m_probes.Add(std::move(work));
 					}
 				}
 			}
@@ -295,8 +294,8 @@ namespace Sailor
 	void RuntimeGIProbesService::Impl::ReuseGenerationState(Generation& next, const Generation& previous)
 	{
 		SAILOR_PROFILE_FUNCTION();
-		std::vector<uint32_t> progressiveOrder = std::move(next.m_initialQueue);
-		next.m_initialQueue.reserve(progressiveOrder.size());
+		TVector<uint32_t> progressiveOrder = std::move(next.m_initialQueue);
+		next.m_initialQueue.Reserve(progressiveOrder.Num());
 		next.m_warmingQueue.clear();
 		next.m_refinementQueue.clear();
 		next.m_initialCursor = 0u;
@@ -307,7 +306,7 @@ namespace Sailor
 		const bool bLayoutCompatible =
 			next.m_request.m_geometryGeneration == previous.m_request.m_geometryGeneration &&
 			next.m_initialLayoutHash == previous.m_initialLayoutHash &&
-			next.m_probes.size() == previous.m_probes.size() &&
+			next.m_probes.Num() == previous.m_probes.Num() &&
 			AreTransportSettingsCompatible(previous.m_workingData->m_bakeSettings, next.m_workingData->m_bakeSettings);
 		const bool bReuseOverlap = next.m_request.m_worldSettings.m_cameraRelative &&
 			previous.m_request.m_worldSettings.m_cameraRelative &&
@@ -333,7 +332,7 @@ namespace Sailor
 			}
 		}
 		const GIProbeBrick& oldBrick = oldBricks[0];
-		for (uint32_t probeIndex = 0u; probeIndex < next.m_probes.size(); ++probeIndex)
+		for (uint32_t probeIndex = 0u; probeIndex < next.m_probes.Num(); ++probeIndex)
 		{
 			ProbeWork& probe = next.m_probes[probeIndex];
 			const GIProbeBrick& brick = next.m_workingData->m_bricks[probe.m_brickIndex];
@@ -349,7 +348,7 @@ namespace Sailor
 			if (!previousProbe && bReuseOverlap && previous.m_workingData->m_bakeSettings.m_maxSubdivisionLevel == 0u &&
 				next.m_workingData->m_bakeSettings.m_maxSubdivisionLevel == 0u)
 			{
-				const glm::ivec3 cell = probe.m_key.m_worldCell - previous.m_probes.front().m_key.m_worldCell;
+				const glm::ivec3 cell = probe.m_key.m_worldCell - previous.m_probes[0].m_key.m_worldCell;
 				if (glm::all(glm::greaterThanEqual(cell, glm::ivec3(0))) &&
 					glm::all(glm::lessThan(cell, glm::ivec3(oldBrick.m_probeCounts))))
 				{
@@ -408,7 +407,7 @@ namespace Sailor
 			const ProbeWork& probe = next.m_probes[probeIndex];
 			if (!probe.m_bHasTransport)
 			{
-				next.m_initialQueue.push_back(probeIndex);
+				next.m_initialQueue.Add(probeIndex);
 			}
 			else if (!probe.m_bReady)
 			{

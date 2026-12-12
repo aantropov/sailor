@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <limits>
 #include <utility>
-#include <vector>
 
 using namespace Sailor;
 using namespace Sailor::Utils;
@@ -271,25 +270,29 @@ bool Utils::TryLoadSingleYamlDocument(
 	std::string& outDiagnostic) noexcept
 {
 	outDocument = YAML::Node(YAML::NodeType::Undefined);
-	std::vector<YAML::Node> documents;
+	size_t documentCount = 0;
 	if (!External::GuardYamlExceptions(
 			[&]()
 			{
-				documents = YAML::LoadAll(payload);
+				const auto documents = YAML::LoadAll(payload);
+				documentCount = documents.size();
+				if (documentCount == 1u)
+				{
+					outDocument = documents.front();
+				}
 			},
 			outDiagnostic))
 	{
 		return false;
 	}
 
-	if (documents.size() != 1u)
+	if (documentCount != 1u)
 	{
 		outDiagnostic = "expected exactly one YAML document, found " +
-			std::to_string(documents.size());
+			std::to_string(documentCount);
 		return false;
 	}
 
-	outDocument = documents.front();
 	outDiagnostic.clear();
 	return true;
 }

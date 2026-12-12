@@ -18,7 +18,7 @@ void GltfImporterUtils::ConfigureFileSystem(tinygltf::TinyGLTF& loader)
 	{
 		return path;
 	};
-	callbacks.ReadWholeFile = [](std::vector<unsigned char>* output, std::string* error,
+	callbacks.ReadWholeFile = [](auto* output, std::string* error,
 		const std::string& path, void*)
 	{
 		TVector<unsigned char> bytes;
@@ -35,7 +35,7 @@ void GltfImporterUtils::ConfigureFileSystem(tinygltf::TinyGLTF& loader)
 		return true;
 	};
 	callbacks.WriteWholeFile = [](std::string* error, const std::string&,
-		const std::vector<unsigned char>&, void*)
+		const auto&, void*)
 	{
 		if (error)
 		{

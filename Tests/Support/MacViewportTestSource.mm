@@ -14,7 +14,7 @@ namespace Sailor::Tests
 			return Failure::FromDomain(ErrorDomain::Session, 1, "test pattern requires a native texture and extents");
 		}
 		const uint32_t bytesPerRow = width * 4;
-		std::vector<uint8_t> pixels(static_cast<size_t>(bytesPerRow) * height);
+		TVector<uint8_t> pixels(static_cast<size_t>(bytesPerRow) * height);
 		const uint8_t seedA = static_cast<uint8_t>((pattern.m_frameIndex * 17u + pattern.m_generation * 13u) & 0xffu);
 		const uint8_t seedB = static_cast<uint8_t>((pattern.m_epoch * 29u + pattern.m_viewportId * 7u) & 0xffu);
 		const uint8_t seedC = static_cast<uint8_t>((pattern.m_width + pattern.m_height + pattern.m_frameIndex * 3u) & 0xffu);
@@ -30,7 +30,7 @@ namespace Sailor::Tests
 			}
 		}
 		id<MTLTexture> texture = (id<MTLTexture>)textureObject;
-		[texture replaceRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:0 withBytes:pixels.data() bytesPerRow:bytesPerRow];
+		[texture replaceRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:0 withBytes:pixels.GetData() bytesPerRow:bytesPerRow];
 		return Failure::Ok();
 	}
 

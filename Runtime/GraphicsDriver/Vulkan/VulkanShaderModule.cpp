@@ -1,7 +1,6 @@
 #include "VulkanShaderModule.h"
 #include "RHI/Types.h"
 #include <spirv_reflect.h>
-#include <memory>
 
 using namespace Sailor;
 using namespace Sailor::GraphicsDriver::Vulkan;
@@ -118,16 +117,13 @@ bool VulkanShaderStage::ReflectShaderLayout(RHI::EShaderStage stage, const RHI::
 		outDiagnostic = "Cannot reflect an empty shader.";
 		return false;
 	}
-	SpvReflectShaderModule module{};
-	SpvReflectResult result = spvReflectCreateShaderModule(code.Num() * sizeof(code[0]), &code[0], &module);
-
-	if (result != SPV_REFLECT_RESULT_SUCCESS)
+	const spv_reflect::ShaderModule reflection(code.Num() * sizeof(code[0]), code.GetData());
+	if (reflection.GetResult() != SPV_REFLECT_RESULT_SUCCESS)
 	{
 		outDiagnostic = "Cannot reflect SPIR-V shader layout.";
 		return false;
 	}
-	std::unique_ptr<SpvReflectShaderModule, decltype(&spvReflectDestroyShaderModule)>
-		owner(&module, &spvReflectDestroyShaderModule);
+	const auto& module = reflection.GetShaderModule();
 	if (module.entry_point_count != 1 || module.shader_stage != static_cast<SpvReflectShaderStageFlagBits>(stage))
 	{
 		outDiagnostic = "Shader reflection entry point does not match the requested stage.";
@@ -154,7 +150,7 @@ bool VulkanShaderStage::ReflectShaderLayout(RHI::EShaderStage stage, const RHI::
 	}
 
 	uint32_t count = 0;
-	result = spvReflectEnumerateDescriptorSets(&module, &count, NULL);
+	auto result = spvReflectEnumerateDescriptorSets(&module, &count, nullptr);
 	if (result != SPV_REFLECT_RESULT_SUCCESS)
 	{
 		outDiagnostic = "Cannot enumerate shader descriptor sets.";

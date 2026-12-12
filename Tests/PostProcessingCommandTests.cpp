@@ -19,7 +19,6 @@
 #include <format>
 #include <iostream>
 #include <stdexcept>
-#include <vector>
 #include <glm/gtc/packing.hpp>
 
 using namespace Sailor;
@@ -122,7 +121,7 @@ namespace
 	struct RecordedFrame
 	{
 		RHICommandListPtr m_command;
-		std::vector<std::pair<Readback, Readback>> m_images;
+		TVector<TPair<Readback, Readback>> m_images;
 		void Complete(std::string_view label)
 		{
 			Require(Renderer::GetDriver()->SubmitCommandList_Immediate(m_command), "post-processing commands must complete");
@@ -249,7 +248,7 @@ namespace
 			reference->Process(graph, frame.m_command, frame.m_command, scene);
 			node->Process(graph, frame.m_command, frame.m_command, scene);
 			for (uint32_t mip = 0; mip < target->GetMipLevels(); ++mip)
-				frame.m_images.emplace_back(Read(frame.m_command, target->GetMipLayer(mip)), Read(frame.m_command, referenceTarget->GetMipLayer(mip)));
+				frame.m_images.Emplace(Read(frame.m_command, target->GetMipLayer(mip)), Read(frame.m_command, referenceTarget->GetMipLayer(mip)));
 			Finish(frame);
 			if (index == 0)
 			{
@@ -262,7 +261,7 @@ namespace
 			if (index == 6) { pending = std::move(frame); continue; }
 			if (index == 7) pending.Complete("Bloom retained flight");
 			frame.Complete("Bloom frame " + std::to_string(index));
-			Require(frame.m_images[0].second.Read(0, 0) > 4.1f, "fresh Bloom reference must add visible energy");
+			Require(frame.m_images[0].Second().Read(0, 0) > 4.1f, "fresh Bloom reference must add visible energy");
 		}
 		std::cout << "Bloom resources named=" << named << " surface=" << surface
 			<< ": nine frames, all mip pixels, warm reuse, replacement, retained flights and Clear passed\n";
@@ -315,10 +314,10 @@ namespace
 			RHISceneViewSnapshot scene;
 			scene.m_deltaTime = 0.0f;
 			node->Process(graph, frame.m_command, frame.m_command, scene);
-			frame.m_images.emplace_back(Read(frame.m_command, output), Read(frame.m_command, referenceOutput));
+			frame.m_images.Emplace(Read(frame.m_command, output), Read(frame.m_command, referenceOutput));
 			Finish(frame);
 			frame.Complete("Exposure zero-dt history phase " + std::to_string(phase));
-			expected = frame.m_images[0].second.Read(0, 0);
+			expected = frame.m_images[0].Second().Read(0, 0);
 		}
 
 		#if defined(__APPLE__)
@@ -417,12 +416,12 @@ namespace
 			scene.m_deltaTime = 1;
 			reference->Process(graph, frame.m_command, frame.m_command, scene);
 			node->Process(graph, frame.m_command, frame.m_command, scene);
-			frame.m_images.emplace_back(Read(frame.m_command, output), Read(frame.m_command, referenceOutput));
+			frame.m_images.Emplace(Read(frame.m_command, output), Read(frame.m_command, referenceOutput));
 			Finish(frame);
 			if (index == 3) { pending = std::move(frame); continue; }
 			if (index == 4) pending.Complete("Exposure retained flight");
 			frame.Complete("Exposure frame " + std::to_string(index));
-			Require(frame.m_images[0].second.Read(0, 0) > 0.1f, "fresh exposure reference must meter the HDR input");
+			Require(frame.m_images[0].Second().Read(0, 0) > 0.1f, "fresh exposure reference must meter the HDR input");
 		}
 		std::cout << "Exposure resources named=" << named << " surface=" << surface
 			<< ": six frames, replaced input/output, retained flights and Clear passed\n";
