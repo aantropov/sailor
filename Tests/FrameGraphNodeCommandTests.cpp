@@ -65,7 +65,6 @@
 #include <thread>
 #include <type_traits>
 #include <utility>
-#include <vector>
 #include <glm/gtc/packing.hpp>
 
 using namespace Sailor;
@@ -265,21 +264,27 @@ namespace
 
 		void BeginDebugRegion(RHICommandListPtr, const std::string& title, const glm::vec4&) override
 		{
-			m_regions.push_back(title);
+			m_regions.Add(title);
 			++m_regionStarts;
 		}
 
 		void EndDebugRegion(RHICommandListPtr) override
 		{
-			if (m_regions.empty()) m_unbalanced = true;
-			else m_regions.pop_back();
+			if (m_regions.IsEmpty())
+			{
+				m_unbalanced = true;
+			}
+			else
+			{
+				m_regions.RemoveLast();
+			}
 		}
 
 		bool RenderSecondaryCommandBuffers(RHICommandListPtr, TVector<RHICommandListPtr> secondary,
 			const TVector<RHITexturePtr>& color, RHITexturePtr depth, glm::ivec4, glm::ivec2,
 			bool, glm::vec4, float, bool, bool) override
 		{
-			Require(m_regions.size() == 2 && m_regions.back() == RenderImGuiNode::GetName().ToString(),
+			Require(m_regions.Num() == 2 && *m_regions.Last() == RenderImGuiNode::GetName().ToString(),
 				"ImGui commands must be nested inside their own debug region");
 			Require(secondary.Num() == 1 && color.Num() == 1 && color[0] && depth,
 				"ImGui must record one complete secondary with both attachments");
@@ -297,7 +302,7 @@ namespace
 		bool BeginRenderPass(RHICommandListPtr, const TVector<RHITexturePtr>& colors, RHITexturePtr depth,
 			glm::ivec4, glm::ivec2, bool, glm::vec4, float, bool, bool) override
 		{
-			Require(m_regions.size() == 2 && m_regions.back() == LinearizeDepthNode::GetName().ToString() && !m_inRenderPass,
+			Require(m_regions.Num() == 2 && *m_regions.Last() == LinearizeDepthNode::GetName().ToString() && !m_inRenderPass,
 				"linear depth must begin its render pass inside the matching debug region");
 			Require(colors.Num() == 1 && colors[0] && !depth, "linear depth must use one color target and sample depth separately");
 			m_inRenderPass = true;
@@ -325,7 +330,7 @@ namespace
 			++m_draws;
 		}
 
-		std::vector<std::string> m_regions;
+		TVector<std::string> m_regions;
 		RHICommandListPtr m_secondary;
 		uint32_t m_draws = 0;
 		uint32_t m_regionStarts = 0;
@@ -421,7 +426,7 @@ namespace
 						precedingPassRecorded = true;
 						recorder.m_commands->BeginDebugRegion({}, "Frame"_h, {});
 						node->Process(graph, {}, {}, scene);
-						Require(recorder.m_commands->m_regions == std::vector<std::string>{ "Frame" },
+						Require(recorder.m_commands->m_regions == TVector<std::string>{ "Frame" },
 							"ImGui must leave its enclosing debug region open");
 						recorder.m_commands->EndDebugRegion({});
 						return {};
@@ -448,7 +453,7 @@ namespace
 			Require(node->GetDrawCallStats().m_numBatches == (empty ? 0u : 2u) &&
 				node->GetDrawCallStats().m_numInstances == (empty ? 0u : 8u),
 				"ImGui statistics must come from the completed secondary");
-			Require(!recorder.m_commands->m_unbalanced && recorder.m_commands->m_regions.empty(),
+			Require(!recorder.m_commands->m_unbalanced && recorder.m_commands->m_regions.IsEmpty(),
 				"ready and empty ImGui results must balance debug regions");
 			if (!empty) Require(recorder.m_commands->m_secondary == secondary,
 				"ImGui must consume the exact RHIPtr produced on the RHI queue");
@@ -459,7 +464,7 @@ namespace
 				node->Process(graph, {}, {}, scene);
 				recorder.m_commands->EndDebugRegion({});
 				Require(recorder.m_commands->m_draws == 1 && node->GetDrawCallStats().m_numBatches == 0 &&
-					node->GetDrawCallStats().m_numInstances == 0 && !recorder.m_commands->m_unbalanced && recorder.m_commands->m_regions.empty(),
+					node->GetDrawCallStats().m_numInstances == 0 && !recorder.m_commands->m_unbalanced && recorder.m_commands->m_regions.IsEmpty(),
 					"a refused secondary pass must not retain previous-frame ImGui draw statistics or debug regions");
 			}
 		}
@@ -480,7 +485,7 @@ namespace
 			node->SetRHIResource("depthStencil"_h, mask & 2 ? attachment : RHIRenderTargetPtr{});
 			recorder.m_commands->BeginDebugRegion({}, "Frame"_h, {});
 			node->Process(graph, {}, {}, scene);
-			Require(recorder.m_commands->m_regions == std::vector<std::string>{ "Frame" },
+			Require(recorder.m_commands->m_regions == TVector<std::string>{ "Frame" },
 				"a skipped ImGui pass must not leave an extra debug region open");
 			recorder.m_commands->EndDebugRegion({});
 		}
@@ -550,7 +555,7 @@ namespace
 				node->Process(graph, {}, {}, scene);
 				const uint32_t passes = test.depth && test.target && test.ready ? 1u : 0u;
 				const uint32_t draws = passes && test.bind ? 1u : 0u;
-				Require(commands.m_regions == std::vector<std::string>{ "Frame" } && !commands.m_inRenderPass,
+				Require(commands.m_regions == TVector<std::string>{ "Frame" } && !commands.m_inRenderPass,
 					"linear depth must close its render/debug regions on ready and skipped paths");
 				Require(graph->GetCurrentLinearDepth(depth) == (draws ? target : RHIRenderTargetPtr{}),
 					"contact shadows require linear depth recorded successfully for this view");
@@ -558,7 +563,7 @@ namespace
 					commands.m_draws == drawsBefore + draws && node->GetDrawCallStats().m_numBatches == draws,
 					"pending/missing inputs must emit no pass; binding refusal must emit no draw or stale statistics");
 				commands.EndDebugRegion({});
-				Require(commands.m_regions.empty() && !commands.m_unbalanced, "linear depth must preserve the enclosing graph label");
+				Require(commands.m_regions.IsEmpty() && !commands.m_unbalanced, "linear depth must preserve the enclosing graph label");
 			}
 		}
 		std::cout << "LinearizeDepth debug regions: ready, pending shader, missing attachments, binding refusal and retry passed\n";
@@ -2299,13 +2304,16 @@ frame:
 				commands->BeginCommandList(draw, true);
 				const auto write = [&](uint32_t seed)
 				{
-					std::vector<uint32_t> values(size / sizeof(uint32_t));
-					for (uint32_t i = 0; i < values.size(); ++i) values[i] = seed + i * 17;
-					commands->UpdateShaderBinding(upload, binding, values.data(), size);
+					TVector<uint32_t> values(size / sizeof(uint32_t));
+					for (uint32_t i = 0; i < values.Num(); ++i)
+					{
+						values[i] = seed + i * 17;
+					}
+					commands->UpdateShaderBinding(upload, binding, values.GetData(), size);
 					std::fill(values.begin(), values.end(), 0xdeadc0deu);
 				};
 				struct Readback { RHIBufferPtr m_buffer; uint32_t m_seed; };
-				std::vector<Readback> readbacks;
+				TVector<Readback> readbacks;
 				const auto record = [&](VulkanDescriptorSetPtr input, uint32_t index, uint32_t seed)
 				{
 					auto output = driver->CreateBuffer(size, EBufferUsageBit::StorageBuffer_Bit | EBufferUsageBit::BufferTransferSrc_Bit,
@@ -2322,7 +2330,7 @@ frame:
 					native->MemoryBarrier(VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
 					auto result = driver->CreateBuffer(size, EBufferUsageBit::BufferTransferDst_Bit, HostMemory);
 					native->CopyBuffer(*output->m_vulkan.m_buffer->Get(), *result->m_vulkan.m_buffer->Get(), size);
-					readbacks.push_back({ result, seed });
+					readbacks.Add({ result, seed });
 				};
 				write(0x12340000u);
 				record(nativeA, indexA, 0x12340000u);
@@ -2503,7 +2511,7 @@ frame:
 		const uint32_t workers = App::GetSubmodule<Tasks::Scheduler>()->GetNumRHIThreads();
 		constexpr uint32_t iterations = 32;
 		std::latch ready(workers), start(1), done(workers);
-		std::vector<DWORD> threadIds(workers);
+		TVector<DWORD> threadIds(workers);
 		TVector<Tasks::TaskPtr<std::string>> tasks;
 		for (uint32_t worker = 0; worker < workers; ++worker)
 		{
@@ -2794,7 +2802,7 @@ frame:
 			TestSkyOverlayBlending(node->GetBlitShader(), graph, scene.m_frameBindings);
 		});
 
-		std::vector<glm::vec4> clouds, compositePixels;
+		TVector<glm::vec4> clouds, compositePixels;
 		const auto render = [&](bool expectClouds = false, VkResult uploadError = VK_SUCCESS, uint32_t refusedUploads = 2,
 			float sceneDepth = 100000.0f, bool checkDepthIndependence = false)
 		{
@@ -2867,7 +2875,7 @@ frame:
 					}
 				}
 				const auto composite = static_cast<const uint16_t*>(output->GetPointer());
-				compositePixels.resize(Side * Side);
+				compositePixels.Resize(Side * Side);
 				for (uint32_t i = 0; i < Side * Side * 4; ++i)
 				{
 					const float value = glm::unpackHalf1x16(composite[i]);
@@ -2876,15 +2884,17 @@ frame:
 						throw std::runtime_error("sky composition while noise loads: component=" + std::to_string(i) +
 							", value=" + std::to_string(value) + ", draws=" + std::to_string(node->GetDrawCallStats().m_numBatches));
 				}
-				clouds.resize(size_t(extent.x) * extent.y);
+				clouds.Resize(size_t(extent.x) * extent.y);
 				const auto values = static_cast<const uint16_t*>(pixels->GetPointer());
-				for (size_t i = 0; i < clouds.size(); ++i)
+				for (size_t i = 0; i < clouds.Num(); ++i)
+				{
 					for (uint32_t c = 0; c < 4; ++c)
 					{
 						clouds[i][c] = glm::unpackHalf1x16(values[i * 4 + c]);
 						Require(std::isfinite(clouds[i][c]) && clouds[i][c] >= 0,
 							"generated clouds must contain finite nonnegative radiance and opacity");
 					}
+				}
 				driver->TrackResources_ThreadSafe();
 			});
 		};
@@ -2981,6 +2991,7 @@ frame:
 			}
 		});
 		const auto reference = clouds;
+		const auto compositeReference = compositePixels;
 		float minimum = 1, maximum = 0;
 		for (auto pixel : reference)
 		{
@@ -2988,7 +2999,7 @@ frame:
 			maximum = std::max(maximum, pixel.a);
 			Require(pixel.a <= 1, "cloud opacity must stay normalized");
 		}
-		std::cout << "Cloud opacity range [" << minimum << ", " << maximum << "]; " << reference.size() << " pixels\n";
+		std::cout << "Cloud opacity range [" << minimum << ", " << maximum << "]; " << reference.Num() << " pixels\n";
 		if (maximum <= 0.05f || maximum - minimum <= 0.05f)
 			throw std::runtime_error("real cloud opacity range [" + std::to_string(minimum) + ", " + std::to_string(maximum) + "]");
 
@@ -3023,20 +3034,22 @@ frame:
 					publish("color"_h, "SkyOutput"_h, color);
 					publish("linearDepth"_h, "SkyDepth"_h, linearDepth);
 				});
-				const bool bIsOccluded = frame == 2 || frame == 3;
-				render(true, VK_SUCCESS, 2, bIsOccluded ? 10.0f : frameData.m_cameraZNearZFar.y);
-				if (bIsOccluded)
-					Require(std::all_of(clouds.begin(), clouds.end(), [](auto pixel) { return pixel == glm::vec4(0); }),
-						"replaced near depth must occlude every cloud pixel");
-				else Require(clouds == reference, "restored far depth must reproduce all cloud pixels");
+				// CloudsResolve filters a complete sky before the main geometry pass.
+				// Foreground depth must not cut holes in this low-resolution texture.
+				const bool nearDepth = frame == 2 || frame == 3;
+				render(true, VK_SUCCESS, 2, nearDepth ? 10.0f : frameData.m_cameraZNearZFar.y);
+				Require(clouds == reference && compositePixels == compositeReference,
+					"replacing the linear depth input must preserve the complete cloud field and resolved HDR sky");
 				onRender([&]()
 				{
 					auto bindings = node->GetShaderBindings();
-					Require(bindings->GetOrAddShaderBinding("linearDepth"_h)->GetTextureBinding() == linearDepth,
-						"Sky must bind the current resolved depth input");
+					Require(bindings->GetOrAddShaderBinding("cloudsSampler"_h)->GetTextureBinding() == node->GetCloudsTexture(),
+						"Sky must bind the current cloud render target");
 					if (frame % 2 == 1)
+					{
 						Require(previous == bindings->m_vulkan.m_descriptorSet,
 							"unchanged Sky samplers must reuse their native descriptor set");
+					}
 					previous = bindings->m_vulkan.m_descriptorSet;
 				});
 			}
@@ -3044,7 +3057,6 @@ frame:
 				<< ": six frames, output/depth replacement, all cloud pixels and warm descriptors passed\n";
 		}
 
-		const auto compositeReference = compositePixels;
 		enum class SkyDepth { Target, Surface, SurfaceOnly, SurfaceDecoy, Absent };
 		for (auto input : { SkyDepth::Target, SkyDepth::Surface, SkyDepth::SurfaceOnly, SkyDepth::SurfaceDecoy, SkyDepth::Absent })
 		{
@@ -3107,14 +3119,19 @@ frame:
 		render();
 		render(true);
 		size_t changed = 0;
-		for (size_t i = 0; i < reference.size(); ++i)
-			if (std::abs(reference[i].a - clouds[i].a) > 0.005f) ++changed;
-		Require(changed > reference.size() / 20, "Worley must change the rendered cloud silhouette, not only CPU bytes");
+		for (size_t i = 0; i < reference.Num(); ++i)
+		{
+			if (std::abs(reference[i].a - clouds[i].a) > 0.005f)
+			{
+				++changed;
+			}
+		}
+		Require(changed > reference.Num() / 20, "Worley must change the rendered cloud silhouette, not only CPU bytes");
 		onRender([&]() { node->SetNoiseTextures(generated); });
 		render(true);
 		Require(reference == clouds, "restoring the generated noise must restore the same cloud pixels");
 		std::cout << "Cloud noise rendering: opacity [" << minimum << ", " << maximum << "], " << changed << "/" <<
-			reference.size() << " pixels changed without Worley; restored output identical passed\n";
+			reference.Num() << " pixels changed without Worley; restored output identical passed\n";
 
 		onRender([&]() { node->ResetNoise(); });
 		BackgroundPause warmPause;
@@ -3255,13 +3272,13 @@ frame:
 		auto node = TRefPtr<SkyNode>::Make();
 		node->SetTag("Sky"_h);
 		graph->GetGraph().Add(node);
-		std::vector<Tasks::TaskPtr<bool>> observations;
+		TVector<Tasks::TaskPtr<bool>> observations;
 		const auto observe = [&](TRefPtr<SkyNode> observed, SkyParameters expected)
 		{
 			auto task = Tasks::CreateTaskWithResult<bool>("Observe selected sky"_h,
 				[observed, expected]() { return observed->GetSkyParams() == expected; }, EThreadType::Render);
 			task->Run();
-			observations.push_back(task);
+			observations.Add(task);
 		};
 		const auto publish = [&](World& world, uint32_t expectedTasks)
 		{
@@ -3354,9 +3371,9 @@ frame:
 		std::cout << "Sky ownership: selected world, 120 unchanged frames, copied values, nonselected removal, old-world teardown, graph replacement and default restoration passed\n";
 	}
 
-	std::vector<glm::vec3> ReadEnvironmentSamples(const std::array<RHITexturePtr, 4>& maps)
+	TVector<glm::vec3> ReadEnvironmentSamples(const std::array<RHITexturePtr, 4>& maps)
 	{
-		std::vector<glm::vec3> samples;
+		TVector<glm::vec3> samples;
 		auto& driver = Renderer::GetDriver();
 		auto commands = Renderer::GetDriverCommands();
 		for (const auto& texture : maps)
@@ -3398,7 +3415,7 @@ frame:
 							glm::unpackHalf1x16(pixels[index * 4 + 2]));
 						Require(Math::AllFinite(pixel) && glm::all(glm::greaterThanEqual(pixel, glm::vec3(0))),
 							"every sampled sky face and mip must contain finite nonnegative radiance");
-						samples.push_back(pixel);
+						samples.Add(pixel);
 					}
 				}
 			}
@@ -3554,7 +3571,7 @@ frame:
 				process(false, true);
 			});
 			std::array<RHITexturePtr, 4> retained;
-			std::vector<glm::vec3> originalPixels;
+			TVector<glm::vec3> originalPixels;
 			onRender([&]() { retained = maps(); originalPixels = ReadEnvironmentSamples(retained); });
 			const auto second = handoff(200);
 			Require(glm::all(glm::lessThan(glm::abs(second.m_groundRadiance - first.m_groundRadiance * 2.0f), glm::vec4(0.001f))),
@@ -3584,9 +3601,9 @@ frame:
 				Require(environment->GetEnvironmentSkyParams(filtered) && filtered == second && maps() != retained,
 					"successful replacement must publish its sky parameters and complete map bundle together");
 				const auto pixels = ReadEnvironmentSamples(maps());
-				Require(pixels.size() == originalPixels.size(), "repeated sky captures must keep the same subresources");
+				Require(pixels.Num() == originalPixels.Num(), "repeated sky captures must keep the same subresources");
 				float energy = 0;
-				for (size_t i = 0; i < pixels.size(); ++i)
+				for (size_t i = 0; i < pixels.Num(); ++i)
 				{
 					energy += glm::length(originalPixels[i]);
 					if (!glm::all(glm::lessThanEqual(glm::abs(pixels[i] - 2.0f * originalPixels[i]),
