@@ -75,6 +75,24 @@ public sealed class WorldChunkPreparationTests : IDisposable
     }
 
     [Fact]
+    public async Task StartupScenePickerKeepsAuthoredWorldsAndSkipsGeneratedCellTiers()
+    {
+        var source = Path.Combine(Content, "Source.world");
+        File.WriteAllText(source, File.ReadAllText(source).Replace("[10, 0, 0, 1]", "[-160, 0, -10, 1]"));
+        var result = await _service.PrepareAsync(Content, null,
+            new() { World = "Source.world", Output = "Generated/City" });
+        Assert.Equal(2, result.Chunks);
+        Assert.Equal("Generated/City/Streamed.world", result.StreamedWorld);
+        var controller = Read(result.StreamedWorld)["prefabs"][1]["components"][0];
+        Assert.Equal("Generated/City/chunks.yaml", controller["overrideProperties"]["manifestPath"].ToString());
+        File.Copy(source, Path.Combine(Content, "cell-0-0.full.world"));
+        File.Copy(source, Path.Combine(Content, "Generated", "City", "cell-garden.proxy.world"));
+        Assert.Equal(["cell-0-0.full.world", "Generated/City/cell-garden.proxy.world", "Generated/City/Streamed.world", "Source.world"],
+            WorldChunkPreparationService.ListStartupScenes(Content));
+        Assert.True(File.Exists(Path.Combine(Content, "Generated", "City", "cell--2--1.proxyFar.world")));
+    }
+
+    [Fact]
     public async Task OnlyIndependentStaticMeshesAreStreamed()
     {
         const string animated = "{84237115-CA1B-4AD1-9AB4-06F518AFF003}";

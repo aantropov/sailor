@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using YamlDotNet.RepresentationModel;
 using YamlDotNet.Serialization;
 using WorldGeometry = SailorEditor.Workspace.WorldChunkGeometry;
@@ -78,6 +79,31 @@ internal sealed class WorldChunkPreparationService(
         int MaterialBatches, int PreservedInstances, int PreservedInstanceModels, long PreservedInstanceTriangles,
         long SolidSourceTriangles, long SolidProxyTriangles, long SolidFarProxyTriangles, bool GenerateBLAS, bool KeepCpuBuffers);
 
+    internal static List<string> ListStartupScenes(string content)
+    {
+        if (!Directory.Exists(content))
+        {
+            return [];
+        }
+        var scenes = new List<string>();
+        var files = Directory.EnumerateFiles(content, "*.world", ContentEnumeration);
+        foreach (var folder in files.GroupBy(Path.GetDirectoryName))
+        {
+            bool prepared = folder.Any(file => Path.GetFileName(file) == "Streamed.world") &&
+                File.Exists(Path.Combine(folder.Key!, "chunks.yaml"));
+            foreach (string file in folder)
+            {
+                if (prepared && Regex.IsMatch(Path.GetFileName(file), @"^cell--?[0-9]+--?[0-9]+\.(full|proxy|proxyFar)\.world$"))
+                {
+                    continue;
+                }
+                scenes.Add(Relative(content, file));
+            }
+        }
+        scenes.Sort(StringComparer.OrdinalIgnoreCase);
+        return scenes;
+    }
+
     public Task<WorldChunkResult> PrepareAsync(string contentRoot, string? engineContentRoot, WorldChunkOptions options,
         IProgress<WorldChunkProgress>? progress = null, CancellationToken cancellationToken = default) =>
         Task.Run(() => Prepare(contentRoot, engineContentRoot, options, progress, cancellationToken), cancellationToken);
@@ -86,7 +112,7 @@ internal sealed class WorldChunkPreparationService(
         IProgress<WorldChunkProgress>? progress, CancellationToken cancellationToken)
     {
         Validate(options);
-        content = Path.GetFullPath(content);
+        content = WorkspacePathPolicy.NormalizePhysicalPath(content);
         string worldPath = WorkspacePathPolicy.ResolveOwnedPath(content, options.World, "Source world");
         string output = WorkspacePathPolicy.ResolveOwnedPath(content, options.Output, "Chunk output");
         string prefix = Relative(content, output);

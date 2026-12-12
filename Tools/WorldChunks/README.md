@@ -40,6 +40,9 @@ Use **Open world** to preview `Streamed.world` with the Scene camera. The previe
 keeps streamed geometry out of selection, saved worlds and Play snapshots. During
 Play the component follows the gameplay camera. An assigned observer takes
 precedence in either mode. The source world remains available.
+For a standalone build, select the generated `Streamed.world` under
+**Build Game → Startup Scene**. The picker hides individual cell tiers.
+Prepare a new output directory after changing the source world.
 
 The optional reuse directory lets the editor hard-link identical GLBs when the
 filesystem supports it. The editor uses meshoptimizer from the bundled engine.
