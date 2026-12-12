@@ -148,6 +148,7 @@ namespace Sailor::RHI
 		FrameGraphPtr m_frameGraph{};
 		TRefPtr<Framegraph::SkyNode> m_skyNode;
 		SkyParameters m_publishedSkyParams;
+		int32_t m_publishedSolarMinute = -1;
 		ReadbackFramePtr m_editorReadback{};
 		bool m_bHasEditorReadback = false;
 		TConcurrentMap<WorldPtr, TList<TPair<RHISceneViewPtr,bool>>, 4, ERehashPolicy::Never> m_cachedSceneViews{};

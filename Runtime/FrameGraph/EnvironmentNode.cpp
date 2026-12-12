@@ -79,6 +79,14 @@ void EnvironmentNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 
 	SetTag("Environment"_h);
 
+	const bool cacheSky = frameGraph->GetCameraQualityProfile().m_bCacheSkyEnvironmentMaps;
+	if (!cacheSky && m_environmentUsesSky && m_numCachedEnvironments)
+	{
+		// The frame graph retains the active bundle when a camera drops its history.
+		m_environmentCache = {};
+		m_numCachedEnvironments = 0u;
+	}
+
 	if (!m_pComputeBrdfShader)
 	{
 		if (auto shaderInfo = App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr("Shaders/ComputeBrdfLut.shader"))
@@ -201,11 +209,12 @@ void EnvironmentNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 				return;
 			}
 		}
-		else if (m_envMapTexture)
+		else if (m_envMapTexture || (source.m_type == EEnvironmentSource::Sky && m_staticRawCubemap))
 		{
 			m_envMapTexture.Clear();
 			m_authoredSource.Clear();
 			m_staticRawCubemap.Clear();
+			m_environmentCache = {};
 			m_numCachedEnvironments = 0u;
 		}
 
@@ -295,7 +304,7 @@ void EnvironmentNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 
 		const bool bUsesSky = source.m_type == EEnvironmentSource::Sky;
 		const auto skyHash = bUsesSky ? source.m_sky.GetEnvironmentKey() : SkyEnvironmentKey{};
-		if (bUsesSky && TryRestoreEnvironment(frameGraph, skyHash, rawEnvCubemap))
+		if (bUsesSky && cacheSky && TryRestoreEnvironment(frameGraph, skyHash, rawEnvCubemap))
 		{
 			m_environmentUsesSky = true;
 			m_environmentSkyParams = source.m_sky;
@@ -529,7 +538,10 @@ void EnvironmentNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 			m_authoredSource = std::move(authoredSource);
 			m_staticRawCubemap = rawEnvCubemap;
 		}
-		CacheEnvironment(skyHash, std::move(maps));
+		if (!bUsesSky || cacheSky)
+		{
+			CacheEnvironment(skyHash, std::move(maps));
+		}
 		m_bIsDirty = false;
 	}
 

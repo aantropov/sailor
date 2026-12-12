@@ -7,6 +7,27 @@ namespace SailorEditor.Editor.Tests;
 public class SettingsContractsTests
 {
     [Fact]
+    public void SkyEnvironmentHistoryDefaultsOffAndRoundTripsPerPreset()
+    {
+        var project = GraphicsSettingsDefaults.Project;
+        var presets = project.Graphics.Presets;
+        Assert.False(presets.High.CacheSkyEnvironmentMaps);
+        var draft = GraphicsQualityPresetDraft.FromSettings(presets.High) with { CacheSkyEnvironmentMaps = true };
+        Assert.True(draft.TryBuild(GraphicsQualityLevel.High, out var high, new List<GraphicsSettingsValidationIssue>()));
+        var yaml = GraphicsSettingsYamlCodec.SerializeProject(project with
+        {
+            Graphics = project.Graphics with { Presets = presets.With(GraphicsQualityLevel.High, high) }
+        });
+        var diagnostics = new List<string>();
+        var roundTrip = GraphicsSettingsYamlCodec.ParseProject(yaml, diagnostics, "sky").Graphics.Presets;
+        Assert.True(roundTrip.High.CacheSkyEnvironmentMaps);
+        Assert.False(roundTrip.Ultra.CacheSkyEnvironmentMaps);
+        var legacy = string.Join("\n", yaml.Split('\n').Where(line => !line.Contains("cacheSkyEnvironmentMaps")));
+        Assert.False(GraphicsSettingsYamlCodec.ParseProject(legacy, diagnostics, "legacy").Graphics.Presets.High.CacheSkyEnvironmentMaps);
+        Assert.Empty(diagnostics);
+    }
+
+    [Fact]
     public void TextureStreamingBudgetIsOptionalAndRoundTripsPerQuality()
     {
         var defaults = GraphicsSettingsDefaults.Project;

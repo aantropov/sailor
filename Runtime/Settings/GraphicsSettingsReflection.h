@@ -44,6 +44,7 @@ REFL_AUTO(
 	field(m_cloudsResolutionMultiplier),
 	field(m_bCloudsDithering, Sailor::Attributes::YamlName("cloudsDithering")),
 	field(m_skyResolution),
+	field(m_bCacheSkyEnvironmentMaps, Sailor::Attributes::YamlName("cacheSkyEnvironmentMaps"), Sailor::Attributes::YamlOptional{}),
 	field(m_textureStreamingBudgetMiB, Sailor::Attributes::YamlOptional{}),
 	field(m_textureStreamingHysteresisMiB, Sailor::Attributes::YamlOptional{}),
 	field(m_vegetationInstanceBudget, Sailor::Attributes::YamlOptional{}),

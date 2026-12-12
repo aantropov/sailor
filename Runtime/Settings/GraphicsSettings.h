@@ -126,6 +126,7 @@ namespace Sailor::Settings
 		float m_cloudsResolutionMultiplier = 0.5f;
 		bool m_bCloudsDithering = false;
 		uint32_t m_skyResolution = 256u;
+		bool m_bCacheSkyEnvironmentMaps = false;
 		// Zero keeps material textures at full resolution, including in legacy projects.
 		uint32_t m_textureStreamingBudgetMiB = 0u;
 		uint32_t m_textureStreamingHysteresisMiB = 64u;

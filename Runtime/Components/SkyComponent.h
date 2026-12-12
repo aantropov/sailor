@@ -21,7 +21,8 @@ namespace Sailor
 
 		SAILOR_API float GetSunAngle() const { return m_sunAngleDegrees; }
 		SAILOR_API void SetSunAngle(float value);
-		SAILOR_API void SetSunPosition(float elevation, float azimuth);
+		SAILOR_API void SetSunPosition(float elevation, float azimuth, int32_t solarMinute = -1);
+		int32_t GetSolarMinute() const { return m_solarMinute; }
 		SAILOR_API float GetSunAzimuth() const { return m_sunAzimuthDegrees; }
 		SAILOR_API void SetSunAzimuth(float value);
 
@@ -112,6 +113,7 @@ namespace Sailor
 		glm::vec3 m_groundAlbedo = glm::vec3(0.0f);
 		float m_sunAngleDegrees = 60.0f;
 		float m_sunAzimuthDegrees = 191.30993f;
+		int32_t m_solarMinute = -1;
 		float m_giIndirectIntensity = 1.0f;
 		bool m_bCloudsDimSun = false;
 	};

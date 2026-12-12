@@ -29,7 +29,7 @@ namespace
 			return std::tie(p.m_resolutionFactor, p.m_fpsCap, p.m_msaaSamples, p.m_shadowQuality,
 				p.m_shadowBias, p.m_shadowDistance, p.m_distantShadowDistance, p.m_shadowCascadeCount, p.m_shadowCascadeResolutions,
 				p.m_bSupportSoftShadows, p.m_cloudsResolutionMultiplier, p.m_bCloudsDithering,
-				p.m_skyResolution, p.m_textureStreamingBudgetMiB, p.m_textureStreamingHysteresisMiB,
+				p.m_skyResolution, p.m_bCacheSkyEnvironmentMaps, p.m_textureStreamingBudgetMiB, p.m_textureStreamingHysteresisMiB,
 				p.m_vegetationInstanceBudget, p.m_lodBias, p.m_bEnableGlobalIllumination,
 				p.m_maxGiProbeStatesPerSnapshot, p.m_runtimeGIProbes);
 		};
@@ -282,6 +282,7 @@ graphics:
 			Case{ "vegetationInstanceBudget", "{}" },
 			Case{ "vegetationInstanceBudget", "'1x'" },
 			Case{ "textureStreamingBudgetMiB", "65537" },
+			Case{ "cacheSkyEnvironmentMaps", "maybe" },
 			Case{ "textureStreamingBudgetMiB", "-1" },
 			Case{ "textureStreamingHysteresisMiB", "65536" },
 			Case{ "textureStreamingHysteresisMiB", "'1x'" },
@@ -323,12 +324,16 @@ graphics:
 		signedValue["graphics"]["presets"]["High"]["lodBias"] = "+2";
 		signedValue["graphics"]["presets"]["High"]["vegetationInstanceBudget"] = 0;
 		signedValue["graphics"]["presets"]["High"]["textureStreamingBudgetMiB"] = 768;
+		signedValue["graphics"]["presets"]["High"]["cacheSkyEnvironmentMaps"] = true;
 		signedValue["graphics"]["presets"]["High"]["textureStreamingHysteresisMiB"] = 128;
 		const auto accepted = ParseProjectGraphicsSettings(YAML::Dump(signedValue));
 		Require(accepted.IsLoaded() && accepted.m_settings.GetProfile(EGraphicsQuality::High).m_lodBias == 2 &&
 			accepted.m_settings.GetProfile(EGraphicsQuality::High).m_vegetationInstanceBudget == 0,
 			"signed plus and a zero optional vegetation budget must remain legal");
 		const auto& profile = accepted.m_settings.GetProfile(EGraphicsQuality::High);
+		Require(profile.m_bCacheSkyEnvironmentMaps &&
+			!accepted.m_settings.GetProfile(EGraphicsQuality::VeryLow).m_bCacheSkyEnvironmentMaps,
+			"sky environment history must be opt-in for each quality level");
 		Require(profile.m_textureStreamingBudgetMiB == 768 && profile.m_textureStreamingHysteresisMiB == 128 &&
 			accepted.m_settings.GetProfile(EGraphicsQuality::VeryLow).m_textureStreamingBudgetMiB == 0,
 			"texture streaming must be opt-in per quality level");

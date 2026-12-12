@@ -49,3 +49,20 @@ On the first load the engine decodes the source on a worker and caches derived
 mips in `Cache/TextureMips`. Subsequent loads read individual levels. Mip zero
 comes from the source. A read-only cache still allows rendering. The budget
 does not limit disk space, CPU decoding or the process footprint.
+
+## Sky environment maps
+
+**Cache Environment Maps** is off by default in each quality preset
+(`cacheSkyEnvironmentMaps: false`). The renderer keeps the active lighting
+maps. Enabling the option lets it reuse up to four filtered sky environments,
+including the current one. These maps are separate from the material budget.
+
+The visible sky and direct sunlight follow the current sun position. The
+lighting capture refreshes after 5 degrees of cumulative sun motion or 30
+in-game minutes since the last capture, whichever comes first. Pass the minute
+of the day to `SkyComponent::SetSunPosition(elevation, azimuth, solarMinute)`
+to use the clock threshold. The time difference wraps at midnight.
+
+Ground radiance, solar illuminance and night sky luminance invalidate the
+capture immediately. With nonzero ground albedo, moving the sun may change
+ground radiance before either threshold is reached.
