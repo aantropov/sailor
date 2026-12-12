@@ -4,7 +4,7 @@
 #include "AssetRegistry/FileId.h"
 #include <glm/vec3.hpp>
 #include <string>
-#include <vector>
+#include "Containers/Vector.h"
 
 namespace Sailor::WorldStreaming
 {
@@ -19,8 +19,8 @@ namespace Sailor::WorldStreaming
 	struct ChunkRepresentation final
 	{
 		FileId m_world;
-		std::vector<FileId> m_models;
-		std::vector<FileId> m_materials;
+		TVector<FileId> m_models;
+		TVector<FileId> m_materials;
 	};
 
 	struct Chunk final
@@ -41,11 +41,15 @@ namespace Sailor::WorldStreaming
 		float m_hysteresis = 48.0f;
 		uint32_t m_maxConcurrentLoads = 2;
 		uint32_t m_maxPublicationsPerFrame = 1;
-		std::vector<Chunk> m_chunks;
+		TVector<Chunk> m_chunks;
 	};
 
 	SAILOR_API bool ParseManifest(std::string_view text, Manifest& outManifest, std::string& diagnostic);
 	SAILOR_API float DistanceToChunk(const Chunk& chunk, const glm::vec3& position);
-	SAILOR_API EChunkDetail SelectDetail(const Manifest& manifest, const Chunk& chunk,
-		const glm::vec3& position, EChunkDetail resident);
+	SAILOR_API EChunkDetail SelectDetail(const Manifest& manifest, float distance, EChunkDetail resident);
+	inline EChunkDetail SelectDetail(const Manifest& manifest, const Chunk& chunk,
+		const glm::vec3& position, EChunkDetail resident)
+	{
+		return SelectDetail(manifest, DistanceToChunk(chunk, position), resident);
+	}
 }

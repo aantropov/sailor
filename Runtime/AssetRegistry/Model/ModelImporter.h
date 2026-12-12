@@ -27,8 +27,6 @@
 #include "Core/Reflection.h"
 
 #include <limits>
-#include <mutex>
-#include <vector>
 
 namespace tinygltf
 {
@@ -221,7 +219,7 @@ namespace Sailor
 		friend class ModelImporter;
 	};
 
-	class ModelImporter final : public TSubmodule<ModelImporter>, public IAssetInfoHandlerListener, public IAssetFactory
+	class ModelImporter final : public TSubmodule<ModelImporter>, public IAssetInfoHandlerListener, public IUnloadableAssetFactory
 	{
 	  public:
 		struct MeshContext
@@ -267,12 +265,10 @@ namespace Sailor
 		SAILOR_API Tasks::TaskPtr<bool> LoadDefaultMaterials(FileId uid, TVector<MaterialPtr>& outMaterials);
 
 		SAILOR_API virtual void CollectGarbage() override;
-		// Releases the importer's cache entry only when no task or consumer retains
-		// the model. Immutable render snapshots retain their own RHI resources.
-		SAILOR_API bool ReleaseUnusedModel(FileId uid);
-		SAILOR_API void RequestUnusedModelRelease(FileId uid);
 
 	  protected:
+
+		bool TryUnloadAsset(FileId uid, bool bForce) override;
 		SAILOR_API bool GenerateMaterialAssets(ModelAssetInfoPtr assetInfo);
 		FileId CreateTextureAsset(const std::string& filepath,
 			const std::string& sourceFilename,
@@ -305,8 +301,6 @@ namespace Sailor
 		TConcurrentMap<FileId, ModelPtr> m_loadedModels;
 
 		ObjectAllocatorPtr m_allocator;
-		std::mutex m_modelEvictionMutex;
-		std::vector<FileId> m_pendingModelEvictions;
 
 	private:
 #if defined(SAILOR_MODEL_IMPORT_TEST_HOOKS)

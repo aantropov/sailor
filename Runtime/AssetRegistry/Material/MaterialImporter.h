@@ -102,6 +102,7 @@ namespace Sailor
 		RHI::RHIMaterialMetadata m_renderMetadata{};
 
 		TConcurrentMap<RHI::VertexAttributeBits, RHI::RHIMaterialPtr, 24, ERehashPolicy::Never> m_rhiMaterials{};
+		TVector<ObjectPtr> m_reloadSources;
 		TConcurrentMap<StringHash, TexturePtr> m_samplers{};
 		TConcurrentMap<StringHash, glm::vec4> m_uniformsVec4{};
 		TConcurrentMap<StringHash, float> m_uniformsFloat{};
@@ -147,7 +148,7 @@ namespace Sailor
 		friend class MaterialImporter;
 	};
 
-	class MaterialImporter final : public TSubmodule<MaterialImporter>, public IAssetInfoHandlerListener, public IAssetFactory
+	class MaterialImporter final : public TSubmodule<MaterialImporter>, public IAssetInfoHandlerListener, public IUnloadableAssetFactory
 	{
 	public:
 
@@ -176,6 +177,8 @@ namespace Sailor
 		SAILOR_API Memory::ObjectAllocatorPtr& GetAllocator() { return m_allocator; }
 
 	protected:
+
+		bool TryUnloadAsset(FileId uid, bool bForce) override;
 
 		SAILOR_API bool IsMaterialLoaded(FileId uid) const;
 		Tasks::TaskPtr<MaterialPtr> CreateMaterialTask(MaterialPtr material,

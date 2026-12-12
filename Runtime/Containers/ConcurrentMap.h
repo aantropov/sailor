@@ -104,6 +104,13 @@ namespace Sailor
 			return res;
 		}
 
+		// Lookup under the existing stripe. The caller must Unlock even on a miss.
+		SAILOR_API bool Find_Lock(const TKeyType& key, TValueType*& out)
+		{
+			Super::Lock(Sailor::GetHash(key));
+			return Find(key, out);
+		}
+
 		SAILOR_API void Unlock(const TKeyType& key)
 		{
 			const auto& hash = Sailor::GetHash(key);

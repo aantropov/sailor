@@ -10,6 +10,7 @@
 #include "Components/WorldStreamingComponent.h"
 #include "Engine/EngineLoop.h"
 #include "Engine/GameObject.h"
+#include "Submodules/Editor.h"
 #include "ECS/TransformECS.h"
 #include "RHI/Renderer.h"
 #include "RHI/Buffer.h"
@@ -17,12 +18,14 @@
 #include "Support/RendererReady.h"
 #include "Support/ScopeExit.h"
 #include <chrono>
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <future>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
 
 namespace Sailor::Tests
 {
@@ -51,6 +54,57 @@ namespace
 		App::GetSubmodule<RHI::Renderer>()->WaitIdle();
 		RHI::Renderer::GetDriver()->TrackResources_ThreadSafe();
 	}
+
+	class HoldWorkerQueue final
+	{
+	public:
+		HoldWorkerQueue() : m_entered(TSharedPtr<std::atomic<uint32_t>>::Make(0))
+		{
+			m_count = App::GetSubmodule<Tasks::Scheduler>()->GetNumThreads(EThreadType::Worker);
+			const auto release = m_release.get_future().share();
+			for (uint32_t i = 0; i < m_count; ++i)
+			{
+				auto task = Tasks::CreateTask("Hold chunk material workers"_h,
+					[entered = m_entered, release]()
+					{
+						entered->fetch_add(1);
+						release.wait();
+					}, EThreadType::Worker);
+				task->Run();
+			}
+		}
+
+		~HoldWorkerQueue()
+		{
+			Release();
+		}
+
+		void WaitUntilEntered()
+		{
+			Require(m_count > 0, "worker gate requires at least one Worker thread");
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+			while (m_entered->load() != m_count)
+			{
+				Require(std::chrono::steady_clock::now() < deadline, "worker gate must occupy the Worker pool");
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			}
+		}
+
+		void Release()
+		{
+			if (!m_released)
+			{
+				m_released = true;
+				m_release.set_value();
+			}
+		}
+
+	private:
+		TSharedPtr<std::atomic<uint32_t>> m_entered;
+		std::promise<void> m_release;
+		uint32_t m_count = 0;
+		bool m_released = false;
+	};
 
 	struct MaterialInspection
 	{
@@ -132,7 +186,7 @@ namespace
 	}
 
 	ChunkRepresentation MakeRepresentation(const std::filesystem::path& workspace, std::string_view name,
-		const TVector<FileId>& materials)
+		const TVector<FileId>& materials, const char* mobility = "Static")
 	{
 		ChunkRepresentation result;
 		auto* registry = App::GetSubmodule<AssetRegistry>();
@@ -153,15 +207,17 @@ namespace
 		std::ofstream(path.string() + ".asset") << metadata;
 		Require(registry->GetOrLoadFile(Workspace::PathToUtf8(path)) == modelId,
 			"chunk model must register with its own identity");
-		result.m_models.push_back(modelId);
+		result.m_models.Add(modelId);
 		for (const auto& id : materials)
 		{
-			result.m_materials.push_back(id);
+			result.m_materials.Add(id);
 		}
 		const auto worldPath = workspace / "Content" / (prefix + ".world");
 		YAML::Node document;
 		document["name"] = prefix;
-		document["prefabs"].push_back(MakePrefab(prefix, modelId));
+		auto prefab = MakePrefab(prefix, modelId);
+		prefab["gameObjects"][0]["mobilityType"] = mobility;
+		document["prefabs"].push_back(prefab);
 		std::ofstream(worldPath) << document;
 		WorldPrefabAssetInfo defaultsWorld;
 		auto worldMetadata = defaultsWorld.Serialize();
@@ -253,6 +309,9 @@ namespace Sailor::Tests
 		auto* models = App::GetSubmodule<ModelImporter>();
 		auto* engine = App::GetSubmodule<EngineLoop>();
 		auto* renderer = App::GetSubmodule<RHI::Renderer>();
+		auto* editor = App::GetSubmodule<Editor>();
+		Require(editor != nullptr, "the streaming fixture requires the editor viewport");
+		editor->SetWorld(nullptr);
 		for (const auto& initialWorld : engine->GetWorlds())
 		{
 			engine->ExitWorld(initialWorld.GetRawPtr());
@@ -272,12 +331,13 @@ namespace Sailor::Tests
 		chunk.m_full = MakeRepresentation(workspace, "Chunk full", source->GetDefaultMaterials());
 		chunk.m_proxy = MakeRepresentation(workspace, "Chunk proxy", source->GetDefaultMaterials());
 		chunk.m_proxyFar = MakeRepresentation(workspace, "Chunk far proxy", source->GetDefaultMaterials());
-		manifest.m_chunks.push_back(chunk);
+		manifest.m_chunks.Add(chunk);
 		auto world = engine->CreateEmptyWorld("World streaming lifecycle", EngineLoop::DefaultWorldMask);
 		WorldChunkStreamer streamer(world.GetRawPtr());
 		streamer.SetManifest(manifest);
 		ScopeExit cleanup([&]()
 		{
+			editor->SetWorld(nullptr);
 			streamer.Clear();
 			renderer->WaitIdle();
 			engine->ExitWorld(world.GetRawPtr());
@@ -300,6 +360,7 @@ namespace Sailor::Tests
 			acceptedFrames += renderer->PushFrame(frame);
 			Drain();
 			previous = std::move(frame);
+			models->CollectGarbage();
 		};
 		const auto settle = [&](glm::vec3 observer, EChunkDetail detail)
 		{
@@ -322,6 +383,36 @@ namespace Sailor::Tests
 
 		settle({ 30, 0, 0 }, EChunkDetail::Proxy);
 		Require(streamer.GetStatistics().m_liveRoots == 1 && resident, "proxy must publish without replacing resident gameplay");
+		{
+			auto* materials = App::GetSubmodule<MaterialImporter>();
+			const auto coldMaterial = MakeMaterial(workspace, "Cold chunk Worker material", source->GetDefaultMaterials()[0]);
+			Require(!materials->GetLoadedMaterial(coldMaterial), "cold material must not be imported before the request");
+			TVector<FileId> coldMaterials;
+			coldMaterials.Add(coldMaterial);
+			auto coldManifest = manifest;
+			coldManifest.m_chunks[0].m_full = MakeRepresentation(workspace, "Cold chunk Worker request", coldMaterials);
+			streamer.SetManifest(coldManifest);
+			settle({ 30, 0, 0 }, EChunkDetail::Proxy);
+			Drain();
+			HoldWorkerQueue hold;
+			hold.WaitUntilEntered();
+			streamer.Update({ 0, 0, 0 });
+			Require(!materials->GetLoadedMaterial(coldMaterial),
+				"Main must enqueue cold material requests instead of reading material YAML while Worker is held");
+			Require(streamer.GetStatistics().m_pendingChunks == 1 && streamer.GetStatistics().m_liveRoots == 1,
+				"queued Worker material requests must retain the previous resident proxy without waiting");
+			const auto publicationsBeforeClear = streamer.GetStatistics().m_publications;
+			streamer.Clear();
+			Require(streamer.GetStatistics().m_pendingChunks == 0 && streamer.GetStatistics().m_liveRoots == 0,
+				"Clear must cancel a material request before its Worker task starts");
+			hold.Release();
+			Drain();
+			Require(streamer.GetStatistics().m_publications == publicationsBeforeClear,
+				"a detached material request must not publish into a cleared streamer");
+			std::cout << "World streaming cold material requests queued on Worker; Main and Clear remain nonblocking\n";
+		}
+		streamer.SetManifest(manifest);
+		settle({ 30, 0, 0 }, EChunkDetail::Proxy);
 		RequirePendingMeshUpload([&]()
 		{
 			streamer.Update({ 0, 0, 0 });
@@ -331,7 +422,8 @@ namespace Sailor::Tests
 			const auto stats = streamer.GetStatistics();
 			Require(stats.m_fullChunks == 0 && stats.m_proxyChunks == 1 && stats.m_pendingChunks == 1 &&
 				streamer.GetDiagnostic().empty(), "unfinished GPU upload must retain old proxy without a hole or failure retry");
-			Require(!models->ReleaseUnusedModel(chunk.m_full.m_models[0]), "pending GPU payload must prevent cache eviction");
+			models->UnloadAsset(chunk.m_full.m_models[0]);
+			models->CollectGarbage();
 		});
 		Drain();
 		settle({ 0, 0, 0 }, EChunkDetail::Full);
@@ -339,7 +431,7 @@ namespace Sailor::Tests
 		auto retainedTask = models->LoadModel(chunk.m_full.m_models[0], retained);
 		retainedTask->Wait();
 		retainedTask = nullptr;
-		Require(retained && retained->IsReady() && !models->ReleaseUnusedModel(chunk.m_full.m_models[0]),
+		Require(retained && retained->IsReady() && !models->UnloadAssetForce(chunk.m_full.m_models[0]),
 			"active world and explicit consumers must prevent model eviction");
 		auto oldMesh = retained->GetMeshes()[0];
 		const size_t geometryBytes = oldMesh->m_vertexBuffer->GetSize() + oldMesh->m_indexBuffer->GetSize();
@@ -355,8 +447,7 @@ namespace Sailor::Tests
 		}
 		Require(streamer.GetStatistics().m_liveRoots == 0 && resident && world->GetGameObjects().Num() == 2,
 			"unload must destroy chunk roots while preserving gameplay and camera actors");
-		std::cout << "Unloaded native mesh references=" << oldMesh.NumRefs() << " accepted cache retirements="
-			<< streamer.GetStatistics().m_evictedModels << '\n';
+		std::cout << "Unloaded native mesh references=" << oldMesh.NumRefs() << '\n';
 		Require(oldMesh.NumRefs() == 1, "unload must release all model and scene references to the native GPU mesh");
 		const auto beforeCancelled = streamer.GetStatistics().m_publications;
 		RequirePendingMeshUpload([&]()
@@ -393,6 +484,13 @@ namespace Sailor::Tests
 			Require(streamer.GetStatistics().m_fullChunks == 0 && streamer.GetStatistics().m_proxyChunks == 1 &&
 				streamer.GetStatistics().m_liveRoots == 1, "invalid replacement must preserve the old proxy");
 		};
+		Manifest dynamicChunk = manifest;
+		dynamicChunk.m_chunks[0].m_full = MakeRepresentation(workspace, "Dynamic mesh", source->GetDefaultMaterials(), "Dynamic");
+		streamer.SetManifest(dynamicChunk);
+		settle({ 30, 0, 0 }, EChunkDetail::Proxy);
+		awaitFailure();
+		Require(streamer.GetDiagnostic().find("independent static mesh roots") != std::string::npos,
+			"a dynamic mesh must never enter the world through a manually edited chunk");
 		Manifest badModel = manifest;
 		badModel.m_chunks[0].m_full = MakeRepresentation(workspace, "Undeclared model world", source->GetDefaultMaterials());
 		badModel.m_chunks[0].m_full.m_models = chunk.m_full.m_models;
@@ -402,7 +500,7 @@ namespace Sailor::Tests
 		Require(streamer.GetDiagnostic().find("undeclared model") != std::string::npos,
 			"a world referring to an undeclared model must fail before publication");
 		Manifest badMaterial = manifest;
-		badMaterial.m_chunks[0].m_full.m_materials.clear();
+		badMaterial.m_chunks[0].m_full.m_materials.Clear();
 		streamer.SetManifest(badMaterial);
 		settle({ 30, 0, 0 }, EChunkDetail::Proxy);
 		awaitFailure();
@@ -447,13 +545,13 @@ namespace Sailor::Tests
 		{
 			auto* materials = App::GetSubmodule<MaterialImporter>();
 			auto* textures = App::GetSubmodule<TextureImporter>();
-			std::unique_ptr<TextureFixture> textureFixture;
+			TUniquePtr<TextureFixture> textureFixture;
 			TexturePtr texture;
 			RHI::RHITexturePtr originalTexture;
 			size_t samplerIndex = 0;
 			if (textureFailure)
 			{
-				textureFixture = std::make_unique<TextureFixture>(workspace, "ChunkTextureFailure");
+				textureFixture = TUniquePtr<TextureFixture>::Make(workspace, "ChunkTextureFailure");
 				auto task = textures->LoadTexture(textureFixture->m_id, texture);
 				task->Wait();
 				Drain();
@@ -499,7 +597,7 @@ namespace Sailor::Tests
 				Require(InspectMaterial(observed).m_failed, "material must expose terminal binding or sampler initialization failure");
 				for (uint32_t attempt = 0; attempt < 8 && streamer.GetStatistics().m_pendingChunks != 0; ++attempt)
 				{
-					App::GetSubmodule<Tasks::Scheduler>()->WaitIdle({ EThreadType::Render });
+					App::GetSubmodule<Tasks::Scheduler>()->WaitIdle(EThreadType::Render);
 					streamer.Update({ 0, 0, 0 });
 				}
 				Require(streamer.GetStatistics().m_pendingChunks == 0 && streamer.GetStatistics().m_proxyChunks == 1 &&
@@ -590,6 +688,40 @@ namespace Sailor::Tests
 
 			std::cout << "World streaming material failure recovered: " << (textureFailure ? "sampler texture" : "uniform bindings") << '\n';
 		};
+		{
+			auto* textures = App::GetSubmodule<TextureImporter>();
+			auto* materials = App::GetSubmodule<MaterialImporter>();
+			TextureFixture fixture(workspace, "Chunk unload texture");
+			const auto id = MakeMaterial(workspace, "Chunk unload material", source->GetDefaultMaterials()[0], fixture.m_id);
+			MaterialPtr material;
+			auto materialTask = materials->LoadMaterial(id, material);
+			materialTask->Wait();
+			materialTask.Clear();
+			Drain();
+			const auto index = textures->GetTextureIndex(fixture.m_id);
+			Require(index > 0, "unload fixture must publish a real texture slot");
+			Require(materials->UnloadAsset(id), "soft material unload must enqueue the request");
+			materials->CollectGarbage();
+			Require(materials->GetLoadedMaterial(id) == material, "soft collection must preserve a material with a consumer");
+			material.Clear();
+			Require(materials->UnloadAssetForce(id), "Force must retire the unused material and its hot-reload subscriptions");
+			textures->CollectGarbage();
+			Require(!textures->GetLoadedTexture(fixture.m_id), "collecting a material must allow its texture to be retired");
+			TVector<uint32_t> slots{ static_cast<uint32_t>(index) };
+			Require(textures->GetTextureSamplersSnapshot(slots).m_slots[0].m_texture == RHI::Renderer::GetDriver()->GetDefaultTexture(),
+				"texture eviction must release its sampler slot's GPU reference");
+			TexturePtr texture;
+			auto textureTask = textures->LoadTexture(fixture.m_id, texture);
+			textureTask->Wait();
+			textureTask.Clear();
+			Drain();
+			Require(texture && texture->IsReady() && textures->GetTextureIndex(fixture.m_id) == index,
+				"reloading a texture must publish it back to the stable sampler slot");
+			Require(!textures->UnloadAssetForce(fixture.m_id), "Force must preserve a texture with a consumer");
+			texture.Clear();
+			Require(textures->UnloadAssetForce(fixture.m_id), "Force must retire the texture after its last consumer releases it");
+			std::cout << "World streaming material and texture cache retirement and sampler reuse passed\n";
+		}
 		testMaterialFailure(false);
 		testMaterialFailure(true);
 		streamer.Clear();
@@ -597,7 +729,7 @@ namespace Sailor::Tests
 		const auto controllerManifest = ManifestDocument(manifest);
 		Manifest parsed;
 		std::string parsedDiagnostic;
-		Require(ParseManifest(YAML::Dump(controllerManifest), parsed, parsedDiagnostic) && parsed.m_chunks.size() == 1 &&
+		Require(ParseManifest(YAML::Dump(controllerManifest), parsed, parsedDiagnostic) && parsed.m_chunks.Num() == 1 &&
 			parsed.m_chunks[0].m_proxyFar.m_world == chunk.m_proxyFar.m_world,
 			"shipping manifest schema must parse all three prepared representations");
 		std::ofstream(workspace / "Content" / "ControllerChunks.yaml") << controllerManifest;
@@ -653,9 +785,43 @@ namespace Sailor::Tests
 		Require(!controller && world->GetGameObjects().Num() == 2 && controllerMesh.NumRefs() == 1,
 			"controller EndPlay must remove loaded roots and retire GPU geometry through the importer collector");
 		controllerMesh.Clear();
+		engine->ExitWorld(world.GetRawPtr());
+		engine->ProcessPendingWorldExits();
+		world = engine->CreateEmptyWorld("Streaming preview", EngineLoop::EditorWorldMask);
+		editor->SetWorld(world.GetRawPtr());
+		previous = FrameState{};
+		auto authoredCamera = world->GetGameObjects()[0];
+		auto editorCamera = world->GetGameObjects()[1];
+		Require(editorCamera->GetComponent<CameraComponent>()->GetEditorRole(),
+			"the preview must follow the independent editor camera");
+		authoredCamera->GetTransformComponent().SetPosition(glm::vec4(1000, 0, 0, 1));
+		editorCamera->GetTransformComponent().SetPosition(glm::vec4(0, 0, 3, 1));
+		controllerOwner = world->Instantiate(controllerPrefab);
+		controller = controllerOwner->GetComponent<WorldStreamingComponent>();
+		const auto authored = WorldPrefab::FromWorld(world.GetRawPtr());
+		Require(authored && authored->IsReady() && authored->GetGameObjects().Num() == 2,
+			"the editor document must contain only its authored camera and controller");
+		settleController(true);
+		const auto previewObjects = world->GetGameObjects();
+		Require(!controller->IsValid() && previewObjects.Num() == 4 && previewObjects[3]->IsStreamed(),
+			"editor preview must add geometry without running gameplay");
+		const auto preview = WorldPrefab::FromWorld(world.GetRawPtr());
+		Require(preview && preview->IsReady() && YAML::Dump(preview->Serialize()) == YAML::Dump(authored->Serialize()),
+			"streamed preview geometry must never enter the saved world or the Play snapshot");
+		editorCamera->GetTransformComponent().SetPosition(glm::vec4(1000, 0, 0, 1));
+		settleController(false);
+		controller->SetObserver(authoredCamera);
+		authoredCamera->GetTransformComponent().SetPosition(glm::vec4(0, 0, 3, 1));
+		settleController(true);
+		controller->SetManifestPath("");
+		tick();
+		Require(world->GetGameObjects().Num() == 3 && controller->GetStatistics().m_liveRoots == 0,
+			"clearing the manifest in the inspector must retire the preview");
+		controller->SetManifestPath("ControllerChunks.yaml");
+		settleController(true);
+		std::cout << "Editor streaming preview passed: editor camera, explicit observer, manifest edits and clean world snapshot\n";
 		std::cout << "World streaming native lifecycle passed: full/proxy/unload/reload, pending GPU retention, stale-load cancellation; "
-			<< geometryBytes << " uploaded geometry bytes detached; invalid dependencies and failed GPU initialization recovered; cache evictions="
-			<< streamer.GetStatistics().m_evictedModels << '\n';
+			<< geometryBytes << " uploaded geometry bytes detached; invalid dependencies and failed GPU initialization recovered\n";
 		std::cout << "Serialized WorldStreamingComponent: async manifest, reflected BeginPlay, active-camera unload/reload and EndPlay GPU release passed\n";
 	}
 }

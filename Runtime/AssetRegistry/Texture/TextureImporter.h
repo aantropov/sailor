@@ -21,7 +21,7 @@
 
 namespace Sailor
 {
-	class TextureImporter final : public TSubmodule<TextureImporter>, public IAssetInfoHandlerListener, public IAssetFactory
+	class TextureImporter final : public TSubmodule<TextureImporter>, public IAssetInfoHandlerListener, public IUnloadableAssetFactory
 	{
 	public:
 		struct TextureSamplerSlotSnapshot
@@ -105,6 +105,8 @@ namespace Sailor
 		SAILOR_API size_t GetTextureSamplersCount() const { return m_textureSamplersCurrentIndex.load(); }
 
 	protected:
+
+		bool TryUnloadAsset(FileId uid, bool bForce) override;
 
 		// Bindless texture bindings
 		std::atomic<size_t> m_textureSamplersCurrentIndex = 0;

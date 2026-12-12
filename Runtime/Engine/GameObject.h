@@ -25,6 +25,10 @@ namespace Sailor
 		SAILOR_API void SetName(std::string name) { m_name = std::move(name); }
 		SAILOR_API const std::string& GetName() const { return m_name; }
 
+		// Streamed roots belong to the chunk, never to the editable world document.
+		bool IsStreamed() const { return m_bStreamed; }
+		void MarkStreamed() { m_bStreamed = true; }
+
 		SAILOR_API WorldPtr GetWorld() const { return m_pWorld; }
 
 		SAILOR_API explicit operator bool() const { return !m_bPendingDestroy; }
@@ -149,6 +153,7 @@ namespace Sailor
 
 		bool m_bBeginPlayCalled = false;
 		bool m_bPendingDestroy = false;
+		bool m_bStreamed = false;
 		WorldPtr m_pWorld;
 		GameObjectPtr m_self;
 

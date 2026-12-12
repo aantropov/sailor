@@ -370,7 +370,8 @@ bool EditorViewport::ResolveGameObjectBounds(
 {
 	outWorldBounds = {};
 	outUsesSelectableGeometry = false;
-	if (!gameObject || (gameObject->GetComponent<CameraComponent>() && gameObject->GetComponent<CameraComponent>()->GetEditorRole()))
+	if (!gameObject || gameObject->IsStreamed() ||
+		(gameObject->GetComponent<CameraComponent>() && gameObject->GetComponent<CameraComponent>()->GetEditorRole()))
 	{
 		return false;
 	}

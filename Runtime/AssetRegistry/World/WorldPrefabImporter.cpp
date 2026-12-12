@@ -461,7 +461,7 @@ WorldPrefabPtr WorldPrefab::FromWorld(WorldPtr world)
 	TVector<GameObjectPtr> linkedRootObjects;
 	for (const auto& gameObject : gameObjects)
 	{
-		if (gameObject)
+		if (gameObject && !gameObject->IsStreamed())
 		{
 			reservedInstanceIds.Insert(gameObject->GetInstanceId());
 			if (gameObject->GetFileId())
@@ -482,7 +482,7 @@ WorldPrefabPtr WorldPrefab::FromWorld(WorldPtr world)
 
 	for (const auto& go : gameObjects)
 	{
-		if (go->GetParent() || linkedRoots.Contains(go->GetInstanceId()))
+		if (go->IsStreamed() || go->GetParent() || linkedRoots.Contains(go->GetInstanceId()))
 		{
 			continue;
 		}
@@ -1032,27 +1032,22 @@ bool WorldPrefabImporter::LoadAsset(FileId uid, TObjectPtr<Object>& out, bool bI
 
 void WorldPrefabImporter::CollectGarbage()
 {
-	TVector<FileId> uidsToRemove;
-
 	m_promises.LockAll();
-	auto ids = m_promises.GetKeys();
-	m_promises.UnlockAll();
-
-	for (const auto& id : ids)
+	for (const auto& id : m_promises.GetKeys())
 	{
-		auto& promise = m_promises.At_Lock(id);
-
-		if (!promise.IsValid() || (promise.IsValid() && promise->IsFinished()))
+		Tasks::TaskPtr<WorldPrefabPtr>* promise = nullptr;
+		if (m_promises.Find(id, promise) && (!*promise || (*promise)->IsFinished()))
 		{
-			FileId uid = id;
-			uidsToRemove.Emplace(uid);
+			m_promises.ForcelyRemove(id);
 		}
-
-		m_promises.Unlock(id);
 	}
+	m_promises.UnlockAll();
+	CollectPendingUnloads();
+}
 
-	for (auto& uid : uidsToRemove)
-	{
-		m_promises.Remove(uid);
-	}
+bool WorldPrefabImporter::TryUnloadAsset(FileId uid, bool bForce)
+{
+	WorldPrefabPtr retired;
+	return TryUnloadCachedAsset(uid, bForce, m_promises, m_loadedWorldPrefabs,
+		[](const WorldPrefabPtr& world) { return world.GetNumRetainedReferences() == 1; }, retired);
 }

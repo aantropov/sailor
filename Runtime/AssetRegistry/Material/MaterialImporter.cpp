@@ -240,7 +240,12 @@ Tasks::ITaskPtr Material::OnHotReload()
 	// Invalidate completed probes before this dependency update enters Render.
 	AdvanceContentRevision();
 
-	auto updateRHI = Tasks::CreateTask("Update material RHI resource"_h, [=, this]
+	const auto retained = App::GetSubmodule<MaterialImporter>()->GetLoadedMaterial(GetFileId());
+	if (retained.GetRawPtr() != this)
+	{
+		return {};
+	}
+	auto updateRHI = Tasks::CreateTask("Update material RHI resource"_h, [this, retained]
 		{
 			AdvanceRenderMetadataRevision();
 			UpdateRHIResource();
@@ -914,14 +919,11 @@ Tasks::TaskPtr<MaterialPtr> MaterialImporter::CreateMaterialTask(
 			}
 
 			// Keep the last-good values and dependencies until the replacement is built.
-			if (material->m_shader)
+			for (auto& source : material->m_reloadSources)
 			{
-				material->m_shader->RemoveHotReloadDependentObject(material);
+				source->RemoveHotReloadDependentObject(material);
 			}
-			for (auto& sampler : material->m_samplers)
-			{
-				sampler.m_second->RemoveHotReloadDependentObject(material);
-			}
+			material->m_reloadSources.Clear();
 			material->m_shader = std::move(prepared.m_shader);
 			material->m_renderState = prepared.m_renderState;
 			material->m_samplers = std::move(prepared.m_samplers);
@@ -936,10 +938,14 @@ Tasks::TaskPtr<MaterialPtr> MaterialImporter::CreateMaterialTask(
 
 			if (!bTransient)
 			{
-				material->m_shader->AddHotReloadDependentObject(material);
-				for (auto& sampler : material->m_samplers)
+				material->m_reloadSources.Add(material->m_shader);
+				for (const auto& sampler : material->m_samplers)
 				{
-					sampler.m_second->AddHotReloadDependentObject(material);
+					material->m_reloadSources.AddUnique(sampler.m_second);
+				}
+				for (auto& source : material->m_reloadSources)
+				{
+					source->AddHotReloadDependentObject(material);
 				}
 			}
 			if (bHotReload)
@@ -1045,4 +1051,32 @@ void MaterialImporter::CollectGarbage()
 		}
 		m_promises.Unlock(id);
 	}
+
+	CollectPendingUnloads();
+}
+
+bool MaterialImporter::TryUnloadAsset(FileId uid, bool bForce)
+{
+	MaterialPtr retired;
+	const bool bUnloaded = TryUnloadCachedAsset(uid, bForce, m_promises, m_loadedMaterials,
+		[](MaterialPtr& material)
+		{
+			if (material.GetNumRetainedReferences() != 1 + material->m_reloadSources.Num())
+			{
+				return false;
+			}
+			for (auto& source : material->m_reloadSources)
+			{
+				source->RemoveHotReloadDependentObject(material);
+			}
+			return true;
+		}, retired);
+	if (retired)
+	{
+		for (const auto& sampler : retired->GetSamplers())
+		{
+			App::GetSubmodule<TextureImporter>()->UnloadAsset(sampler.m_second->GetFileId());
+		}
+	}
+	return bUnloaded;
 }

@@ -2,7 +2,7 @@
 
 #include "WorldChunkManifest.h"
 #include "Engine/Types.h"
-#include <memory>
+#include "Memory/UniquePtr.hpp"
 
 namespace Sailor::WorldStreaming
 {
@@ -15,7 +15,6 @@ namespace Sailor::WorldStreaming
 		uint32_t m_liveRoots = 0;
 		uint64_t m_publications = 0;
 		uint64_t m_unloads = 0;
-		uint64_t m_evictedModels = 0;
 	};
 
 	// Update and Clear are world mutations and must run on the world's owning
@@ -35,6 +34,6 @@ namespace Sailor::WorldStreaming
 
 	private:
 		struct State;
-		std::unique_ptr<State> m_state;
+		TUniquePtr<State> m_state;
 	};
 }

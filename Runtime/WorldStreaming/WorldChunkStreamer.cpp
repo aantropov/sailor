@@ -8,18 +8,26 @@
 #include "Engine/World.h"
 #include "Core/LogMacros.h"
 #include <algorithm>
-#include <numeric>
 #include <cmath>
+#include <limits>
 
 namespace Sailor::WorldStreaming
 {
 	struct WorldChunkStreamer::State final
 	{
+		struct AssetRequests final
+		{
+			ChunkRepresentation m_assets;
+			Tasks::TaskPtr<WorldPrefabPtr> m_world;
+			TVector<Tasks::TaskPtr<ModelPtr>> m_models;
+			TVector<Tasks::TaskPtr<MaterialPtr>> m_materials;
+		};
+
 		struct GpuReadiness final
 		{
 			enum class Status { Pending, Ready, Failed };
 			Status m_status = Status::Pending;
-			std::vector<uint64_t> m_materialRevisions;
+			TVector<uint64_t> m_materialRevisions;
 			TextureImporter::TextureSamplersSnapshot m_textures;
 		};
 
@@ -27,21 +35,17 @@ namespace Sailor::WorldStreaming
 		{
 			EChunkDetail m_resident = EChunkDetail::Unloaded;
 			EChunkDetail m_loading = EChunkDetail::Unloaded;
-			std::vector<GameObjectPtr> m_roots;
-			WorldPrefabPtr m_world;
-			Tasks::TaskPtr<WorldPrefabPtr> m_worldTask;
-			std::vector<ModelPtr> m_models;
-			std::vector<Tasks::TaskPtr<ModelPtr>> m_modelTasks;
-			std::vector<MaterialPtr> m_materials;
-			std::vector<Tasks::TaskPtr<MaterialPtr>> m_materialTasks;
+			TVector<GameObjectPtr> m_roots;
+			Tasks::TaskPtr<AssetRequests> m_requests;
 			Tasks::TaskPtr<GpuReadiness> m_gpuProbe;
 			uint64_t m_retryFrame = 0;
 		};
 
 		WorldPtr m_world;
 		Manifest m_manifest;
-		std::vector<Instance> m_instances;
-		std::vector<FileId> m_retiredModels;
+		TVector<Instance> m_instances;
+		TVector<TPair<float, size_t>> m_order;
+		glm::vec2 m_lastPosition{};
 		Statistics m_totals;
 		std::string m_diagnostic;
 
@@ -52,22 +56,20 @@ namespace Sailor::WorldStreaming
 				(detail == EChunkDetail::ProxyFar ? chunk.m_proxyFar : chunk.m_proxy);
 		}
 
-		void RetireModels(size_t index, EChunkDetail detail)
+		static void RetireAssets(const ChunkRepresentation& assets)
 		{
-			if (detail != EChunkDetail::Unloaded)
+			App::GetSubmodule<WorldPrefabImporter>()->UnloadAsset(assets.m_world);
+			for (const auto& id : assets.m_models)
 			{
-				for (const auto& id : Representation(index, detail).m_models)
-				{
-					if (std::find(m_retiredModels.begin(), m_retiredModels.end(), id) == m_retiredModels.end())
-					{
-						m_retiredModels.push_back(id);
-						App::GetSubmodule<ModelImporter>()->RequestUnusedModelRelease(id);
-					}
-				}
+				App::GetSubmodule<ModelImporter>()->UnloadAsset(id);
+			}
+			for (const auto& id : assets.m_materials)
+			{
+				App::GetSubmodule<MaterialImporter>()->UnloadAsset(id);
 			}
 		}
 
-		void RetireRoots(std::vector<GameObjectPtr>& roots)
+		void RetireRoots(TVector<GameObjectPtr>& roots)
 		{
 			if (!m_world->IsClearing())
 			{
@@ -85,7 +87,7 @@ namespace Sailor::WorldStreaming
 					}
 				}
 			}
-			roots.clear();
+			roots.Clear();
 		}
 
 		void Unload(size_t index)
@@ -94,68 +96,75 @@ namespace Sailor::WorldStreaming
 			if (instance.m_resident != EChunkDetail::Unloaded)
 			{
 				RetireRoots(instance.m_roots);
-				RetireModels(index, instance.m_resident);
+				RetireAssets(Representation(index, instance.m_resident));
 				instance.m_resident = EChunkDetail::Unloaded;
 				++m_totals.m_unloads;
 			}
 		}
 
-		void ReleaseLoading(size_t index, bool retireModels = true)
+		void ReleaseLoading(size_t index, bool bRetireAssets = true)
 		{
 			auto& instance = m_instances[index];
-			if (retireModels)
+			if (!instance.m_requests)
 			{
-				RetireModels(index, instance.m_loading);
+				return;
 			}
-			instance.m_worldTask = nullptr;
-			instance.m_world = nullptr;
-			instance.m_modelTasks.clear();
-			instance.m_models.clear();
-			instance.m_gpuProbe = nullptr;
-			instance.m_materialTasks.clear();
-			instance.m_materials.clear();
+			if (bRetireAssets)
+			{
+				if (instance.m_requests->IsFinished())
+				{
+					RetireAssets(instance.m_requests->GetResult().m_assets);
+				}
+				else
+				{
+					// Queue retirement after Worker has registered the assets with the importers.
+					instance.m_requests->Then<void>([](const AssetRequests& requests)
+					{
+						RetireAssets(requests.m_assets);
+					}, "Retire pending chunk assets"_h, EThreadType::Main);
+				}
+			}
+			instance.m_requests.Clear();
+			instance.m_gpuProbe.Clear();
 			instance.m_loading = EChunkDetail::Unloaded;
+			--m_totals.m_pendingChunks;
 		}
 
-		bool Start(size_t index, EChunkDetail detail)
+		void Start(size_t index, EChunkDetail detail)
 		{
 			auto& instance = m_instances[index];
-			const auto& representation = Representation(index, detail);
-			std::vector<FileId> materialIds = representation.m_materials;
 			instance.m_loading = detail;
-			instance.m_worldTask = App::GetSubmodule<WorldPrefabImporter>()->LoadWorld(representation.m_world, instance.m_world);
-			bool valid = static_cast<bool>(instance.m_worldTask);
-			for (const auto& id : representation.m_models)
-			{
-				if (const auto* metadata = App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr<ModelAssetInfoPtr>(id))
+			++m_totals.m_pendingChunks;
+			instance.m_requests = Tasks::CreateTask<AssetRequests>("Request chunk assets"_h,
+				[assets = Representation(index, detail)]() mutable
 				{
-					for (const auto& materialId : metadata->GetDefaultMaterials())
+					AssetRequests result;
+					WorldPrefabPtr world;
+					result.m_world = App::GetSubmodule<WorldPrefabImporter>()->LoadWorld(assets.m_world, world);
+					for (const auto& id : assets.m_models)
 					{
-						if (materialId && std::find(materialIds.begin(), materialIds.end(), materialId) == materialIds.end())
+						if (const auto* metadata = App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr<ModelAssetInfoPtr>(id))
 						{
-							materialIds.push_back(materialId);
+							for (const auto& material : metadata->GetDefaultMaterials())
+							{
+								if (material)
+								{
+									assets.m_materials.AddUnique(material);
+								}
+							}
 						}
+						ModelPtr model;
+						result.m_models.Add(App::GetSubmodule<ModelImporter>()->LoadModel(id, model));
 					}
-				}
-				ModelPtr model;
-				auto task = App::GetSubmodule<ModelImporter>()->LoadModel(id, model);
-				valid = valid && static_cast<bool>(task);
-				instance.m_models.push_back(std::move(model));
-				instance.m_modelTasks.push_back(std::move(task));
-			}
-			for (const auto& id : materialIds)
-			{
-				MaterialPtr material;
-				auto task = App::GetSubmodule<MaterialImporter>()->LoadMaterial(id, material);
-				valid = valid && static_cast<bool>(task);
-				instance.m_materials.push_back(std::move(material));
-				instance.m_materialTasks.push_back(std::move(task));
-			}
-			if (!valid)
-			{
-				Fail(index, "missing chunk asset or dependency");
-			}
-			return valid;
+					for (const auto& id : assets.m_materials)
+					{
+						MaterialPtr material;
+						result.m_materials.Add(App::GetSubmodule<MaterialImporter>()->LoadMaterial(id, material));
+					}
+					result.m_assets = std::move(assets);
+					return result;
+				}, EThreadType::Worker);
+			instance.m_requests->Run();
 		}
 
 		void Fail(size_t index, std::string_view diagnostic)
@@ -166,69 +175,68 @@ namespace Sailor::WorldStreaming
 			m_instances[index].m_retryFrame = m_world->GetCurrentFrame() + 120u;
 		}
 
-		bool Finished(size_t index)
+		bool Finished(size_t index) const
 		{
-			const auto& instance = m_instances[index];
-			if (!instance.m_worldTask || !instance.m_worldTask->IsFinished())
+			const auto& task = m_instances[index].m_requests;
+			if (!task->IsFinished())
 			{
 				return false;
 			}
-			for (const auto& task : instance.m_modelTasks)
-			{
-				if (task && !task->IsFinished())
-				{
-					return false;
-				}
-			}
-			for (const auto& task : instance.m_materialTasks)
-			{
-				if (task && !task->IsFinished())
-				{
-					return false;
-				}
-			}
-			return true;
+			const auto& requests = task->GetResult();
+			const auto finished = [](const auto& dependency) { return !dependency || dependency->IsFinished(); };
+			return finished(requests.m_world) &&
+				std::all_of(requests.m_models.begin(), requests.m_models.end(), finished) &&
+				std::all_of(requests.m_materials.begin(), requests.m_materials.end(), finished);
 		}
 
 		bool Ready(size_t index)
 		{
 			auto& instance = m_instances[index];
-			if (!instance.m_world || !instance.m_world->IsReady())
+			const auto& requests = instance.m_requests->GetResult();
+			if (instance.m_gpuProbe && !instance.m_gpuProbe->IsFinished())
+			{
+				return false;
+			}
+			if (!requests.m_world || !requests.m_world->GetResult() || !requests.m_world->GetResult()->IsReady())
 			{
 				Fail(index, "chunk world did not load");
 				return false;
 			}
-			for (size_t i = 0; i < instance.m_models.size(); ++i)
+			for (const auto& task : requests.m_models)
 			{
-				if (!instance.m_modelTasks[i] || !instance.m_modelTasks[i]->GetResult())
+				if (!task || !task->GetResult())
 				{
 					Fail(index, "chunk model did not load");
 					return false;
 				}
-				if (instance.m_models[i] && instance.m_models[i]->HasGpuInitializationFailed())
+				const auto& model = task->GetResult();
+				if (model->HasGpuInitializationFailed())
 				{
 					Fail(index, "chunk GPU upload failed");
 					return false;
 				}
-				if (!instance.m_models[i] || !instance.m_models[i]->IsReady())
+				if (!model->IsReady())
 				{
-					return false;
-				}
-			}
-			for (size_t i = 0; i < instance.m_materials.size(); ++i)
-			{
-				if (!instance.m_materialTasks[i] || !instance.m_materialTasks[i]->GetResult())
-				{
-					Fail(index, "chunk material did not load");
 					return false;
 				}
 			}
 			if (!instance.m_gpuProbe)
 			{
+				TVector<MaterialPtr> materials;
+				materials.Reserve(requests.m_materials.Num());
+				for (const auto& task : requests.m_materials)
+				{
+					if (!task || !task->GetResult())
+					{
+						Fail(index, "chunk material did not load");
+						return false;
+					}
+					materials.Add(task->GetResult());
+				}
 				// Bindings and material maps belong to Render. Capture retained assets,
 				// never State/World: cancellation may outlive this streamer instance.
 				instance.m_gpuProbe = Tasks::CreateTask<GpuReadiness>("Probe chunk GPU dependencies"_h,
-					[materials = instance.m_materials]()
+					[materials = std::move(materials)]()
 					{
 						GpuReadiness result;
 						TVector<uint32_t> indices;
@@ -244,7 +252,7 @@ namespace Sailor::WorldStreaming
 							{
 								return result;
 							}
-							result.m_materialRevisions.push_back(material->GetContentRevision());
+							result.m_materialRevisions.Add(material->GetContentRevision());
 							for (const auto& sampler : material->GetSamplers())
 							{
 								if (sampler.m_second)
@@ -279,20 +287,16 @@ namespace Sailor::WorldStreaming
 				instance.m_gpuProbe->Run();
 				return false;
 			}
-			if (!instance.m_gpuProbe->IsFinished())
+			const auto probe = std::move(instance.m_gpuProbe);
+			const auto& result = probe->GetResult();
+			if (result.m_materialRevisions.Num() != requests.m_materials.Num())
 			{
 				return false;
 			}
-			const auto result = instance.m_gpuProbe->GetResult();
-			instance.m_gpuProbe = nullptr;
-			if (result.m_materialRevisions.size() != instance.m_materials.size())
+			for (size_t i = 0; i < requests.m_materials.Num(); ++i)
 			{
-				return false;
-			}
-			for (size_t i = 0; i < instance.m_materials.size(); ++i)
-			{
-				if (instance.m_materials[i]->IsDirty() ||
-					instance.m_materials[i]->GetContentRevision() != result.m_materialRevisions[i])
+				const auto& material = requests.m_materials[i]->GetResult();
+				if (!material || material->IsDirty() || material->GetContentRevision() != result.m_materialRevisions[i])
 				{
 					return false;
 				}
@@ -327,86 +331,89 @@ namespace Sailor::WorldStreaming
 		bool Publish(size_t index)
 		{
 			auto& instance = m_instances[index];
-			if (instance.m_world->GetGameObjects().IsEmpty())
+			const auto& prefabs = instance.m_requests->GetResult().m_world->GetResult()->GetGameObjects();
+			if (prefabs.IsEmpty())
 			{
 				Fail(index, "chunk world must not be empty");
 				return false;
 			}
-			for (const auto& prefab : instance.m_world->GetGameObjects())
+			for (const auto& prefab : prefabs)
 			{
-				const auto document = prefab->Serialize();
-				const auto objects = document["gameObjects"];
-				const auto components = document["components"];
-				if (!objects.IsSequence() || objects.size() != 1 || !components.IsSequence() || components.size() != 1 ||
-					objects[0]["mobilityType"].as<std::string>("") != "Static" ||
-					objects[0]["parentIndex"].as<uint32_t>(0) != uint32_t(-1) ||
-					components[0]["typename"].as<std::string>("") != "Sailor::MeshRendererComponent")
+				const auto& objects = prefab->GetGameObjects();
+				const auto& components = prefab->GetComponents();
+				if (prefab->IsLinkedInstanceRecord() || prefab->IsLinkedPrefabSnapshotRecord() ||
+					prefab->IsDetachedFromPrefabRecord() || objects.Num() != 1 || components.Num() != 1 ||
+					objects[0].m_components.Num() != 1 || objects[0].m_components[0] != 0 ||
+					objects[0].m_mobilityType != EMobilityType::Static || objects[0].m_parentIndex != uint32_t(-1) ||
+					components[0].GetTypeName() != "Sailor::MeshRendererComponent")
 				{
 					Fail(index, "chunk must contain only independent static mesh roots");
 					return false;
 				}
-				const auto properties = components[0]["overrideProperties"];
-				const auto modelReference = properties ? properties["model"] : YAML::Node{};
-				if (!modelReference || !modelReference.IsMap() || !modelReference["fileId"].IsScalar())
+				const auto& properties = components[0].GetProperties();
+				const YAML::Node* model = nullptr;
+				if (!properties.Find("model", model) || !model->IsMap() || !(*model)["fileId"].IsScalar())
 				{
 					Fail(index, "chunk world requires a model asset reference");
 					return false;
 				}
-				const FileId modelId(modelReference["fileId"].as<std::string>());
+				const FileId modelId((*model)["fileId"].Scalar());
 				const auto& representation = Representation(index, instance.m_loading);
-				if (!modelId || std::find(representation.m_models.begin(), representation.m_models.end(), modelId) == representation.m_models.end())
+				if (!modelId || !representation.m_models.Contains(modelId))
 				{
 					Fail(index, "chunk world references an undeclared model dependency");
 					return false;
 				}
 				const auto* modelMetadata = App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr<ModelAssetInfoPtr>(modelId);
-				std::vector<FileId> actualMaterials;
+				TVector<FileId> actualMaterials;
 				if (modelMetadata)
 				{
 					for (const auto& id : modelMetadata->GetDefaultMaterials())
 					{
-						actualMaterials.push_back(id);
+						actualMaterials.Add(id);
 					}
 				}
-				const auto overrides = properties["overrideMaterials"];
-				if (overrides && overrides.IsSequence())
+				const YAML::Node* overrides = nullptr;
+				if (properties.Find("overrideMaterials", overrides) && overrides->IsSequence())
 				{
-					for (const auto& id : overrides)
+					for (const auto& id : *overrides)
 					{
 						if (!id.IsScalar())
 						{
 							Fail(index, "chunk world has an invalid material asset reference");
 							return false;
 						}
-						actualMaterials.emplace_back(id.as<std::string>());
+						actualMaterials.Emplace(id.Scalar());
 					}
 				}
 				for (const auto& id : actualMaterials)
 				{
-					if (id && std::find(representation.m_materials.begin(), representation.m_materials.end(), id) == representation.m_materials.end())
+					if (id && !representation.m_materials.Contains(id))
 					{
 						Fail(index, "chunk world references an undeclared material dependency");
 						return false;
 					}
 				}
 			}
-			std::vector<GameObjectPtr> next;
-			for (const auto& prefab : instance.m_world->GetGameObjects())
+			TVector<GameObjectPtr> next;
+			next.Reserve(prefabs.Num());
+			for (const auto& prefab : prefabs)
 			{
-				auto root = m_world->Instantiate(prefab, EPrefabInstanceIdPolicy::RequireExact);
+				auto root = m_world->Instantiate(prefab, EPrefabInstanceIdPolicy::RequireExact, false);
 				if (!root || root->GetChildren().Num() != 0 ||
 					root->GetMobilityType() != EMobilityType::Static ||
 					root->GetComponents().Num() != 1 || !root->GetComponent<MeshRendererComponent>())
 				{
 					if (root)
 					{
-						next.push_back(root);
+						next.Add(root);
 					}
 					RetireRoots(next);
 					Fail(index, "chunk must contain only independent static mesh roots");
 					return false;
 				}
-				next.push_back(root);
+				root->MarkStreamed();
+				next.Add(root);
 			}
 			Unload(index);
 			instance.m_roots = std::move(next);
@@ -421,7 +428,7 @@ namespace Sailor::WorldStreaming
 		}
 	};
 
-	WorldChunkStreamer::WorldChunkStreamer(WorldPtr world) : m_state(std::make_unique<State>())
+	WorldChunkStreamer::WorldChunkStreamer(WorldPtr world) : m_state(TUniquePtr<State>::Make())
 	{
 		m_state->m_world = world;
 	}
@@ -436,17 +443,19 @@ namespace Sailor::WorldStreaming
 		Clear();
 		m_state->m_diagnostic.clear();
 		m_state->m_manifest = std::move(manifest);
-		m_state->m_instances.resize(m_state->m_manifest.m_chunks.size());
+		m_state->m_instances.Resize(m_state->m_manifest.m_chunks.Num());
 	}
 
 	void WorldChunkStreamer::Clear()
 	{
-		for (size_t i = 0; i < m_state->m_instances.size(); ++i)
+		for (size_t i = 0; i < m_state->m_instances.Num(); ++i)
 		{
 			m_state->Unload(i);
 			m_state->ReleaseLoading(i);
 		}
-		m_state->m_instances.clear();
+		m_state->m_instances.Clear();
+		m_state->m_order.Clear();
+		m_state->m_lastPosition = glm::vec2(std::numeric_limits<float>::infinity());
 	}
 
 	void WorldChunkStreamer::Update(const glm::vec3& observer)
@@ -456,22 +465,30 @@ namespace Sailor::WorldStreaming
 		{
 			return;
 		}
-		std::vector<size_t> order(state.m_instances.size());
-		std::iota(order.begin(), order.end(), 0u);
-		std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b)
+		const glm::vec2 position(observer.x, observer.z);
+		if (state.m_lastPosition != position)
 		{
-			return DistanceToChunk(state.m_manifest.m_chunks[a], observer) < DistanceToChunk(state.m_manifest.m_chunks[b], observer);
-		});
-		uint32_t loading = 0;
-		for (const auto& instance : state.m_instances)
-		{
-			loading += instance.m_loading != EChunkDetail::Unloaded;
+			state.m_lastPosition = position;
+			state.m_order.Clear(false);
+			state.m_order.Reserve(state.m_instances.Num());
+			for (size_t i = 0; i < state.m_instances.Num(); ++i)
+			{
+				const auto& instance = state.m_instances[i];
+				const float distance = DistanceToChunk(state.m_manifest.m_chunks[i], observer);
+				if (instance.m_requests || SelectDetail(state.m_manifest, distance, instance.m_resident) != instance.m_resident)
+				{
+					state.m_order.Emplace(distance, i);
+				}
+			}
+			state.m_order.Sort([](const auto& a, const auto& b) { return a.First() < b.First(); });
 		}
 		uint32_t published = 0;
-		for (size_t i : order)
+		// Keep only unfinished transitions while the observer stays in place.
+		state.m_order.RemoveAll([&](const auto& entry)
 		{
+			const auto& [distance, i] = entry;
 			auto& instance = state.m_instances[i];
-			const auto wanted = SelectDetail(state.m_manifest, state.m_manifest.m_chunks[i], observer, instance.m_resident);
+			const auto wanted = SelectDetail(state.m_manifest, distance, instance.m_resident);
 			if (wanted == EChunkDetail::Unloaded)
 			{
 				state.Unload(i);
@@ -481,42 +498,20 @@ namespace Sailor::WorldStreaming
 				if (wanted != instance.m_loading)
 				{
 					state.ReleaseLoading(i);
-					--loading;
 				}
-				else if (published < state.m_manifest.m_maxPublicationsPerFrame)
+				else if (published < state.m_manifest.m_maxPublicationsPerFrame && state.Ready(i))
 				{
-					if (state.Ready(i))
-					{
-						published += state.Publish(i);
-					}
-					if (instance.m_loading == EChunkDetail::Unloaded)
-					{
-						--loading;
-					}
+					published += state.Publish(i);
 				}
 			}
 			if (wanted != EChunkDetail::Unloaded && wanted != instance.m_resident &&
-				instance.m_loading == EChunkDetail::Unloaded && loading < state.m_manifest.m_maxConcurrentLoads &&
+				!instance.m_requests && state.m_totals.m_pendingChunks < state.m_manifest.m_maxConcurrentLoads &&
 				state.m_world->GetCurrentFrame() >= instance.m_retryFrame)
 			{
-				loading += state.Start(i, wanted);
+				state.Start(i, wanted);
 			}
-		}
-		// Scene packets retain RHIMesh/BLAS independently. Retiring a cache-only
-		// model here lets those resources die after the last submitted frame.
-		auto* importer = App::GetSubmodule<ModelImporter>();
-		for (auto it = state.m_retiredModels.begin(); it != state.m_retiredModels.end();)
-		{
-			if (importer->ReleaseUnusedModel(*it))
-			{
-				++state.m_totals.m_evictedModels;
-				it = state.m_retiredModels.erase(it);
-			}
-			else
-			{
-				++it;
-			}
-		}
+			return wanted == instance.m_resident && !instance.m_requests;
+		});
 	}
 
 	Statistics WorldChunkStreamer::GetStatistics() const
@@ -527,8 +522,7 @@ namespace Sailor::WorldStreaming
 			result.m_fullChunks += instance.m_resident == EChunkDetail::Full;
 			result.m_proxyChunks += instance.m_resident == EChunkDetail::Proxy || instance.m_resident == EChunkDetail::ProxyFar;
 			result.m_farProxyChunks += instance.m_resident == EChunkDetail::ProxyFar;
-			result.m_pendingChunks += instance.m_loading != EChunkDetail::Unloaded;
-			result.m_liveRoots += static_cast<uint32_t>(instance.m_roots.size());
+			result.m_liveRoots += static_cast<uint32_t>(instance.m_roots.Num());
 		}
 		return result;
 	}

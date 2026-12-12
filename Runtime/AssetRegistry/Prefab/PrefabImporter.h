@@ -68,6 +68,8 @@ namespace Sailor
 		SAILOR_API virtual YAML::Node Serialize() const override;
 		SAILOR_API virtual void Deserialize(const YAML::Node& inData) override;
 		SAILOR_API bool ValidateForInstantiation(std::string& outDiagnostic) const;
+		const TVector<ReflectedGameObject>& GetGameObjects() const { return m_gameObjects; }
+		const TVector<ReflectedData>& GetComponents() const { return m_components; }
 
 #if defined(SAILOR_FILE_IO_TEST_HOOKS)
 		using ValidationObserver = std::function<void(const Prefab&)>;

@@ -2,7 +2,7 @@
 #include <yaml-cpp/yaml.h>
 #include <algorithm>
 #include <cmath>
-#include <set>
+#include "Containers/Set.h"
 
 namespace Sailor::WorldStreaming
 {
@@ -45,7 +45,7 @@ namespace Sailor::WorldStreaming
 					{
 						throw std::runtime_error("invalid chunk dependency asset id");
 					}
-					destination.push_back(value);
+					destination.Add(value);
 				}
 			}
 			return result;
@@ -83,12 +83,12 @@ namespace Sailor::WorldStreaming
 			{
 				throw std::runtime_error("world chunk manifest requires a chunk sequence");
 			}
-			std::set<std::string> names;
+			TSet<std::string> names;
 			for (const auto& node : root["chunks"])
 			{
 				Chunk chunk;
 				chunk.m_name = node["name"].as<std::string>();
-				if (chunk.m_name.empty() || !names.insert(chunk.m_name).second)
+				if (chunk.m_name.empty() || !names.Insert(chunk.m_name))
 				{
 					throw std::runtime_error("world chunk names must be nonempty and unique");
 				}
@@ -106,7 +106,7 @@ namespace Sailor::WorldStreaming
 				{
 					throw std::runtime_error("full and proxy representations must be distinct world assets");
 				}
-				result.m_chunks.push_back(std::move(chunk));
+				result.m_chunks.Add(std::move(chunk));
 			}
 			outManifest = std::move(result);
 			diagnostic.clear();
@@ -126,10 +126,8 @@ namespace Sailor::WorldStreaming
 		return std::hypot(x, z);
 	}
 
-	EChunkDetail SelectDetail(const Manifest& manifest, const Chunk& chunk,
-		const glm::vec3& position, EChunkDetail resident)
+	EChunkDetail SelectDetail(const Manifest& manifest, float distance, EChunkDetail resident)
 	{
-		const float distance = DistanceToChunk(chunk, position);
 		const float fullLimit = manifest.m_fullDistance +
 			(resident == EChunkDetail::Full ? manifest.m_hysteresis : 0.0f);
 		if (distance <= fullLimit)

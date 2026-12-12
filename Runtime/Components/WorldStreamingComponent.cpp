@@ -17,20 +17,25 @@ namespace Sailor
 			bool m_valid = false;
 		};
 		Tasks::TaskPtr<LoadedManifest> m_task;
-		std::unique_ptr<WorldStreaming::WorldChunkStreamer> m_streamer;
+		TUniquePtr<WorldStreaming::WorldChunkStreamer> m_streamer;
 		float m_reportTime = 0;
 	};
 
 	WorldStreamingComponent::WorldStreamingComponent() = default;
 	WorldStreamingComponent::~WorldStreamingComponent() = default;
 
-	void WorldStreamingComponent::BeginPlay()
+	void WorldStreamingComponent::SetManifestPath(const std::string& path)
 	{
-		if (m_manifestPath.empty())
+		if (m_manifestPath != path)
 		{
-			return;
+			m_streaming.Clear();
+			m_manifestPath = path;
 		}
-		m_streaming = std::make_unique<State>();
+	}
+
+	void WorldStreamingComponent::RequestManifest()
+	{
+		m_streaming = TUniquePtr<State>::Make();
 		const std::string path = m_manifestPath;
 		m_streaming->m_task = Tasks::CreateTaskWithResult<State::LoadedManifest>("Load world chunks"_h,
 			[path]()
@@ -48,10 +53,22 @@ namespace Sailor
 		m_streaming->m_task->Run();
 	}
 
+	void WorldStreamingComponent::EditorTick(float deltaTime)
+	{
+		if (!m_bBeginPlayCalled && m_bDependenciesResolved)
+		{
+			Tick(deltaTime);
+		}
+	}
+
 	void WorldStreamingComponent::Tick(float deltaTime)
 	{
 		if (!m_streaming)
 		{
+			if (!m_manifestPath.empty())
+			{
+				RequestManifest();
+			}
 			return;
 		}
 		if (m_streaming->m_task)
@@ -63,7 +80,7 @@ namespace Sailor
 			const auto& loaded = m_streaming->m_task->GetResult();
 			if (loaded.m_valid)
 			{
-				m_streaming->m_streamer = std::make_unique<WorldStreaming::WorldChunkStreamer>(GetWorld());
+				m_streaming->m_streamer = TUniquePtr<WorldStreaming::WorldChunkStreamer>::Make(GetWorld());
 				m_streaming->m_streamer->SetManifest(loaded.m_manifest);
 			}
 			else
@@ -97,16 +114,15 @@ namespace Sailor
 		{
 			m_streaming->m_reportTime = 0;
 			const auto stats = GetStatistics();
-			SAILOR_LOG("[WorldChunks] full=%u proxy=%u proxyFar=%u pending=%u roots=%u publications=%llu unloads=%llu evictedModels=%llu",
+			SAILOR_LOG("[WorldChunks] full=%u proxy=%u proxyFar=%u pending=%u roots=%u publications=%llu unloads=%llu",
 				stats.m_fullChunks, stats.m_proxyChunks, stats.m_farProxyChunks, stats.m_pendingChunks, stats.m_liveRoots,
-				static_cast<unsigned long long>(stats.m_publications), static_cast<unsigned long long>(stats.m_unloads),
-				static_cast<unsigned long long>(stats.m_evictedModels));
+				static_cast<unsigned long long>(stats.m_publications), static_cast<unsigned long long>(stats.m_unloads));
 		}
 	}
 
 	void WorldStreamingComponent::EndPlay()
 	{
-		m_streaming.reset();
+		m_streaming.Clear();
 	}
 
 	WorldStreaming::Statistics WorldStreamingComponent::GetStatistics() const
