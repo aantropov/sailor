@@ -1386,7 +1386,8 @@ void ShadowPrepassNode::CalculateLightProjectionForCascades(
 	float cameraFarPlane,
 	TVector<glm::mat4>& outMatrices,
 	const Math::AABB& worldCasterBounds,
-	std::span<const glm::mat4> retainedProjections)
+	std::span<const glm::mat4> retainedProjections,
+	uint32_t resolutionLimit)
 {
 	SAILOR_PROFILE_FUNCTION();
 	const auto& graphicsProfile = App::GetActiveGraphicsSettings();
@@ -1419,7 +1420,7 @@ void ShadowPrepassNode::CalculateLightProjectionForCascades(
 		// source-side depth to the scene bounds, just as for the nearer cascades.
 		const bool bDistantCascade = bExtendedRange && i + 1u == activeCascadeCount;
 		const float depthMultiplier = bDistantCascade ? 1.05f : 10.0f;
-		const auto resolution = glm::ivec2(graphicsProfile.GetShadowCascadeResolution(i));
+		const auto resolution = glm::ivec2(graphicsProfile.GetShadowCascadeResolution(i, resolutionLimit));
 		Math::Frustum receiver;
 		receiver.ExtractFrustumPlanes(cameraWorld, aspect, fovY, cascadeNear, cascadeFar);
 		auto projection = receiver.CalculateOrthoMatrixByView(lightView, depthMultiplier,

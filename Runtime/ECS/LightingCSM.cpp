@@ -145,8 +145,16 @@ void LightingECS::PrepareCSMPasses(const RHI::RHISceneViewPtr& sceneView,
 	auto& driver = RHI::Renderer::GetDriver();
 
 	const uint32_t numCascades = std::clamp(graphicsProfile.m_shadowCascadeCount, 1u, NumCascades);
-	const bool bPersistentView = sceneView->m_firstShadowCamera == 0u ||
-		snapshotIndex / numCascades < sceneView->m_firstShadowCamera;
+	const uint32_t cameraIndex = snapshotIndex / numCascades;
+	const bool bPersistentView = sceneView->m_firstShadowCamera == 0u || cameraIndex < sceneView->m_firstShadowCamera;
+	// Each reflection probe adds six temporary cameras. Snap and allocate their
+	// cascades at the capture resolution, independently of the main view.
+	uint32_t resolutionLimit = UINT32_MAX;
+	if (!bPersistentView && cameraIndex < sceneView->m_cameraRenderExtents.Num())
+	{
+		const auto extent = sceneView->m_cameraRenderExtents[cameraIndex];
+		resolutionLimit = static_cast<uint32_t>((std::max)({ 32, extent.x, extent.y }));
+	}
 	auto& snapshots = flightResources.m_csmSnapshots;
 	std::array<glm::mat4, NumCascades> retainedProjections;
 	retainedProjections.fill(glm::mat4(0.0f));
@@ -156,7 +164,7 @@ void LightingECS::PrepareCSMPasses(const RHI::RHISceneViewPtr& sceneView,
 		cameraData.GetZNear(), cameraData.GetZFar());
 	for (uint32_t cascade = 0u; cascade < numCascades; ++cascade)
 	{
-		HashCombine(cascadeSettingsRevision, graphicsProfile.GetShadowCascadeResolution(cascade));
+		HashCombine(cascadeSettingsRevision, graphicsProfile.GetShadowCascadeResolution(cascade, resolutionLimit));
 	}
 	if (bPersistentView)
 	{
@@ -183,7 +191,7 @@ void LightingECS::PrepareCSMPasses(const RHI::RHISceneViewPtr& sceneView,
 	ShadowPrepassNode::CalculateLightProjectionForCascades(directionalLight.m_lightMatrix,
 		cameraTransform.Matrix(), cameraData.GetAspect(), cameraData.GetFov(),
 		cameraData.GetZNear(), cameraData.GetZFar(), m_shadows.m_cascadeProjectionScratch, worldCasterBounds,
-		retainedProjections);
+		retainedProjections, resolutionLimit);
 
 	const auto& projections = m_shadows.m_cascadeProjectionScratch;
 	size_t resourceRevision = Material::GetGlobalContentRevision();
@@ -217,7 +225,7 @@ void LightingECS::PrepareCSMPasses(const RHI::RHISceneViewPtr& sceneView,
 	};
 	const auto releaseTarget = [&](RHI::RHIRenderTargetPtr& target)
 	{
-		const float mb = CalculateCsmShadowMapMemoryMb(target);
+		const float mb = CalculateShadowMapMemoryMb(target);
 		m_shadows.m_csmMapsMb = (std::max)(0.0f, m_shadows.m_csmMapsMb - mb);
 		m_shadows.m_mapsMb = (std::max)(0.0f, m_shadows.m_mapsMb - mb);
 		target.Clear();
@@ -230,7 +238,7 @@ void LightingECS::PrepareCSMPasses(const RHI::RHISceneViewPtr& sceneView,
 		const auto shadowType = k == 0u ? directionalLight.m_shadowType : RHI::EShadowType::PCF;
 		const bool bEvsm = shadowType == RHI::EShadowType::EVSM;
 		const auto format = GetCsmShadowMapFormat(shadowType);
-		const glm::ivec2 extent(graphicsProfile.GetShadowCascadeResolution(k));
+		const glm::ivec2 extent(graphicsProfile.GetShadowCascadeResolution(k, resolutionLimit));
 		auto& snapshot = snapshots[snapshotIndex];
 		auto& cacheColor = cachedMaps[snapshotIndex];
 		auto& overlay = overlayTargets[snapshotIndex];
@@ -257,7 +265,7 @@ void LightingECS::PrepareCSMPasses(const RHI::RHISceneViewPtr& sceneView,
 					sprintf_s(debugName, sizeof(debugName), "CSM %s Flight %u Snapshot %u Cascade %u",
 						name, flightSlot, snapshotIndex, k);
 					driver->SetDebugName(target, debugName);
-					const float mb = CalculateCsmShadowMapMemoryMb(target);
+					const float mb = CalculateShadowMapMemoryMb(target);
 					m_shadows.m_csmMapsMb += mb;
 					m_shadows.m_mapsMb += mb;
 				}

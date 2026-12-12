@@ -277,6 +277,7 @@ namespace Sailor
 			uint32_t count,
 			uint32_t resolution,
 			TVector<glm::ivec4>& outTiles);
+		RHI::RHIRenderTargetPtr CreateLocalShadowAtlasTexture();
 		SAILOR_API bool TryCreateLocalShadowAtlas(uint32_t& outAtlasIndex);
 		SAILOR_API bool EnsureWritableLocalShadowAtlas(
 			uint32_t atlasIndex,
@@ -324,6 +325,7 @@ namespace Sailor
 			RHI::RHIRenderTargetPtr m_defaultMap;
 			float m_mapsMb = 0.0f;
 			float m_csmMapsMb = 0.0f;
+			float m_localAtlasMb = LocalShadowAtlasMemoryMb;
 			uint64_t m_localAllocationRevision = 0ull;
 		};
 

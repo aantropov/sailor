@@ -172,6 +172,27 @@ namespace
 		if (retainedMaps[0]->GetTextureBinding(0) == retainedMaps[1]->GetTextureBinding(0))
 			return "different cameras shared one writable CSM target";
 
+		// Two empty views have separate cascades and share a single local atlas.
+		size_t csmBytes = 0;
+		for (const auto& updates : sceneA->m_shadowMapsToUpdate)
+		{
+			for (const auto& update : updates)
+			{
+				if (update.m_lighMatrixIndex < LightingECS::NumCascades)
+				{
+					csmBytes += update.m_shadowMap->GetSize();
+				}
+			}
+		}
+		const auto atlas = retainedMaps[0]->GetTextureBinding(LightingECS::NumCascades);
+		constexpr float MiB = 1024.0f * 1024.0f;
+		if (!atlas || atlas != retainedMaps[1]->GetTextureBinding(LightingECS::NumCascades) ||
+			lighting->GetCsmShadowsOccupiedMemoryMb() != csmBytes / MiB ||
+			lighting->GetLocalShadowsOccupiedMemoryMb() != atlas->GetSize() / MiB)
+		{
+			return "shadow memory must count actual cascades and the shared local atlas once";
+		}
+
 		lighting->GetComponentData(suns[0]).m_shadowType = EShadowType::None;
 		lighting->GetComponentData(suns[0]).MarkDirty();
 		auto sceneB = makeScene(91u, 1u);
@@ -219,6 +240,30 @@ namespace
 					!Math::AreExactlyEqual(sceneA->m_shadowMatrices[view][cascade], retainedMatrices[view][cascade]) ||
 					!retainedBindings[view]->m_vulkan.m_descriptorSet->ReferencesImageView(9u, cascade, update.m_shadowMap->m_vulkan.m_imageView))
 					return "a later owner changed a prior flight's CSM matrix, image or native descriptor";
+			}
+		}
+		auto capture = makeScene(92u, 1u);
+		capture->m_firstShadowCamera = 1u;
+		capture->m_cameraRenderExtents = { glm::ivec2(1920, 1080), glm::ivec2(128) };
+		fill(capture);
+		const auto& profile = App::GetActiveGraphicsSettings();
+		for (size_t view = 0; view < 2; ++view)
+		{
+			RHIShaderBindingPtr maps;
+			const auto bindings = capture->m_rhiLightsDataPerCamera[view];
+			if (!bindings || !bindings->GetShaderBindings().TryGet("shadowMaps"_h, maps))
+			{
+				return "reflection capture lost a camera's shadow bindings";
+			}
+			for (uint32_t i = 0; i < profile.m_shadowCascadeCount; ++i)
+			{
+				const uint32_t edge = view ? (std::min)(128u, profile.GetShadowCascadeResolution(i)) :
+					profile.GetShadowCascadeResolution(i);
+				const auto map = maps->GetTextureBinding(i);
+				if (!map || map->GetExtent() != glm::ivec2(edge))
+				{
+					return "reflection cascades must fit the capture face without reducing the main view";
+				}
 			}
 		}
 		return {};
@@ -286,8 +331,22 @@ namespace
 		auto unavailable = VulkanImageViewPtr::Make(shadowMap->m_vulkan.m_image->GetDevice(), shadowMap->m_vulkan.m_image);
 		if (static_cast<VkImageView>(*unavailable) != VK_NULL_HANDLE) return "failure fixture unexpectedly compiled its image view";
 		shadowMap->m_vulkan.m_imageView = unavailable;
+		// Moving a camera rewrites pixels in existing images. Add an atlas so
+		// this submission also has a new descriptor to publish and retry.
+		auto& local = lighting->GetComponentData(lighting->RegisterComponent());
+		local.SetOwner(owner);
+		local.m_type = ELightType::Point;
+		local.m_radius = 80.0f;
+		local.m_shadowQuality = ELightShadowQuality::VeryLow;
+		local.m_shadowType = EShadowType::PCF;
+		local.MarkDirty();
+		lighting->Tick(0.0f);
 		scene->m_cameraTransforms[0].m_position.x += 32.0f;
 		fill();
+		if (lighting->GetLocalShadowsOccupiedMemoryMb() <= 0.0f)
+		{
+			return "failure fixture must allocate a local shadow atlas";
+		}
 		if (scene->m_shadowMapsToUpdate.Num() != 1u || scene->m_shadowMapsToUpdate[0].IsEmpty() ||
 			!scene->m_shadowMapsToUpdate[0].ContainsIf([&](const RHIUpdateShadowMapCommand& update)
 				{ return update.m_lighMatrixIndex == cascade && update.m_shadowMap == shadowMap; }))
@@ -352,5 +411,7 @@ void ShadowBindingPublicationTestComponent::Tick(float)
 	AddJournalEvent("ShadowBindingPublicationScope", "Descriptor publication only: no shadow pixels, atlas/matrix transaction or forced allocation failure");
 	AddJournalEvent("DirectionalShadowOwnerEvidence",
 		"Two cameras share one explicit sun selection; matrices, native maps and effective light types agree through disable, GI-mode and removal transitions; prior flight and local point/spot shadows remain intact");
+	AddJournalEvent("ShadowMemoryEvidence",
+		"Separate camera cascades and a shared local atlas match the native image sizes. Reflection maps fit a 128 pixel face.");
 	MarkPassed();
 }

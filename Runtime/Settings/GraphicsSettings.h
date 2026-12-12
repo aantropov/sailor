@@ -134,7 +134,7 @@ namespace Sailor::Settings
 
 		float GetShadowDistance() const noexcept;
 		bool IsShadowCascadeActive(uint32_t cascadeIndex) const noexcept;
-		uint32_t GetShadowCascadeResolution(uint32_t cascadeIndex) const noexcept;
+		uint32_t GetShadowCascadeResolution(uint32_t cascadeIndex, uint32_t limit = UINT32_MAX) const noexcept;
 	};
 
 	struct SAILOR_SHARED_API GraphicsSettings final

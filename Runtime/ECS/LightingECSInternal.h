@@ -18,5 +18,5 @@ namespace Sailor::LightingECSInternal
 	RHI::RHISubmissionCompletionTokenPtr AcquireShadowPayloadToken(
 		const RHI::RHISubmissionCompletionTokenPtr& cachedToken);
 
-	float CalculateCsmShadowMapMemoryMb(const RHI::RHIRenderTargetPtr& shadowMap);
+	float CalculateShadowMapMemoryMb(const RHI::RHIRenderTargetPtr& shadowMap);
 }

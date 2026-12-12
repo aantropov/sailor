@@ -176,6 +176,9 @@ graphics:
 				Require(profile.IsShadowCascadeActive(cascade) == active &&
 					profile.GetShadowCascadeResolution(cascade) == (active ? profile.m_shadowCascadeResolutions[cascade] : 0),
 					"inactive cascades must not expose a stale resolution");
+				Require(profile.GetShadowCascadeResolution(cascade, 128) == (active ? 128u : 0u) &&
+					profile.GetShadowCascadeResolution(cascade, 8192) == profile.GetShadowCascadeResolution(cascade),
+					"capture faces must cap each active shadow map without increasing or changing the main view resolution");
 			}
 		}
 		Require(&defaults.GetProfile(static_cast<EGraphicsQuality>(255)) == &defaults.GetProfile(EGraphicsQuality::High),

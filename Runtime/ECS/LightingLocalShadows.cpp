@@ -72,13 +72,34 @@ void LightingECS::ReleaseLocalShadowTiles(uint32_t atlasIndex, const TVector<glm
 	}
 }
 
-bool LightingECS::TryCreateLocalShadowAtlas(uint32_t& outAtlasIndex)
+RHI::RHIRenderTargetPtr LightingECS::CreateLocalShadowAtlasTexture()
 {
-	if (m_shadows.m_mapsMb + LocalShadowAtlasMemoryMb > m_shadowsMemoryBudgetMb + 0.001f)
+	if (m_shadows.m_mapsMb + m_shadows.m_localAtlasMb > m_shadowsMemoryBudgetMb + 0.001f)
 	{
-		return false;
+		return {};
 	}
 
+	const auto usage = RHI::ETextureUsageBit::ColorAttachment_Bit | RHI::ETextureUsageBit::TextureTransferSrc_Bit |
+		RHI::ETextureUsageBit::TextureTransferDst_Bit | RHI::ETextureUsageBit::Sampled_Bit;
+	auto texture = RHI::Renderer::GetDriver()->CreateRenderTarget(glm::ivec2(LocalShadowAtlasResolution),
+		1, ShadowMapFormat, RHI::ETextureFiltration::Nearest, RHI::ETextureClamping::Clamp, usage);
+	if (!texture)
+	{
+		return {};
+	}
+	// Every atlas uses the same descriptor. Learn the driver's allocation size
+	// once so a tight budget cannot cause a failed allocation on every frame.
+	m_shadows.m_localAtlasMb = CalculateShadowMapMemoryMb(texture);
+	if (m_shadows.m_mapsMb + m_shadows.m_localAtlasMb > m_shadowsMemoryBudgetMb + 0.001f)
+	{
+		return {};
+	}
+	m_shadows.m_mapsMb += m_shadows.m_localAtlasMb;
+	return texture;
+}
+
+bool LightingECS::TryCreateLocalShadowAtlas(uint32_t& outAtlasIndex)
+{
 	uint32_t atlasIndex = static_cast<uint32_t>(m_shadows.m_localAtlases.Num());
 	for (uint32_t i = 0; i < m_shadows.m_localAtlases.Num(); ++i)
 	{
@@ -93,14 +114,7 @@ bool LightingECS::TryCreateLocalShadowAtlas(uint32_t& outAtlasIndex)
 		return false;
 	}
 
-	const auto usage = RHI::ETextureUsageBit::ColorAttachment_Bit | RHI::ETextureUsageBit::TextureTransferSrc_Bit |
-					   RHI::ETextureUsageBit::TextureTransferDst_Bit | RHI::ETextureUsageBit::Sampled_Bit;
-	auto texture = RHI::Renderer::GetDriver()->CreateRenderTarget(glm::ivec2(LocalShadowAtlasResolution),
-		1,
-		ShadowMapFormat,
-		RHI::ETextureFiltration::Nearest,
-		RHI::ETextureClamping::Clamp,
-		usage);
+	auto texture = CreateLocalShadowAtlasTexture();
 	if (!texture)
 	{
 		return false;
@@ -129,7 +143,6 @@ bool LightingECS::TryCreateLocalShadowAtlas(uint32_t& outAtlasIndex)
 	m_shadows.m_textures[NumCascades + atlasIndex] = texture;
 	m_shadows.m_writableLocalAtlases.set(atlasIndex);
 	m_shadows.m_bBindingsDirty = true;
-	m_shadows.m_mapsMb += LocalShadowAtlasMemoryMb;
 	outAtlasIndex = atlasIndex;
 	return true;
 }
@@ -159,35 +172,23 @@ bool LightingECS::EnsureWritableLocalShadowAtlas(uint32_t atlasIndex,
 
 	if (!writableTexture)
 	{
-		if (m_shadows.m_mapsMb + LocalShadowAtlasMemoryMb > m_shadowsMemoryBudgetMb + 0.001f)
+		writableTexture = CreateLocalShadowAtlasTexture();
+		if (!writableTexture)
 		{
 			return false;
 		}
-		const auto usage = RHI::ETextureUsageBit::ColorAttachment_Bit | RHI::ETextureUsageBit::TextureTransferSrc_Bit |
-						   RHI::ETextureUsageBit::TextureTransferDst_Bit | RHI::ETextureUsageBit::Sampled_Bit;
-		writableTexture = RHI::Renderer::GetDriver()->CreateRenderTarget(glm::ivec2(LocalShadowAtlasResolution),
-			1,
-			ShadowMapFormat,
-			RHI::ETextureFiltration::Nearest,
-			RHI::ETextureClamping::Clamp,
-			usage);
-		if (writableTexture)
-		{
-			m_shadows.m_mapsMb += LocalShadowAtlasMemoryMb;
-		}
-	}
-	if (!writableTexture)
-	{
-		return false;
 	}
 
-	char debugName[64];
-	sprintf_s(debugName, sizeof(debugName), "Shadow Map, Local Atlas %u, Flight %u", atlasIndex, flightSlot);
-	RHI::Renderer::GetDriver()->SetDebugName(writableTexture, debugName);
-	m_shadows.m_localAtlases[atlasIndex].m_texture = writableTexture;
-	m_shadows.m_textures[NumCascades + atlasIndex] = writableTexture;
+	if (m_shadows.m_localAtlases[atlasIndex].m_texture != writableTexture)
+	{
+		char debugName[64];
+		sprintf_s(debugName, sizeof(debugName), "Shadow Map, Local Atlas %u, Flight %u", atlasIndex, flightSlot);
+		RHI::Renderer::GetDriver()->SetDebugName(writableTexture, debugName);
+		m_shadows.m_localAtlases[atlasIndex].m_texture = writableTexture;
+		m_shadows.m_textures[NumCascades + atlasIndex] = writableTexture;
+		m_shadows.m_bBindingsDirty = true;
+	}
 	m_shadows.m_writableLocalAtlases.set(atlasIndex);
-	m_shadows.m_bBindingsDirty = true;
 	return true;
 }
 
@@ -560,7 +561,7 @@ void LightingECS::ReleaseUnusedLocalShadowAtlases()
 		}
 		atlas = {};
 		m_shadows.m_mapsMb =
-			(std::max)(0.0f, m_shadows.m_mapsMb - LocalShadowAtlasMemoryMb * static_cast<float>(numPhysicalTextures));
+			(std::max)(0.0f, m_shadows.m_mapsMb - m_shadows.m_localAtlasMb * static_cast<float>(numPhysicalTextures));
 	}
 }
 
