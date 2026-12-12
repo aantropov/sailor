@@ -1,9 +1,23 @@
-# World chunks
+# Prepare world chunks
 
-Open **Tools → Prepare World Chunks** in Sailor Editor. Enter the path of a saved
-`.world` asset relative to the current project's Content and a new output directory
-under Content. Preparation runs in the background. Its progress dialog can cancel
-the job before publication.
+**Tools → Prepare World Chunks** creates a separate `Streamed.world` scene.
+Your source world stays intact. The generated scene contains the resident
+objects and a `WorldStreamingComponent` that loads nearby static geometry.
+
+1. Save the source world and choose its `.world` file under the project's `Content`.
+2. Choose a new output directory under `Content`, such as `Generated/CityChunks`.
+3. Click **Prepare**. The progress dialog lets you cancel before publication.
+4. Click **Open world** to preview `Generated/CityChunks/Streamed.world`.
+   For a standalone build, select it under **Build Game → Startup Scene**.
+   The picker hides individual cell tiers.
+
+After editing the source world, prepare a new output directory. Set **Reuse
+geometry from** to the previous output directory to hard-link identical GLBs
+on supported filesystems.
+Game builds package project content, including older preparations left under
+`Content`. Keep only the versions you intend to ship in the export workspace.
+
+## MCP
 
 The MCP tool `sailor_world_chunks_prepare` uses the same preparation service.
 The following example includes every setting. Ratios and errors are fractions in
@@ -34,18 +48,14 @@ MCP and percentages in the editor. Omit `reuseFrom` for the first run.
 }
 ```
 
+## Output
+
 The output contains `Streamed.world`, `chunks.yaml`, full and two proxy worlds for
 each cell, generated proxy models, asset sidecars and `preparation-report.json`.
-Use **Open world** to preview `Streamed.world` with the Scene camera. The preview
-keeps streamed geometry out of selection, saved worlds and Play snapshots. During
-Play the component follows the gameplay camera. An assigned observer takes
-precedence in either mode. The source world remains available.
-For a standalone build, select the generated `Streamed.world` under
-**Build Game → Startup Scene**. The picker hides individual cell tiers.
-Prepare a new output directory after changing the source world.
-
-The optional reuse directory lets the editor hard-link identical GLBs when the
-filesystem supports it. The editor uses meshoptimizer from the bundled engine.
+The editor uses meshoptimizer from the bundled engine. The Scene camera drives
+the preview. Streamed objects stay out of selection, saved worlds and Play
+snapshots. During Play the component follows the gameplay camera. An assigned
+observer takes precedence in either mode.
 
 ## Runtime behavior
 
