@@ -249,8 +249,8 @@ void LightingECS::PrepareCSMPasses(const RHI::RHISceneViewPtr& sceneView,
 	}
 	ShadowPrepassNode::CalculateLightProjectionForCascades(directionalLight.m_lightMatrix,
 		cameraTransform.Matrix(), cameraData.GetAspect(), cameraData.GetFov(),
-		cameraData.GetZNear(), cameraData.GetZFar(), m_shadows.m_cascadeProjectionScratch, worldCasterBounds,
-		retainedProjections, resolutionLimit);
+		cameraData.GetZNear(), cameraData.GetZFar(), m_shadows.m_cascadeProjectionScratch,
+		m_shadows.m_cascadeReceiverScratch, worldCasterBounds, retainedProjections, resolutionLimit);
 
 	const auto& projections = m_shadows.m_cascadeProjectionScratch;
 	size_t resourceRevision = Material::GetGlobalContentRevision();
@@ -343,6 +343,26 @@ void LightingECS::PrepareCSMPasses(const RHI::RHISceneViewPtr& sceneView,
 		if (bPersistentView)
 		{
 			sceneView->TraceShadowCasters(frustum, composite.m_meshList, RHI::EShadowCasterLayer::Overlay);
+			if (!bEvsm && !composite.m_meshList.IsEmpty())
+			{
+				// Only the overlay follows the current camera slice. Keep the entire static map
+				// for later camera motion and allow three texels for filtered PCF samples.
+				const auto& receiver = m_shadows.m_cascadeReceiverScratch[k];
+				const glm::mat4 lightToWorld = glm::inverse(lightMatrix);
+				const glm::vec3 padding = glm::abs(glm::vec3(lightToWorld[0])) * (6.0f / extent.x) +
+					glm::abs(glm::vec3(lightToWorld[1])) * (6.0f / extent.y);
+				composite.m_meshList.RemoveAll([&](const auto& caster)
+					{
+						auto bounds = caster.GetWorldBounds();
+						if (!bounds.IsValid())
+						{
+							return false;
+						}
+						bounds.m_min -= padding;
+						bounds.m_max += padding;
+						return !receiver.OverlapsSweptAABB(bounds, -glm::vec3(lightToWorld[2]));
+					});
+			}
 		}
 		const bool bHasOverlay = !composite.m_meshList.IsEmpty();
 		// A stencil aspect would add a second transfer to every overlay.

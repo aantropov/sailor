@@ -1380,8 +1380,9 @@ void ShadowPrepassNode::CalculateLightProjectionForCascades(
 	TVector<glm::mat4>& outMatrices,
 	const Math::AABB& worldCasterBounds)
 {
+	TVector<Math::Frustum> receivers;
 	CalculateLightProjectionForCascades(lightView, cameraWorld, aspect, fovY, cameraNearPlane,
-		cameraFarPlane, outMatrices, worldCasterBounds, {});
+		cameraFarPlane, outMatrices, receivers, worldCasterBounds, {});
 }
 
 void ShadowPrepassNode::CalculateLightProjectionForCascades(
@@ -1392,6 +1393,7 @@ void ShadowPrepassNode::CalculateLightProjectionForCascades(
 	float cameraNearPlane,
 	float cameraFarPlane,
 	TVector<glm::mat4>& outMatrices,
+	TVector<Math::Frustum>& outReceivers,
 	const Math::AABB& worldCasterBounds,
 	std::span<const glm::mat4> retainedProjections,
 	uint32_t resolutionLimit)
@@ -1407,6 +1409,7 @@ void ShadowPrepassNode::CalculateLightProjectionForCascades(
 	const bool bExtendedRange = activeCascadeCount > 1u && shadowFarPlane > graphicsProfile.m_shadowDistance;
 	outMatrices.Clear(false);
 	outMatrices.Reserve(activeCascadeCount);
+	outReceivers.Resize(activeCascadeCount);
 	for (uint32_t i = 0; i < activeCascadeCount; ++i)
 	{
 		const float cascadeFar = shadowFarPlane *
@@ -1428,7 +1431,7 @@ void ShadowPrepassNode::CalculateLightProjectionForCascades(
 		const bool bDistantCascade = bExtendedRange && i + 1u == activeCascadeCount;
 		const float depthMultiplier = bDistantCascade ? 1.05f : 10.0f;
 		const auto resolution = glm::ivec2(graphicsProfile.GetShadowCascadeResolution(i, resolutionLimit));
-		Math::Frustum receiver;
+		auto& receiver = outReceivers[i];
 		receiver.ExtractFrustumPlanes(cameraWorld, aspect, fovY, cascadeNear, cascadeFar);
 		auto projection = receiver.CalculateOrthoMatrixByView(lightView, depthMultiplier,
 			resolution, LightingECS::ShadowCasterDepthExtension, worldCasterBounds);

@@ -83,6 +83,7 @@ namespace Sailor
 			float cameraNearPlane,
 			float cameraFarPlane,
 			TVector<glm::mat4>& outMatrices,
+			TVector<Math::Frustum>& outReceivers,
 			const Math::AABB& worldCasterBounds,
 			std::span<const glm::mat4> retainedProjections,
 			uint32_t resolutionLimit = UINT32_MAX);

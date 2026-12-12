@@ -325,6 +325,7 @@ namespace Sailor
 			TVector<RHI::RHILightProxy> m_pointLightsScratch;
 			TVector<RHI::RHILightProxy> m_spotLightsScratch;
 			TVector<glm::mat4> m_cascadeProjectionScratch;
+			TVector<Math::Frustum> m_cascadeReceiverScratch;
 			RHI::RHIRenderTargetPtr m_defaultMap;
 			float m_mapsMb = 0.0f;
 			float m_csmMapsMb = 0.0f;
