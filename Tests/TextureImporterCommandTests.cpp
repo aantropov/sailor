@@ -122,6 +122,7 @@ namespace
 					texture->GetRHI() == snapshot.m_slots[0].m_texture &&
 					texture->GetRHI() != RHI::Renderer::GetDriver()->GetDefaultTexture(),
 					"a retained material slot must always contain a ready mip of the source texture");
+				Require(reused(), "changing the resident image of a shadow mask must preserve the cached map");
 				return texture->GetRHI()->GetExtent().x;
 			};
 		Require(step(1024) == 128 && c.m_stats.m_pendingBytes > 0 && step(1024) == 256 &&
@@ -129,7 +130,6 @@ namespace
 			"upgrades must finish before publication and advance exactly one level");
 		Require(c.m_stats.m_residentBytes > previewBytes && c.m_stats.m_promotions == 3,
 			"resident GPU memory must follow the actual allocation");
-		Require(!reused(), "a new alpha mask mip must invalidate the shadow that samples it");
 		// Exactly the cold preview and mip zero decode the original. The two
 		// intermediate levels must come from the on-disk mip chain.
 		decode.CheckWorker(2);
@@ -173,7 +173,8 @@ namespace
 		importer.CollectGarbage();
 		Require(!importer.GetLoadedTexture(fixture.m_id),
 			"collection must release a cold texture after its last consumer leaves");
-		Require(c.m_stats.m_evictions == 1, "count a streamed eviction once, when its slot is released");
+		Require(c.m_stats.m_evictions == 1 && reused(),
+			"releasing the mask slot must count one eviction and preserve the cached shadow");
 		c.m_stats.m_budgetBytes = 8u << 20u;
 		c.m_bSampled = true;
 		importer.CollectGarbage();

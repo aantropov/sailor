@@ -56,8 +56,8 @@ namespace Sailor
 		uint64_t m_sceneRevision = 0;
 		uint64_t m_animationRevision = 0;
 		uint64_t m_resourceRevision = 0;
+		// Shadow-only streaming demand. Changing the resident mip does not change the cached map.
 		TVector<uint32_t> m_textureSamplers;
-		uint64_t m_textureRevision = 0;
 		size_t m_lodCameraRevision = 0u;
 		glm::mat4 m_lodView{};
 		glm::mat4 m_lodProjection{};

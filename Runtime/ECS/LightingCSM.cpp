@@ -72,7 +72,6 @@ void CSMLightState::CaptureTextureSamplers(const TVector<RHI::RHIVisibleShadowCa
 		if (!m_textureSamplers.IsEmpty())
 		{
 			RHI::NormalizeTextureSamplers(m_textureSamplers);
-			m_textureRevision = textures->CalculateTextureSamplersRevision(m_textureSamplers);
 		}
 	}
 }
@@ -109,14 +108,6 @@ bool CSMLightState::CanReuse(uint32_t componentIndex,
 	if (m_bContainsAnimatedCasters && m_animationRevision != animationRevision)
 	{
 		return false;
-	}
-	if (!m_textureSamplers.IsEmpty())
-	{
-		const auto* textures = App::GetSubmodule<TextureImporter>();
-		if (!textures || m_textureRevision != textures->CalculateTextureSamplersRevision(m_textureSamplers))
-		{
-			return false;
-		}
 	}
 	if (!bCachedCastersOnly && m_sceneRevision == sceneRevision)
 	{
@@ -266,10 +257,6 @@ void LightingECS::PrepareCSMPasses(const RHI::RHISceneViewPtr& sceneView,
 	const auto* textures = App::GetSubmodule<TextureImporter>();
 	if (bPersistentView)
 	{
-		if (textures && !textures->IsStreamingEnabled())
-		{
-			HashCombine(resourceRevision, textures->GetTextureSamplersSnapshot({}).m_descriptorRevision);
-		}
 		HashCombine(resourceRevision, graphicsProfile.m_shadowBias, graphicsProfile.m_lodBias);
 	}
 	const size_t endSnapshot = snapshotIndex + numCascades;
