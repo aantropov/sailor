@@ -1037,7 +1037,8 @@ void ShadowPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 
 			const auto depthAttachment = shadowPass.m_cachedDepthAttachment ?
 				shadowPass.m_cachedDepthAttachment :
-				driver->GetOrAddTemporaryRenderTarget(driver->GetDepthBuffer()->GetFormat(), shadowExtent, 1);
+				driver->GetOrAddTemporaryRenderTarget(shadowPass.m_shadowBaseDepth ?
+					shadowPass.m_shadowBaseDepth->GetFormat() : driver->GetDepthBuffer()->GetFormat(), shadowExtent, 1);
 			const bool bRequiresBlur = requiresBlur(shadowPass);
 			RHI::RHIRenderTargetPtr blurAttachment;
 			if (depthAttachment && bRequiresBlur && blurShaderBindings)
@@ -1106,7 +1107,7 @@ void ShadowPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 					shadowClearValue,
 					0.0f,
 					false,
-					true);
+					!shadowPass.m_shadowBaseDepth);
 				if (bUsesAtlasTile)
 				{
 					commands->ClearAttachments(commandList, renderArea, shadowClearValue, 0.0f);

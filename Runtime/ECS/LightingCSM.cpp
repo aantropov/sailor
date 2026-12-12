@@ -345,9 +345,10 @@ void LightingECS::PrepareCSMPasses(const RHI::RHISceneViewPtr& sceneView,
 			sceneView->TraceShadowCasters(frustum, composite.m_meshList, RHI::EShadowCasterLayer::Overlay);
 		}
 		const bool bHasOverlay = !composite.m_meshList.IsEmpty();
-		const auto depthBuffer = bHasOverlay ? driver->GetDepthBuffer() : RHI::RHIRenderTargetPtr{};
-		const bool bSplit = depthBuffer &&
-			ensureTarget(overlay.m_cachedDepth, depthBuffer->GetFormat(), depthUsage,
+		// A stencil aspect would add a second transfer to every overlay.
+		const auto depthFormat = driver->GetDepthOnlyFormat();
+		const bool bSplit = bHasOverlay && depthFormat != RHI::EFormat::UNDEFINED &&
+			ensureTarget(overlay.m_cachedDepth, depthFormat, depthUsage,
 				RHI::ETextureFiltration::Nearest, "cached depth") &&
 			ensureTarget(overlay.m_composite, format, colorUsage, filtration, "resolved color");
 		if (!bHasOverlay && overlay.m_composite &&

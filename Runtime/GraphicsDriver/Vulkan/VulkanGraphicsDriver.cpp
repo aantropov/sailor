@@ -50,6 +50,10 @@ void VulkanGraphicsDriver::Initialize(Platform::Window* pViewport, RHI::EMsaaSam
 	const auto device = m_vkInstance->GetMainDevice();
 	VkPhysicalDeviceProperties physicalDeviceProperties{};
 	vkGetPhysicalDeviceProperties(device->GetPhysicalDevice(), &physicalDeviceProperties);
+	m_depthOnlyFormat = static_cast<RHI::EFormat>(VulkanApi::SelectFormatByFeatures(
+		device->GetPhysicalDevice(), { VK_FORMAT_D32_SFLOAT, device->GetDepthFormat() }, VK_IMAGE_TILING_OPTIMAL,
+		VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+		VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT));
 	uint32_t queueFamilyCount = 0u;
 	vkGetPhysicalDeviceQueueFamilyProperties(
 		device->GetPhysicalDevice(),

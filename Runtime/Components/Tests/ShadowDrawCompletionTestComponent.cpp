@@ -384,7 +384,7 @@ namespace
 		const auto baseColor = base.m_shadowMap;
 		const auto basePayload = base.m_payloadCompletionToken;
 		const auto cachedDepth = driver->CreateRenderTarget(glm::ivec2(8), 1u,
-			driver->GetDepthBuffer()->GetFormat(), ETextureFiltration::Nearest, ETextureClamping::Clamp,
+			driver->GetDepthOnlyFormat(), ETextureFiltration::Nearest, ETextureClamping::Clamp,
 			ETextureUsageBit::DepthStencilAttachment_Bit | ETextureUsageBit::TextureTransferSrc_Bit);
 		base.m_cachedDepthAttachment = cachedDepth;
 		base.m_bUnfiltered = true;
