@@ -56,6 +56,8 @@ namespace Sailor
 		uint64_t m_sceneRevision = 0;
 		uint64_t m_animationRevision = 0;
 		uint64_t m_resourceRevision = 0;
+		TVector<uint32_t> m_textureSamplers;
+		uint64_t m_textureRevision = 0;
 		size_t m_lodCameraRevision = 0u;
 		glm::mat4 m_lodView{};
 		glm::mat4 m_lodProjection{};
@@ -70,6 +72,7 @@ namespace Sailor
 		RHI::RHISubmissionCompletionTokenPtr m_submissionToken{};
 		RHI::RHISubmissionCompletionTokenPtr m_payloadCompletionToken{};
 
+		SAILOR_API void CaptureTextureSamplers(const TVector<RHI::RHIVisibleShadowCaster>& casters);
 		SAILOR_API bool CanReuse(
 			uint32_t componentIndex,
 			RHI::EShadowType shadowType,

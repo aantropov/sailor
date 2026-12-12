@@ -67,6 +67,10 @@ namespace
 		RequireSetting(profile.m_cloudsResolutionMultiplier >= 0.0625f && profile.m_cloudsResolutionMultiplier <= 2.0f,
 			"cloudsResolutionMultiplier", "must be in the range [0.0625, 2.0]");
 		RequireSetting(IsTextureResolution(profile.m_skyResolution), "skyResolution", "must be a power of two in [32, 8192]");
+		RequireSetting(profile.m_textureStreamingBudgetMiB <= 65536u, "textureStreamingBudgetMiB", "must not exceed 65536 MiB");
+		RequireSetting(profile.m_textureStreamingHysteresisMiB < 65536u &&
+			(!profile.m_textureStreamingBudgetMiB || profile.m_textureStreamingHysteresisMiB < profile.m_textureStreamingBudgetMiB),
+			"textureStreamingHysteresisMiB", "must be below the enabled texture budget in MiB");
 		RequireSetting(profile.m_lodBias >= -8 && profile.m_lodBias <= 8, "lodBias", "must be in the range [-8, 8]");
 		RequireSetting(profile.m_vegetationInstanceBudget <= 1048576u, "vegetationInstanceBudget", "must not exceed 1048576");
 		RequireSetting(profile.m_maxGiProbeStatesPerSnapshot <= 16u, "maxGiProbeStatesPerSnapshot", "must not exceed 16");
@@ -224,6 +228,11 @@ bool YAML::convert<GraphicsQualityProfile>::decode(const Node& node, GraphicsQua
 {
 	profile.m_distantShadowDistance = 0.0f;
 	DeserializeReflected(node, profile);
+	if (profile.m_textureStreamingBudgetMiB && profile.m_textureStreamingBudgetMiB <= profile.m_textureStreamingHysteresisMiB &&
+		!node["textureStreamingHysteresisMiB"])
+	{
+		profile.m_textureStreamingHysteresisMiB = 0u;
+	}
 	RequireSetting(profile.m_shadowCascadeCount >= 1u && profile.m_shadowCascadeCount <= MaxShadowCascades,
 		"shadowCascadeCount", "must be in the range [1, 5]");
 	const auto cascades = node["shadowCascadeResolutions"];

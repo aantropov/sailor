@@ -15,6 +15,8 @@
 #include "AssetRegistry/Prefab/PrefabAssetInfo.h"
 #include "AssetRegistry/Shader/ShaderAssetInfo.h"
 #include "AssetRegistry/Texture/TextureAssetInfo.h"
+#include "AssetRegistry/Texture/TextureMipCache.h"
+#include "AssetRegistry/Texture/TextureStreaming.h"
 #include "AssetRegistry/World/WorldPrefabAssetInfo.h"
 #include "Tasks/Scheduler.h"
 #include "Support/TempDirectory.h"
@@ -407,6 +409,112 @@ namespace
 		FileId result;
 		result.Deserialize(YAML::Node(value));
 		return result;
+	}
+
+	void TestTextureMipCache()
+	{
+		using namespace TextureStreaming;
+		TempDirectory directory("texture-mips");
+		MipCache cache{ directory.Path("terrain.mips"), 123, false };
+		Image image;
+		image.m_width = 513;
+		image.m_height = 3;
+		image.m_mipLevels = 10;
+		image.m_pixels.Resize(513u * 3u * 4u);
+		for (size_t i = 0; i < image.m_pixels.Num(); i += 4u)
+		{
+			image.m_pixels[i] = 42;
+			image.m_pixels[i + 1u] = 128;
+			image.m_pixels[i + 2u] = 255;
+			image.m_pixels[i + 3u] = 0;
+		}
+		Require(!cache.Read(NoMip, image) && cache.Prepare(NoMip, image), "cold texture preview must build");
+		Require(image.m_mip == 2 && image.m_pixels.Num() == 128u * 4u, "NPOT preview must fit in the preview size");
+		Require(image.m_pixels[0] == 42 && image.m_pixels[2] == 255 && image.m_pixels[3] == 0,
+			"packed data channels must survive zero alpha");
+		Image warm;
+		Require(cache.Read(NoMip, warm) && warm.m_pixels == image.m_pixels && warm.m_width == 513 && warm.m_height == 3,
+			"warm preview must preserve source extent and pixels");
+		cache.m_previewSize = 32u;
+		Require(cache.Read(NoMip, warm) && warm.m_mip == 4 && warm.m_pixels.Num() == 32u * 4u,
+			"smaller preview budgets must reuse the same cached mip chain");
+		Require(cache.Read(1, warm) && warm.m_pixels.Num() == 256u * 4u && cache.Read(9, warm) &&
+			warm.m_pixels.Num() == 4u && !cache.Read(10, warm) && !cache.Read(0, warm),
+			"mip reads must select just one level within the derived tail");
+		cache.m_srgb = true;
+		Require(!cache.Read(1, warm), "a different color space must invalidate derived pixels");
+		cache.m_srgb = false;
+		cache.m_revision++;
+		Require(!cache.Read(1, warm), "old source revisions must miss");
+		cache.m_revision--;
+		{
+			std::fstream file(cache.m_path, std::ios::binary | std::ios::in | std::ios::out);
+			file.seekp(-1, std::ios::end);
+			file.put(1);
+		}
+		Require(!cache.Read(9, warm) && cache.Read(1, warm), "only the requested level must be read and verified");
+		{
+			std::fstream file(cache.m_path, std::ios::binary | std::ios::in | std::ios::out);
+			file.seekp(12);
+			file.put(0);
+		}
+		Require(!cache.Read(1, warm), "corrupted source dimensions must invalidate the cache even if derived sizes agree");
+		std::filesystem::resize_file(cache.m_path, 17);
+		Require(!cache.Read(1, warm), "truncated cache must not publish pixels");
+
+		// A regular file in the parent path makes the cache unwritable on every OS.
+		cache.m_path /= "unwritable.mips";
+		cache.m_srgb = true;
+		Image albedo{ { 0, 0, 0, 0, 255, 255, 255, 255 }, 2, 1, 2, 0 };
+		Require(cache.Prepare(1u, albedo) && !cache.Read(1u, warm) && albedo.m_pixels.Num() == 4 &&
+			albedo.m_pixels[0] >= 187 && albedo.m_pixels[0] <= 189 &&
+			albedo.m_pixels[3] >= 127 && albedo.m_pixels[3] <= 128,
+			"failed cache writes must preserve linear-light sRGB filtering with independent alpha");
+	}
+
+	void TestTextureBudget()
+	{
+		using namespace TextureStreaming;
+		constexpr uint64_t MiB = 1u << 20u;
+		State visible{ 1, 1024, 1024, 0, 850 * MiB, 1024 };
+		State recent{ 2, 512, 512, 0, 80 * MiB, 0, 9.5 };
+		State old{ 3, 512, 512, 0, 80 * MiB, 0, 1.0 };
+		TVector<State*> states{ &visible, &recent, &old };
+		bool trimming = false;
+		Plan(states, 1024 * MiB, 128 * MiB, 10.0, trimming);
+		Require(!trimming && old.m_targetMip == 0, "keep unused images under budget");
+		State cold{ 4, 512, 512, 0, 100 * MiB, 0, 0.5 };
+		states.Add(&cold);
+		Plan(states, 1024 * MiB, 128 * MiB, 10.0, trimming);
+		Require(trimming && cold.m_targetMip == NoMip && old.m_targetMip == NoMip &&
+			recent.m_targetMip != NoMip && visible.m_targetMip == 0,
+			"trim cold images to the absolute low watermark and keep recent images usable");
+		Plan(states, 1024 * MiB, 0, 10.0, trimming);
+		Require(cold.m_targetMip == NoMip && old.m_targetMip == 0, "zero hysteresis must stop at the budget");
+		State mip{ 5, 2048, 512, 4, 0, 1800 };
+		TVector<State*> one{ &mip };
+		Plan(one, 16 * MiB, MiB, 11.0, trimming);
+		Require(mip.m_targetMip == 0 && mip.NextMip() == 3, "promotions must move one level at a time");
+		mip.m_residentMip = NoMip;
+		Require(mip.NextMip() == 4, "reappearing textures must restart at the preview");
+		mip.m_residentMip = 0;
+		Plan(one, MiB, MiB / 4u, 12.0, trimming);
+		Require(mip.m_targetMip > 0 && mip.m_targetMip != NoMip && mip.Bytes(mip.m_targetMip) <= 3 * MiB / 4u,
+			"overcommitted visible images must lose detail before losing the slot");
+		State preview{ 6, 1024, 1024, 3, 0, 16 };
+		one.Add(&preview);
+		Plan(one, MiB, 0, 13.0, trimming);
+		Require(preview.m_targetMip == 3 && mip.m_targetMip > 0,
+			"visible previews must survive pressure while larger surfaces can still give up detail");
+		State padded{ 7, 512, 512 };
+		padded.SetResident(0u, 2 * MiB);
+		padded.SetResident(1u, MiB / 2);
+		padded.m_pixels = 512;
+		TVector<State*> paddedOnly{ &padded };
+		Plan(paddedOnly, 3 * MiB / 2, 0, 14.0, trimming);
+		Require(padded.m_targetMip == 1, "known driver padding must prevent a repeated upgrade after a downgrade");
+		Plan(paddedOnly, 3 * MiB, 3 * MiB / 2, 15.0, trimming);
+		Require(!trimming && padded.m_targetMip == 0, "reaching the low watermark must restore use of the hysteresis band");
 	}
 
 	void TestTemporaryDirectoriesHaveIndependentOwnership()
@@ -3194,6 +3302,8 @@ int main()
 {
 	try
 	{
+		TestTextureMipCache();
+		TestTextureBudget();
 		TestTemporaryDirectoriesHaveIndependentOwnership();
 		TestNewFileIdsUseCrossPlatformGuidFormatting();
 		TestFileRevisionUsesOnlyTheFilesystemTimestamp();

@@ -1,0 +1,51 @@
+# Texture streaming
+
+In **Settings → Graphics**, edit the active quality preset and choose **Apply**.
+The editor restarts the engine when the active profile changes. Game builds use
+the project's default quality unless a different quality is selected.
+
+| Field | Unit | Effect |
+| --- | --- | --- |
+| Texture Budget | MiB | Target for imported GPU textures, including pinned images. Zero keeps full resolution and disables streaming. |
+| Texture Hysteresis | MiB | Headroom to recover after crossing the budget. Zero restores only the budget. A nonzero value must be smaller than the enabled budget. |
+
+For a 1024 MiB budget and 128 MiB of hysteresis, the engine starts reclaiming
+memory when the projected working set exceeds 1024 MiB. It trims toward 896 MiB,
+then lets the working set grow again. One MiB is 1,048,576 bytes.
+
+The two fields live in each preset in `ProjectSettings.yaml`. For example,
+add these entries under `graphics.presets.High`.
+
+```yaml
+textureStreamingBudgetMiB: 1024
+textureStreamingHysteresisMiB: 128
+```
+
+Material textures start with a preview up to 128 texels on the long edge.
+Projected size across cameras determines how much detail to request. The engine
+publishes one finer mip at a time after the GPU upload completes. Under pressure
+it first evicts images unused for at least two seconds, then reduces excess
+detail. Explicit asset unloads still follow the normal asset lifetime rules.
+
+Streaming applies to mipmapped RGBA8 material textures in the global sampler
+array, including sRGB images. Direct bindings, CPU-retained images, storage
+textures and unsupported formats stay pinned. If pinned assets and the smallest
+visible mips exceed the target, they remain usable. In-flight replacements can
+also temporarily exceed the target.
+
+**Render Stats → Texture assets** shows the current total and budget, pinned
+bytes, uploads, retiring images and eviction count. **Shadows** has its own
+budget for cascades and local shadow atlases. Render targets and shadow maps
+are excluded from the texture budget. A material mask shared by the camera
+and shadows occupies one texture allocation. **Shadow masks only** shows the
+subset needed exclusively by shadow passes. These images do not receive
+camera priority.
+
+Each reflection probe can add six temporary cameras. Their shadow maps are
+limited to the size of the captured face. The primary camera keeps the cascade
+resolutions configured in the quality preset.
+
+On the first load the engine decodes the source on a worker and caches derived
+mips in `Cache/TextureMips`. Subsequent loads read individual levels. Mip zero
+comes from the source. A read-only cache still allows rendering. The budget
+does not limit disk space, CPU decoding or the process footprint.

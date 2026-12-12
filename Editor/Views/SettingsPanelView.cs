@@ -558,7 +558,7 @@ public sealed class SettingsPanelView : ContentView
 
         var search = _searchBar.Text.Trim();
         return FormatQuality(quality).Contains(search, StringComparison.OrdinalIgnoreCase) ||
-            "resolution msaa shadow cascades soft clouds sky lod bias graphics quality preset"
+            "resolution msaa shadow cascades soft clouds sky texture streaming budget hysteresis mip lod bias graphics quality preset"
                 .Contains(search, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -946,6 +946,8 @@ public sealed class SettingsPanelView : ContentView
         readonly Entry _cloudsResolutionMultiplier;
         readonly Switch _cloudsDithering;
         readonly Entry _skyResolution;
+        readonly Entry _textureBudget;
+        readonly Entry _textureHysteresis;
         readonly Entry _vegetationInstanceBudget;
         readonly Entry _lodBias;
         readonly Switch _enableGlobalIllumination;
@@ -1010,6 +1012,8 @@ public sealed class SettingsPanelView : ContentView
             };
             _cloudsDithering.Toggled += (_, _) => _changed();
             _skyResolution = CreateEntry(draft.SkyResolution);
+            _textureBudget = CreateEntry(draft.TextureStreamingBudgetMiB);
+            _textureHysteresis = CreateEntry(draft.TextureStreamingHysteresisMiB);
             _vegetationInstanceBudget = CreateEntry(
                 draft.VegetationInstanceBudget);
             _lodBias = CreateEntry(draft.LodBias);
@@ -1077,6 +1081,8 @@ public sealed class SettingsPanelView : ContentView
                 _cloudsResolutionMultiplier.Text ?? string.Empty,
                 _cloudsDithering.IsToggled,
                 _skyResolution.Text ?? string.Empty,
+                _textureBudget.Text ?? string.Empty,
+                _textureHysteresis.Text ?? string.Empty,
                 _vegetationInstanceBudget.Text ?? string.Empty,
                 _lodBias.Text ?? string.Empty,
                 _enableGlobalIllumination.IsToggled,
@@ -1128,6 +1134,8 @@ public sealed class SettingsPanelView : ContentView
                     CreatePresetField("Clouds Resolution Multiplier", "0.0625–2.0", _cloudsResolutionMultiplier),
                     CreatePresetField("Clouds Dithering", "Render interleaved cloud samples", _cloudsDithering),
                     CreatePresetField("Sky Resolution", "Power of two, 32–8192", _skyResolution),
+                    CreatePresetField("Texture Budget (MiB)", "Includes pinned textures. Set 0 to disable streaming.", _textureBudget),
+                    CreatePresetField("Texture Hysteresis (MiB)", "After exceeding the budget, free this much headroom. Use 0 to trim to the budget.", _textureHysteresis),
                     CreatePresetField("Vegetation Instance Budget", "Global active grass instances, 0–1048576", _vegetationInstanceBudget),
                     CreatePresetField("LOD Bias", "Signed index shift, -8 (finer) to +8 (coarser)", _lodBias),
                     CreatePresetField(

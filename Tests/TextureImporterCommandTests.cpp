@@ -2,6 +2,8 @@
 #include "TextureCommandFixtures.h"
 #include "AssetRegistry/AssetRegistry.h"
 #include "Components/CameraComponent.h"
+#include "ECS/LightingECS.h"
+#include "RHI/RenderSubmission.h"
 #include "Engine/World.h"
 #include "Engine/GameObject.h"
 #include "Support/ScopeExit.h"
@@ -47,6 +49,142 @@ namespace
 
 	using Tests::TextureFixture;
 	using Tests::DecodeProbe;
+
+	void TestTextureStreaming(const std::filesystem::path& workspace)
+	{
+		using namespace TextureStreaming;
+		auto& importer = *App::GetSubmodule<TextureImporter>();
+		auto control = TUniquePtr<Controller>::Make();
+		auto& c = *control;
+		auto previous = TextureImporterTestAccess::ExchangeStreaming(importer, std::move(control));
+		auto drain = []()
+			{
+				App::GetSubmodule<Tasks::Scheduler>()->WaitIdle({ EThreadType::Worker, EThreadType::Render, EThreadType::RHI });
+				App::GetSubmodule<RHI::Renderer>()->WaitIdle();
+				RHI::Renderer::GetDriver()->TrackResources_ThreadSafe();
+			};
+		Tests::ScopeExit restore([&]()
+			{
+				drain();
+				TextureImporterTestAccess::ExchangeStreaming(importer, std::move(previous));
+			});
+		c.m_stats.m_budgetBytes = 8u << 20u;
+		c.m_stats.m_hysteresisBytes = 1u << 20u;
+		TextureFixture fixture(workspace, "StreamedAlbedo");
+		fixture.Write(255, 0, 1024, 256);
+		DecodeProbe decode(fixture.m_id);
+		auto metadata = fixture.m_info->Serialize();
+		metadata["bShouldGenerateMips"] = true;
+		fixture.m_info->Deserialize(metadata);
+		TexturePtr texture;
+		auto load = importer.LoadTexture(fixture.m_id, texture, true);
+		load->Wait();
+		drain();
+		Require(load->GetResult() == texture && texture && texture->IsReady() &&
+			texture->GetWidth() == 1024 && texture->GetHeight() == 256 &&
+			texture->GetRHI()->GetExtent() == glm::ivec2(128, 32), "streamed texture must start at the preview");
+		load.Clear();
+		const auto slot = static_cast<uint32_t>(importer.GetTextureIndex(fixture.m_id));
+		const auto previewBytes = texture->GetRHI()->GetSize();
+		RHI::RHISceneProxyResource resource{};
+		auto shadow = TSharedPtr<RHI::RHIShadowCasterProxy>::Make();
+		shadow->m_meshes.Emplace();
+		shadow->m_meshes[0].m_baseColorSampler = slot;
+		resource.m_proxy.m_shadowCaster = shadow;
+		RHI::RHISceneInstanceRecord record{};
+		CSMLightState cached{};
+		cached.m_lightMatrix = glm::mat4(1.0f);
+		cached.m_submissionToken = RHI::RHISubmissionCompletionTokenPtr::Make();
+		cached.m_submissionToken->Complete(true);
+		cached.m_payloadCompletionToken = cached.m_submissionToken;
+		cached.CaptureTextureSamplers({ RHI::RHIVisibleShadowCaster({}, record, resource) });
+		auto reused = [&]()
+			{
+				return cached.CanReuse(0, cached.m_shadowType, cached.m_lightMatrix, 0, 0, {}, Math::Frustum{});
+			};
+		TextureFixture unrelated(workspace, "UnrelatedToShadows");
+		TexturePtr other;
+		Require(importer.LoadTexture_Immediate(unrelated.m_id, other) && reused(),
+			"publishing an unrelated image must preserve the cached shadow");
+		other.Clear();
+		Require(importer.UnloadAssetForce(unrelated.m_id) && reused(),
+			"unloading an unrelated image must preserve the cached shadow");
+		c.m_demand.Resize(slot + 1u);
+		auto step = [&](uint32_t pixels, double dt = 0.1)
+			{
+				c.m_time += dt;
+				c.m_demand[slot] = pixels;
+				c.m_bSampled = true;
+				importer.CollectGarbage();
+				drain();
+				const auto snapshot = importer.GetTextureSamplersSnapshot({ slot });
+				Require(importer.GetTextureIndex(fixture.m_id) == slot && texture->GetRHI() == snapshot.m_slots[0].m_texture,
+					"the GPU image must follow its original sampler slot");
+				return texture->GetRHI()->GetExtent().x;
+			};
+		Require(step(1024) == 128 && c.m_stats.m_pendingBytes > 0 && step(1024) == 256 &&
+			step(1024) == 512 && step(1024) == 1024 && c.m_stats.m_pending == 0,
+			"upgrades must finish before publication and advance exactly one level");
+		Require(c.m_stats.m_residentBytes > previewBytes && c.m_stats.m_promotions == 3,
+			"resident GPU memory must follow the actual allocation");
+		Require(!reused(), "a new alpha mask mip must invalidate the shadow that samples it");
+		// Exactly the cold preview and mip zero decode the original. The two
+		// intermediate levels must come from the on-disk mip chain.
+		decode.CheckWorker(2);
+		Require(step(0, 3.0) == 1024, "an invisible texture must stay warm when there is no pressure");
+		c.m_stats.m_budgetBytes = 256u << 10u;
+		c.m_stats.m_hysteresisBytes = 32u << 10u;
+		step(128);
+		Require(step(128) == 128 && c.m_stats.m_demotions == 1 && c.m_stats.m_residentBytes == previewBytes,
+			"memory pressure must trim visible texture detail and release the larger allocation");
+		RHI::RHISceneView shadowView;
+		shadowView.m_deltaTime = 3.0f;
+		shadowView.m_shadowTextureSamplers = cached.m_textureSamplers;
+		importer.UpdateStreamingDemand(shadowView);
+		importer.CollectGarbage();
+		Require(c.m_stats.m_shadowOnly == 1 && c.m_stats.m_visible == 0 && c.m_stats.m_shadowOnlyBytes == previewBytes &&
+			importer.GetTextureAssetBytes() == c.m_stats.m_pinnedBytes + previewBytes,
+			"shadow-only masks must be tracked separately and counted once in the asset budget");
+		Require(step(128) == 128 && c.m_stats.m_shadowOnly == 0 && c.m_stats.m_visible == 1,
+			"camera and shadow use must share a single image");
+		c.m_shadowDemand.Clear();
+		c.m_stats.m_budgetBytes = 1u;
+		c.m_stats.m_hysteresisBytes = 0;
+		step(0, 3.0);
+		Require(texture->GetRHI() == RHI::Renderer::GetDriver()->GetDefaultTexture() &&
+			c.m_stats.m_evictions == 1 && c.m_stats.m_residentBytes == 0,
+			"inactive textures must release the complete GPU image after the grace period");
+		c.m_stats.m_budgetBytes = 8u << 20u;
+		step(1024);
+		step(0);
+		Require(texture->GetRHI() == RHI::Renderer::GetDriver()->GetDefaultTexture() && c.m_stats.m_pending == 0,
+			"obsolete preview uploads must not be published");
+		step(1024);
+		Require(step(1024) == 128, "reappearing objects must load their preview again");
+		decode.CheckWorker(2);
+		fixture.Write(0, 255, 512, 128);
+		importer.OnUpdateAssetInfo(fixture.m_info, true);
+		auto reload = importer.GetLoadPromise(fixture.m_id);
+		Require(bool(reload), "source change must schedule a replacement");
+		reload->Wait();
+		drain();
+		Require(reload->GetResult() == texture && texture->GetWidth() == 512 && step(1024) == 128,
+			"a new revision must discard the previous in-flight mip and rebuild the preview");
+		reload.Clear();
+		decode.CheckWorker(3);
+		TexturePtr direct;
+		Require(importer.LoadTexture_Immediate(fixture.m_id, direct) && direct == texture,
+			"direct consumers must be able to pin the source image");
+		drain();
+		Require(step(0, 3.0) == 512 && importer.GetStreamingStats().m_resident == 0,
+			"direct bindings must supersede an in-flight refinement");
+		Require(importer.GetStreamingStats().m_pinnedBytes >= texture->GetRHI()->GetSize(),
+			"direct bindings must still count against the texture budget");
+		direct.Clear();
+		texture.Clear();
+		Require(importer.UnloadAssetForce(fixture.m_id), "pinned texture must still support strict unload");
+		std::cout << "Texture streaming GPU preview, refinement, budget, eviction, restoration and direct binding passed\n";
+	}
 
 	void TestLinearHeightPrecision(const std::filesystem::path& workspace)
 	{
@@ -1064,6 +1202,7 @@ namespace Sailor::Tests
 		}
 		run("Pending CPU request", [&]() { TestPendingCpuRequest(workspace); });
 		run("Linear height precision", [&]() { TestLinearHeightPrecision(workspace); });
+		run("Texture streaming", [&]() { TestTextureStreaming(workspace); });
 		run("CPU-only cache", [&]() { TestCpuOnlyCache(workspace); });
 		run("CPU source changed during decode", [&]() { TestCpuOnlySourceChangesDuringDecode(workspace); });
 		run("Reload ordering", [&]() { TestReloadOrdering(workspace, false); });

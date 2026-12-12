@@ -41,7 +41,7 @@ namespace Sailor::Tests
 			m_info = registry->GetAssetInfoPtr<TextureAssetInfoPtr>(m_id);
 		}
 
-		void Write(uint8_t red, uint8_t blue, uint16_t width = 1)
+		void Write(uint8_t red, uint8_t blue, uint16_t width = 1, uint16_t height = 1)
 		{
 			const bool existed = std::filesystem::exists(m_path);
 			const auto previousTime = existed ? std::filesystem::last_write_time(m_path) :
@@ -50,12 +50,13 @@ namespace Sailor::Tests
 			header[2] = 2;
 			header[12] = static_cast<uint8_t>(width);
 			header[13] = static_cast<uint8_t>(width >> 8);
-			header[14] = 1;
+			header[14] = static_cast<uint8_t>(height);
+			header[15] = static_cast<uint8_t>(height >> 8);
 			header[16] = 24;
 			const std::array<uint8_t, 3> pixel{ blue, 0, red };
 			std::ofstream output(m_path, std::ios::binary);
 			output.write(reinterpret_cast<const char*>(header.data()), header.size());
-			for (uint16_t i = 0; i < width; ++i)
+			for (size_t i = 0; i < size_t(width) * height; ++i)
 			{
 				output.write(reinterpret_cast<const char*>(pixel.data()), pixel.size());
 			}

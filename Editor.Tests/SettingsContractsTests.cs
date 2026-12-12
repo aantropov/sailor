@@ -6,6 +6,73 @@ namespace SailorEditor.Editor.Tests;
 
 public class SettingsContractsTests
 {
+    [Fact]
+    public void TextureStreamingBudgetIsOptionalAndRoundTripsPerQuality()
+    {
+        var defaults = GraphicsSettingsDefaults.Project;
+        var high = defaults.Graphics.Presets.High;
+        Assert.Equal(0, high.TextureStreamingBudgetMiB);
+        Assert.Equal(64, high.TextureStreamingHysteresisMiB);
+        var draft = GraphicsQualityPresetDraft.FromSettings(high) with
+        {
+            TextureStreamingBudgetMiB = "768",
+            TextureStreamingHysteresisMiB = "128"
+        };
+        var issues = new List<GraphicsSettingsValidationIssue>();
+        Assert.True(draft.TryBuild(GraphicsQualityLevel.High, out var updated, issues));
+        var project = defaults with
+        {
+            Graphics = defaults.Graphics with
+            {
+                Presets = defaults.Graphics.Presets.With(GraphicsQualityLevel.High, updated)
+            }
+        };
+        var diagnostics = new List<string>();
+        var yaml = GraphicsSettingsYamlCodec.SerializeProject(project);
+        var presets = GraphicsSettingsYamlCodec.ParseProject(yaml, diagnostics, "streaming").Graphics.Presets;
+        Assert.Empty(diagnostics);
+        Assert.Equal(768, presets.High.TextureStreamingBudgetMiB);
+        Assert.Equal(128, presets.High.TextureStreamingHysteresisMiB);
+        Assert.Equal(0, presets.Low.TextureStreamingBudgetMiB);
+
+        var legacy = string.Join("\n", yaml.Split('\n').Where(line => !line.Contains("textureStreaming")));
+        var original = GraphicsSettingsYamlCodec.ParseProject(legacy, diagnostics, "legacy").Graphics.Presets.High;
+        Assert.Empty(diagnostics);
+        Assert.Equal(0, original.TextureStreamingBudgetMiB);
+        Assert.Equal(64, original.TextureStreamingHysteresisMiB);
+
+        var small = string.Join("\n", yaml.Split('\n').Where(line => !line.Contains("textureStreamingHysteresisMiB")))
+            .Replace("textureStreamingBudgetMiB: 768", "textureStreamingBudgetMiB: 32");
+        var tiny = GraphicsSettingsYamlCodec.ParseProject(small, diagnostics, "small").Graphics.Presets.High;
+        Assert.Empty(diagnostics);
+        Assert.Equal(32, tiny.TextureStreamingBudgetMiB);
+        Assert.Equal(0, tiny.TextureStreamingHysteresisMiB);
+    }
+
+    [Theory]
+    [InlineData(-1, 10, "textureStreamingBudgetMiB")]
+    [InlineData(65537, 0, "textureStreamingBudgetMiB")]
+    [InlineData(256, -1, "textureStreamingHysteresisMiB")]
+    [InlineData(1024, 1024, "textureStreamingHysteresisMiB")]
+    [InlineData(0, 65536, "textureStreamingHysteresisMiB")]
+    public void InvalidTextureStreamingSettingsReportTheField(int budget, int hysteresis, string field)
+    {
+        var defaults = GraphicsSettingsDefaults.Project;
+        var preset = defaults.Graphics.Presets.High with
+        {
+            TextureStreamingBudgetMiB = budget,
+            TextureStreamingHysteresisMiB = hysteresis
+        };
+        var result = GraphicsSettingsValidator.Validate(defaults with
+        {
+            Graphics = defaults.Graphics with
+            {
+                Presets = defaults.Graphics.Presets.With(GraphicsQualityLevel.High, preset)
+            }
+        });
+        Assert.Contains(result.Issues, issue => issue.Path == $"graphics.presets.High.{field}");
+    }
+
     [Theory]
     [InlineData(GraphicsQualityLevel.High)]
     [InlineData(GraphicsQualityLevel.Medium)]

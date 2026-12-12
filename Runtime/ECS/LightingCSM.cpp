@@ -4,6 +4,7 @@
 #include "ECS/LightingECSInternal.h"
 #include "FrameGraph/ShadowPrepassNode.h"
 #include "RHI/DebugContext.h"
+#include "RHI/Material.h"
 #include "RHI/RenderTarget.h"
 #include "RHI/SceneView.h"
 #include "Settings/GraphicsSettings.h"
@@ -16,6 +17,65 @@
 using namespace Sailor;
 using namespace Sailor::LightingECSInternal;
 using namespace Sailor::Tasks;
+
+namespace
+{
+	void AppendShadowSamplers(const TVector<RHI::RHIVisibleShadowCaster>& casters, TVector<uint32_t>& samplers)
+	{
+		for (const auto& caster : casters)
+		{
+			if (const auto* shadow = caster.GetSource())
+			{
+				for (const auto& mesh : shadow->m_meshes)
+				{
+					if (mesh.m_customDepthShader)
+					{
+						samplers.AddRange(mesh.m_materialTextureSamplers);
+					}
+					else if (mesh.m_baseColorSampler)
+					{
+						samplers.Add(mesh.m_baseColorSampler);
+					}
+				}
+			}
+			for (const auto& group : caster.m_resource->m_proxy.m_instancedGroups)
+			{
+				if (!group.m_bCastShadows)
+				{
+					continue;
+				}
+				for (size_t i = 0; i < group.m_materials.Num(); ++i)
+				{
+					if (group.m_materials[i] && group.m_materials[i]->GetRenderState().IsRequiredCustomDepthShader() &&
+						i < group.m_materialTextureSamplers.Num())
+					{
+						samplers.AddRange(group.m_materialTextureSamplers[i]);
+					}
+					else if (i < group.m_renderQueueTags.Num() && group.m_renderQueueTags[i] == "Masked"_h.GetHash() &&
+						i < group.m_baseColorSamplers.Num() && group.m_baseColorSamplers[i])
+					{
+						samplers.Add(group.m_baseColorSamplers[i]);
+					}
+				}
+			}
+		}
+	}
+}
+
+void CSMLightState::CaptureTextureSamplers(const TVector<RHI::RHIVisibleShadowCaster>& casters)
+{
+	m_textureSamplers.Clear(false);
+	const auto* textures = App::GetSubmodule<TextureImporter>();
+	if (textures && textures->IsStreamingEnabled())
+	{
+		AppendShadowSamplers(casters, m_textureSamplers);
+		if (!m_textureSamplers.IsEmpty())
+		{
+			RHI::NormalizeTextureSamplers(m_textureSamplers);
+			m_textureRevision = textures->CalculateTextureSamplersRevision(m_textureSamplers);
+		}
+	}
+}
 
 bool CSMLightState::CanReuse(uint32_t componentIndex,
 	RHI::EShadowType shadowType,
@@ -49,6 +109,14 @@ bool CSMLightState::CanReuse(uint32_t componentIndex,
 	if (m_bContainsAnimatedCasters && m_animationRevision != animationRevision)
 	{
 		return false;
+	}
+	if (!m_textureSamplers.IsEmpty())
+	{
+		const auto* textures = App::GetSubmodule<TextureImporter>();
+		if (!textures || m_textureRevision != textures->CalculateTextureSamplersRevision(m_textureSamplers))
+		{
+			return false;
+		}
 	}
 	if (!bCachedCastersOnly && m_sceneRevision == sceneRevision)
 	{
@@ -195,9 +263,10 @@ void LightingECS::PrepareCSMPasses(const RHI::RHISceneViewPtr& sceneView,
 
 	const auto& projections = m_shadows.m_cascadeProjectionScratch;
 	size_t resourceRevision = Material::GetGlobalContentRevision();
+	const auto* textures = App::GetSubmodule<TextureImporter>();
 	if (bPersistentView)
 	{
-		if (const auto textures = App::GetSubmodule<TextureImporter>())
+		if (textures && !textures->IsStreamingEnabled())
 		{
 			HashCombine(resourceRevision, textures->GetTextureSamplersSnapshot({}).m_descriptorRevision);
 		}
@@ -380,6 +449,7 @@ void LightingECS::PrepareCSMPasses(const RHI::RHISceneViewPtr& sceneView,
 			snapshot.m_sceneRevision = sceneView->m_shadowCastersRevision;
 			snapshot.m_animationRevision = sceneView->m_animationRevision;
 			snapshot.m_resourceRevision = resourceRevision;
+			snapshot.CaptureTextureSamplers(cachedPass.m_meshList);
 			snapshot.m_casterSceneVersions = casterSceneVersions;
 			snapshot.m_cachedDepthAttachment = cachedDepth;
 			snapshot.m_bContainsDynamicCasters = bDrawAllCasters &&
@@ -405,6 +475,7 @@ void LightingECS::PrepareCSMPasses(const RHI::RHISceneViewPtr& sceneView,
 			snapshot.m_payloadCompletionToken = cachedPass.m_payloadCompletionToken;
 			outUpdateShadowMaps.Add(std::move(cachedPass));
 		}
+		sceneView->m_shadowTextureSamplers.AddRange(snapshot.m_textureSamplers);
 		if (!bRetainLodAnchor)
 		{
 			snapshot.m_lodCameraRevision = lodCameraRevision;
@@ -418,6 +489,10 @@ void LightingECS::PrepareCSMPasses(const RHI::RHISceneViewPtr& sceneView,
 
 		if (bSplit)
 		{
+			if (textures && textures->IsStreamingEnabled())
+			{
+				AppendShadowSamplers(composite.m_meshList, sceneView->m_shadowTextureSamplers);
+			}
 			initPass(composite);
 			composite.m_shadowMap = overlay.m_composite;
 			composite.m_shadowBaseColor = cacheColor;

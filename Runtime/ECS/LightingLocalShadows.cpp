@@ -706,6 +706,7 @@ void LightingECS::PrepareLocalShadowPasses(const RHI::RHISceneViewPtr& sceneView
 					cachedState.m_sceneRevision = sceneView->m_shadowCastersRevision;
 					cachedState.m_animationRevision = sceneView->m_animationRevision;
 					cachedState.m_casterSceneVersions = casterSceneVersions;
+					sceneView->m_shadowTextureSamplers.AddRange(cachedState.m_textureSamplers);
 					continue;
 				}
 
@@ -725,6 +726,8 @@ void LightingECS::PrepareLocalShadowPasses(const RHI::RHISceneViewPtr& sceneView
 				snapshot.m_sceneRevision = sceneView->m_shadowCastersRevision;
 				snapshot.m_animationRevision = sceneView->m_animationRevision;
 				snapshot.m_resourceRevision = allocation.m_revision;
+				snapshot.CaptureTextureSamplers(shadowPass.m_meshList);
+				sceneView->m_shadowTextureSamplers.AddRange(snapshot.m_textureSamplers);
 				snapshot.m_casterSceneVersions = casterSceneVersions;
 				ResolveShadowCasterUpdatePolicy(
 					shadowPass.m_meshList, snapshot.m_bContainsDynamicCasters, snapshot.m_bContainsAnimatedCasters,

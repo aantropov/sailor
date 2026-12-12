@@ -102,15 +102,18 @@ void Material::UpdateRenderMetadata()
 	{
 		if (baseColor && *baseColor)
 			metadata.m_baseColorSampler = static_cast<uint32_t>(textures->GetTextureIndex((*baseColor)->GetFileId()));
-#if defined(__APPLE__)
-		for (const auto& sampler : m_samplers)
-			metadata.m_textureSamplers.Add(sampler.m_second ?
-				static_cast<uint32_t>(textures->GetTextureIndex(sampler.m_second->GetFileId())) : 0u);
+#if !defined(__APPLE__)
+		if (textures->IsStreamingEnabled())
 #endif
+		{
+			for (const auto& sampler : m_samplers)
+			{
+				metadata.m_textureSamplers.Add(sampler.m_second ?
+					static_cast<uint32_t>(textures->GetTextureIndex(sampler.m_second->GetFileId())) : 0u);
+			}
+			RHI::NormalizeTextureSamplers(metadata.m_textureSamplers);
+		}
 	}
-#if defined(__APPLE__)
-	RHI::NormalizeTextureSamplers(metadata.m_textureSamplers);
-#endif
 	m_renderMetadata = std::move(metadata);
 }
 
@@ -868,7 +871,7 @@ Tasks::TaskPtr<MaterialPtr> MaterialImporter::CreateMaterialTask(
 		{
 			TexturePtr texture;
 			samplers.Emplace(sampler.m_first,
-				App::GetSubmodule<TextureImporter>()->LoadTexture(*sampler.m_second, texture));
+				App::GetSubmodule<TextureImporter>()->LoadTexture(*sampler.m_second, texture, !bTransient));
 		}
 	}
 	const std::string filename = bTransient ? "Transient material preview" :
@@ -946,6 +949,15 @@ Tasks::TaskPtr<MaterialPtr> MaterialImporter::CreateMaterialTask(
 				for (auto& source : material->m_reloadSources)
 				{
 					source->AddHotReloadDependentObject(material);
+				}
+				// Named sampler2D bindings retain an image instead of looking up a global slot.
+				for (const auto& sampler : material->m_samplers)
+				{
+					if (sampler.m_second->IsStreamed() && material->m_commonShaderBindings->HasBinding(sampler.m_first))
+					{
+						TexturePtr pinned;
+						App::GetSubmodule<TextureImporter>()->LoadTexture(sampler.m_second->GetFileId(), pinned);
+					}
 				}
 			}
 			if (bHotReload)

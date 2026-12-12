@@ -1,5 +1,6 @@
 #include "RenderStats.h"
 #include "Engine/World.h"
+#include "AssetRegistry/Texture/TextureImporter.h"
 #include "ECS/LightingECS.h"
 #include "RHI/Renderer.h"
 #include "Settings/GraphicsSettings.h"
@@ -57,6 +58,24 @@ namespace
 				globalIlluminationFlightSlot);
 		}
 
+		char textures[320]{};
+		if (const auto* importer = App::GetSubmodule<TextureImporter>(); importer && importer->IsStreamingEnabled())
+		{
+			const auto s = importer->GetStreamingStats();
+			std::snprintf(textures, sizeof(textures),
+				"Texture assets %.1f / %.0f MiB\n  Pinned %.1f MiB, hysteresis %.0f MiB"
+				"\n  Upload %.1f MiB, retiring %.1f MiB\n  Visible %u, resident %u, evicted %u"
+				"\n  Shadow masks only %u (%.1f MiB)",
+				(s.m_residentBytes + s.m_pinnedBytes) * BytesToMb, s.m_budgetBytes * BytesToMb,
+				s.m_pinnedBytes * BytesToMb, s.m_hysteresisBytes * BytesToMb,
+				s.m_pendingBytes * BytesToMb, s.m_retiringBytes * BytesToMb, s.m_visible, s.m_resident, s.m_evictions,
+				s.m_shadowOnly, s.m_shadowOnlyBytes * BytesToMb);
+		}
+		else
+		{
+			std::snprintf(textures, sizeof(textures), "Texture assets %.1f MiB",
+				stats.m_texturesMemoryUsage.load(std::memory_order_relaxed) * BytesToMb);
+		}
 		char text[2048];
 		const char* globalIlluminationStatus =
 			!globalIlluminationStats.m_bEnabled ||
@@ -73,12 +92,12 @@ namespace
 			text,
 			sizeof(text),
 			"CPU %u FPS\nRender %u FPS\nPresent %u /s\nBatches %u\nInstances %u\n"
-			"Shadows %.1f / %.0f MB\n  CSM %.1f MB\n  Local %.1f MB\n"
+			"Shadows %.1f / %.0f MiB\n  CSM %.1f MiB\n  Local %.1f MiB\n"
 			"GI %s (%.*s) rev %llu flight %s\n"
 			"  States %u / %u, bricks %u / %u, probes %u\n"
 			"  CPU payload %.2f MB, GPU/flight %.2f MB\n"
 			"  Copy %.1f KB, upload %.1f KB\n"
-			"GPU memory\n  Materials %.1f MB\n  Textures %.1f MB\n  Meshes %.1f MB\n  General %.1f MB%s%s",
+			"GPU memory\n  Materials %.1f MiB\n  Meshes %.1f MiB\n  General %.1f MiB\n%s%s%s",
 			cpuFps,
 			renderFps,
 			presentFps,
@@ -103,9 +122,9 @@ namespace
 			globalIlluminationStats.m_copiedCpuBytes * BytesToKb,
 			globalIlluminationStats.m_uploadedGpuBytes * BytesToKb,
 			stats.m_materialsMemoryUsage.load(std::memory_order_relaxed) * BytesToMb,
-			stats.m_texturesMemoryUsage.load(std::memory_order_relaxed) * BytesToMb,
 			stats.m_meshesMemoryUsage.load(std::memory_order_relaxed) * BytesToMb,
 			stats.m_generalMemoryUsage.load(std::memory_order_relaxed) * BytesToMb,
+			textures,
 			gpuQueryText && gpuQueryText[0] != '\0' ? "\n" : "",
 			gpuQueryText ? gpuQueryText : "");
 

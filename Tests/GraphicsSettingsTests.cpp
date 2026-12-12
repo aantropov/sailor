@@ -29,7 +29,8 @@ namespace
 			return std::tie(p.m_resolutionFactor, p.m_fpsCap, p.m_msaaSamples, p.m_shadowQuality,
 				p.m_shadowBias, p.m_shadowDistance, p.m_distantShadowDistance, p.m_shadowCascadeCount, p.m_shadowCascadeResolutions,
 				p.m_bSupportSoftShadows, p.m_cloudsResolutionMultiplier, p.m_bCloudsDithering,
-				p.m_skyResolution, p.m_vegetationInstanceBudget, p.m_lodBias, p.m_bEnableGlobalIllumination,
+				p.m_skyResolution, p.m_textureStreamingBudgetMiB, p.m_textureStreamingHysteresisMiB,
+				p.m_vegetationInstanceBudget, p.m_lodBias, p.m_bEnableGlobalIllumination,
 				p.m_maxGiProbeStatesPerSnapshot, p.m_runtimeGIProbes);
 		};
 		Require(values(actual) == values(expected), "every profile value, including RuntimeGI, must be preserved");
@@ -280,6 +281,10 @@ graphics:
 			Case{ "vegetationInstanceBudget", "1048577" },
 			Case{ "vegetationInstanceBudget", "{}" },
 			Case{ "vegetationInstanceBudget", "'1x'" },
+			Case{ "textureStreamingBudgetMiB", "65537" },
+			Case{ "textureStreamingBudgetMiB", "-1" },
+			Case{ "textureStreamingHysteresisMiB", "65536" },
+			Case{ "textureStreamingHysteresisMiB", "'1x'" },
 			Case{ "maxGiProbeStatesPerSnapshot", "17" } })
 		{
 			auto document = ProjectDocument();
@@ -317,10 +322,26 @@ graphics:
 		auto signedValue = ProjectDocument();
 		signedValue["graphics"]["presets"]["High"]["lodBias"] = "+2";
 		signedValue["graphics"]["presets"]["High"]["vegetationInstanceBudget"] = 0;
+		signedValue["graphics"]["presets"]["High"]["textureStreamingBudgetMiB"] = 768;
+		signedValue["graphics"]["presets"]["High"]["textureStreamingHysteresisMiB"] = 128;
 		const auto accepted = ParseProjectGraphicsSettings(YAML::Dump(signedValue));
 		Require(accepted.IsLoaded() && accepted.m_settings.GetProfile(EGraphicsQuality::High).m_lodBias == 2 &&
 			accepted.m_settings.GetProfile(EGraphicsQuality::High).m_vegetationInstanceBudget == 0,
 			"signed plus and a zero optional vegetation budget must remain legal");
+		const auto& profile = accepted.m_settings.GetProfile(EGraphicsQuality::High);
+		Require(profile.m_textureStreamingBudgetMiB == 768 && profile.m_textureStreamingHysteresisMiB == 128 &&
+			accepted.m_settings.GetProfile(EGraphicsQuality::VeryLow).m_textureStreamingBudgetMiB == 0,
+			"texture streaming must be opt-in per quality level");
+		CheckProfile(YAML::Node(profile).as<GraphicsQualityProfile>(), profile);
+		signedValue["graphics"]["presets"]["High"]["textureStreamingHysteresisMiB"] = 768;
+		Require(!ParseProjectGraphicsSettings(YAML::Dump(signedValue)).IsLoaded(),
+			"hysteresis must leave a positive working set");
+		auto small = signedValue["graphics"]["presets"]["High"];
+		small["textureStreamingBudgetMiB"] = 32;
+		small.remove("textureStreamingHysteresisMiB");
+		const auto smallBudget = ParseProjectGraphicsSettings(YAML::Dump(signedValue));
+		Require(smallBudget.IsLoaded() && smallBudget.m_settings.GetProfile(EGraphicsQuality::High).m_textureStreamingHysteresisMiB == 0,
+			"an omitted hysteresis must not invalidate small budgets");
 		std::cout << "GraphicsSettings profile validation and atomic publication passed\n";
 	}
 

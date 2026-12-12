@@ -51,6 +51,8 @@ public sealed record GraphicsQualityPresetDraft(
     string CloudsResolutionMultiplier,
     bool CloudsDithering,
     string SkyResolution,
+    string TextureStreamingBudgetMiB,
+    string TextureStreamingHysteresisMiB,
     string VegetationInstanceBudget,
     string LodBias,
     bool EnableGlobalIllumination,
@@ -74,6 +76,8 @@ public sealed record GraphicsQualityPresetDraft(
             FormatDouble(settings.CloudsResolutionMultiplier),
             settings.CloudsDithering,
             settings.SkyResolution.ToString(CultureInfo.InvariantCulture),
+            settings.TextureStreamingBudgetMiB.ToString(CultureInfo.InvariantCulture),
+            settings.TextureStreamingHysteresisMiB.ToString(CultureInfo.InvariantCulture),
             settings.VegetationInstanceBudget.ToString(CultureInfo.InvariantCulture),
             settings.LodBias.ToString(CultureInfo.InvariantCulture),
             settings.EnableGlobalIllumination,
@@ -143,6 +147,10 @@ public sealed record GraphicsQualityPresetDraft(
             "Sky resolution",
             issues,
             out var skyResolution);
+        valid &= TryParseInt(TextureStreamingBudgetMiB, $"{path}.textureStreamingBudgetMiB",
+            "Texture budget in MiB", issues, out var textureBudget);
+        valid &= TryParseInt(TextureStreamingHysteresisMiB, $"{path}.textureStreamingHysteresisMiB",
+            "Texture budget hysteresis", issues, out var textureHysteresis);
         valid &= TryParseInt(
             VegetationInstanceBudget,
             $"{path}.vegetationInstanceBudget",
@@ -195,6 +203,8 @@ public sealed record GraphicsQualityPresetDraft(
             CloudsResolutionMultiplier = cloudsResolutionMultiplier,
             CloudsDithering = CloudsDithering,
             SkyResolution = skyResolution,
+            TextureStreamingBudgetMiB = textureBudget,
+            TextureStreamingHysteresisMiB = textureHysteresis,
             VegetationInstanceBudget = vegetationInstanceBudget,
             LodBias = lodBias,
             EnableGlobalIllumination = EnableGlobalIllumination,

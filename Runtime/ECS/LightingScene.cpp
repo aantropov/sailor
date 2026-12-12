@@ -39,6 +39,7 @@ void LightingECS::FillLightingData(RHI::RHISceneViewPtr& sceneView, uint32_t sha
 		App::GetActiveGraphicsSettings().m_shadowCascadeCount, 1u, NumCascades);
 	const size_t numCameras = sceneView->m_cameraTransforms.Num();
 	sceneView->m_shadowMapsToUpdate.Resize(numCameras);
+	sceneView->m_shadowTextureSamplers.Clear(false);
 	sceneView->m_shadowMapsToBlit.Resize(numCameras);
 	sceneView->m_shadowIndices.Resize(numCameras);
 	sceneView->m_shadowAtlasTiles.Resize(numCameras);
