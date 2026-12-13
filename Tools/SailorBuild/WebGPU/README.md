@@ -70,7 +70,8 @@ A click or key press may be needed for sound.
   `.cpp` sources into `SailorWeb.wasm`. Project types register through the same
   workspace module API used by desktop builds. The player ticks the engine
   world with keyboard and pointer input and reads the camera, transforms,
-  lights and sky parameters after each tick.
+  lights and sky parameters after each tick. When a browser declines pointer
+  lock, a held pointer still supplies relative motion during a drag.
 - A camera with a `RenderImGui` pass draws project widgets after tonemapping.
   The game uses its normal ImGui calls in `Tick`. The browser sends keyboard,
   text and pointer events through Sailor input and scales the widget positions
@@ -205,8 +206,9 @@ node Tests/Fixtures/WebGPU/Smoke.mjs "$test_tools/runtime"
 WEBGPU_BROWSER=webkit node Tests/Fixtures/WebGPU/Smoke.mjs "$test_tools/runtime"
 ```
 
-The test compiles the example workspace, edits its ImGui title and rotates
-the mesh after a HiDPI resize. It samples two material textures, verifies the
+The test compiles the example workspace, checks the render and display
+sizes after a HiDPI resize, rotates the mesh with pointer lock denied and
+edits its ImGui title. It samples two material textures, verifies the
 depth of a box through a custom camera pass, checks the order of fog, near
 depth of field and film tonemapping, and checks changed pixels after
 editing GLSL while keeping the WASM binary identical. It links the base shader

@@ -58,27 +58,65 @@ function bindInput(game) {
     };
     listen(window, "keydown", key);
     listen(window, "keyup", key);
-    listen(window, "blur", () => game._SailorFocus(false));
+    let pointer, previousX, previousY;
+    let capture = false;
+    game.isMouseCaptured = () => capture && (document.pointerLockElement === canvas ||
+        pointer !== undefined && canvas.hasPointerCapture(pointer));
+    game.captureMouse = async value => {
+        capture = value;
+        if (capture)
+        {
+            // Tick runs after the press. WebKit may deny pointer lock outside
+            // a gesture, but pointer capture still lets the user drag.
+            try
+            {
+                await canvas.requestPointerLock?.();
+            }
+            catch
+            {
+                // Continue with the captured pointer's client coordinates.
+            }
+        }
+        if (!capture && document.pointerLockElement === canvas)
+        {
+            document.exitPointerLock();
+        }
+    };
+    const reset = () => {
+        pointer = previousX = previousY = undefined;
+        game.captureMouse(false);
+        game._SailorFocus(false);
+    };
+    run.signal.addEventListener("abort", () => game.captureMouse(false), { once: true });
+    listen(window, "blur", reset);
     listen(window, "focus", () => game._SailorFocus(true));
     const mouse = event => {
         const bounds = canvas.getBoundingClientRect();
         const x = canvas.width / bounds.width, y = canvas.height / bounds.height;
+        const locked = document.pointerLockElement === canvas;
+        const move = event.type === "pointermove";
+        const dx = locked ? event.movementX : event.clientX - previousX;
+        const dy = locked ? event.movementY : event.clientY - previousY;
+        previousX = event.clientX;
+        previousY = event.clientY;
         game._SailorMouse((event.clientX - bounds.left) * x, (event.clientY - bounds.top) * y,
-            event.movementX * x || 0, event.movementY * y || 0, -event.deltaY / 100 || 0);
+            move && dx || 0, move && dy || 0, -event.deltaY / 100 || 0);
     };
     listen(canvas, "pointermove", mouse);
     listen(canvas, "pointerdown", event => {
         canvas.focus();
-        canvas.setPointerCapture(event.pointerId);
+        pointer = event.pointerId;
+        canvas.setPointerCapture(pointer);
         mouse(event);
         game._SailorButton([0, 2, 1][event.button] ?? 3, true);
     });
     listen(canvas, "pointerup", event => {
         mouse(event);
         game._SailorButton([0, 2, 1][event.button] ?? 3, false);
+        pointer = undefined;
     });
     listen(canvas, "pointercancel", () => {
-        game._SailorFocus(false);
+        reset();
         if (document.hasFocus())
         {
             game._SailorFocus(true);
@@ -226,6 +264,7 @@ async function start() {
     }
     game.HEAPU8.set(new Uint8Array(scene), pointer);
     game.HEAPU8.set(new Uint8Array(assets), packed);
+    bindInput(game);
     const objects = game._SailorStart(pointer, scene.byteLength, canvas.width, canvas.height, packed, assets.byteLength);
     game._free(packed);
     game._free(pointer);
@@ -233,7 +272,6 @@ async function start() {
     {
         throw new Error(diagnostic || "The scene does not match the build.");
     }
-    bindInput(game);
     const audio = prepareAudio(manifest.audio);
     const interval = manifest.graphics.fpsCap > 0 ? 1000 / manifest.graphics.fpsCap : 0;
     let previous, elapsed = 0, nextFrame = 0;

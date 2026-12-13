@@ -579,6 +579,10 @@ extern "C" EMSCRIPTEN_KEEPALIVE void SailorCharacter(uint32_t character)
 
 extern "C" EMSCRIPTEN_KEEPALIVE void SailorButton(uint32_t button, bool down)
 {
+	if (down)
+	{
+		App::GetMainWindow()->ConsumeMouseDelta();
+	}
 	const auto cursor = Win32::GlobalInput::GetInputState().GetCursorPos();
 	Win32::GlobalInput::ApplyEvent({ .m_type = Platform::InputEvent::Type::MouseButton,
 		.m_x = float(cursor.x), .m_y = float(cursor.y), .m_button = int(button), .m_bIsPressed = down });

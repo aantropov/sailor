@@ -67,16 +67,13 @@ namespace Sailor::Web
 		void ProcessSystemMessages() override {}
 		void RequestMouseCapture(bool value) override
 		{
-			if (value)
+			EM_ASM({ Module.captureMouse?.(!!$0); }, value);
+			if (!value)
 			{
-				emscripten_request_pointerlock("#sailor", true);
-			}
-			else
-			{
-				emscripten_exit_pointerlock();
+				m_mouseDelta = glm::vec2(0);
 			}
 		}
-		bool IsMouseCaptured() const override { return EM_ASM_INT({ return document.pointerLockElement === Module.canvas; }); }
+		bool IsMouseCaptured() const override { return EM_ASM_INT({ return Module.isMouseCaptured?.() || false; }); }
 		glm::vec2 ConsumeMouseDelta() override { return std::exchange(m_mouseDelta, glm::vec2(0)); }
 		void AddMouseDelta(glm::vec2 value) { m_mouseDelta += value; }
 

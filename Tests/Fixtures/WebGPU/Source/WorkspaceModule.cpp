@@ -2,6 +2,7 @@
 #include "Components/MeshRendererComponent.h"
 #include "ECS/TransformECS.h"
 #include "Engine/GameObject.h"
+#include "Platform/Window.h"
 #include "Workspace/WorkspaceTypeRegistration.h"
 #include <cstdio>
 #include <imgui.h>
@@ -68,9 +69,20 @@ namespace WebProbe
 				ImGui::InputText("Label", m_label, sizeof(m_label));
 			}
 			ImGui::End();
-			if (m_rotating)
+			auto* window = App::GetMainWindowPlatform();
+			const bool dragging = GetWorld()->GetInput().IsButtonDown(VK_RBUTTON);
+			if (dragging != m_dragging)
 			{
-				m_angle += m_speed * dt;
+				m_dragging = dragging;
+				window->RequestMouseCapture(dragging);
+			}
+			if (dragging && window->IsMouseCaptured())
+			{
+				m_angle += window->ConsumeMouseDelta().x * 0.005f;
+			}
+			if (m_rotating || dragging)
+			{
+				m_angle += m_rotating ? m_speed * dt : 0.0f;
 				GetOwner()->GetTransformComponent().SetRotation(glm::angleAxis(m_angle, glm::vec3(0, 1, 0)));
 			}
 		}
@@ -80,6 +92,7 @@ namespace WebProbe
 		float m_speed = 1.0f;
 		float m_angle = 0.0f;
 		bool m_rotating = false;
+		bool m_dragging = false;
 	};
 }
 

@@ -466,6 +466,31 @@ async function verifyShaderCatalog(page) {
     console.log(Object.keys(jobs).length + " engine pipelines, " + count + " WebGPU stages");
 }
 
+async function pointerCoordinates(page) {
+    if (process.platform !== "darwin" || page.context().browser().browserType().name() !== "webkit")
+    {
+        return (x, y) => [x, y];
+    }
+    // Headless WebKit can apply the Mac's display scale around the offscreen
+    // window origin. Measure the transform so native events still hit the canvas.
+    await page.evaluate(() => {
+        window.positions = [];
+        const record = event => {
+            window.positions.push([event.clientX, event.clientY]);
+            event.stopPropagation();
+            if (window.positions.length === 2)
+            {
+                window.removeEventListener("pointerdown", record, true);
+            }
+        };
+        window.addEventListener("pointerdown", record, true);
+    });
+    await page.mouse.click(0, 0);
+    await page.mouse.click(300, 300);
+    const [[x0, y0], [x1, y1]] = await page.evaluate(() => window.positions);
+    return (x, y) => [(x - x0) * 300 / (x1 - x0), (y - y0) * 300 / (y1 - y0)];
+}
+
 async function verify(browser, directory, channel) {
     const preview = spawn("dotnet", [cli, "--preview", directory], { stdio: ["ignore", "pipe", "inherit"] });
     const exit = once(preview, "exit");
@@ -559,6 +584,9 @@ async function verify(browser, directory, channel) {
         if (channel === 0)
         {
             await page.addInitScript(() => {
+                HTMLCanvasElement.prototype.requestPointerLock = async () => {
+                    throw new DOMException("Pointer lock requires a user gesture.", "NotAllowedError");
+                };
                 const allocate = GPUDevice.prototype.createTexture;
                 GPUDevice.prototype.createTexture = function (descriptor) {
                     const image = allocate.call(this, descriptor);
@@ -675,25 +703,27 @@ async function verify(browser, directory, channel) {
         if (channel === 0)
         {
             assert.deepEqual(await sizes(), [[840, 1040], [436, 540], [436, 540]]);
+            const position = await pointerCoordinates(page);
+            await page.mouse.move(...position(220, 150));
+            await page.mouse.down({ button: "right" });
+            await present();
+            assert.equal(await page.evaluate(() => window.rotation), 0);
+            await page.mouse.move(...position(300, 150), { steps: 4 });
+            await page.waitForFunction(() => Math.abs(window.rotation) > .1);
+            await page.mouse.up({ button: "right" });
+            await present();
+            const dragged = await page.evaluate(() => window.rotation);
+            await page.mouse.move(...position(370, 190), { steps: 4 });
+            await present();
+            assert.equal(await page.evaluate(() => window.rotation), dragged);
+            console.log(browser.browserType().name(), "Capped scene, native UI and right drag without pointer lock.");
             const title = { clip: { x: 22, y: 17, width: 135, height: 17 } };
             const before = await page.screenshot(title);
-            const click = async (clientX, clientY) => {
-                if (process.platform !== "darwin" || browser.browserType().name() !== "webkit")
-                {
-                    return page.mouse.click(clientX, clientY);
-                }
-                // Headless WebKit on scaled Mac displays can offset native clicks by the offscreen window origin.
-                for (const type of ["pointermove", "pointerdown", "pointerup"])
-                {
-                    await page.locator("canvas").dispatchEvent(type, { clientX, clientY, pointerType: "mouse",
-                        pointerId: 1, button: 0, buttons: type === "pointerdown" ? 1 : 0, isPrimary: true });
-                }
-            };
-            await click(65, 107);
+            await page.mouse.click(...position(65, 107));
             await page.keyboard.type("Cube");
             await page.keyboard.press("Backspace");
-            await click(58, 55);
-            await page.waitForFunction(() => Math.abs(window.rotation) > .1);
+            await page.mouse.click(...position(58, 55));
+            await page.waitForFunction(before => Math.abs(window.rotation - before) > .1, dragged);
             assert.notDeepEqual(await page.screenshot(title), before);
             assert.deepEqual(errors, []);
             console.log(browser.browserType().name(), "C++ ImGui controls rotated the mesh after a HiDPI resize.");
