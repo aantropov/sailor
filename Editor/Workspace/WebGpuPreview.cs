@@ -29,7 +29,10 @@ internal sealed class WebGpuPreview : IDisposable
 
     public void Dispose()
     {
-        if (_stop.IsCancellationRequested) return;
+        if (_stop.IsCancellationRequested)
+        {
+            return;
+        }
         _stop.Cancel();
         _listener.Stop();
         _stop.Dispose();
@@ -45,7 +48,9 @@ internal sealed class WebGpuPreview : IDisposable
                 _ = ServeAsync(client, token);
             }
         }
-        catch (Exception) when (token.IsCancellationRequested) { }
+        catch (Exception) when (token.IsCancellationRequested)
+        {
+        }
     }
 
     async Task ServeAsync(TcpClient client, CancellationToken token)
@@ -60,9 +65,15 @@ internal sealed class WebGpuPreview : IDisposable
             var length = 0;
             while (bytes.AsSpan(0, length).IndexOf("\r\n\r\n"u8) < 0)
             {
-                if (length == bytes.Length) return;
+                if (length == bytes.Length)
+                {
+                    return;
+                }
                 var count = await stream.ReadAsync(bytes.AsMemory(length), timeout.Token).ConfigureAwait(false);
-                if (count == 0) return;
+                if (count == 0)
+                {
+                    return;
+                }
                 length += count;
             }
             var lines = Encoding.ASCII.GetString(bytes, 0, length).Split("\r\n\r\n", 2)[0].Split("\r\n");
@@ -88,7 +99,9 @@ internal sealed class WebGpuPreview : IDisposable
             }
         }
         catch (Exception error) when (error is OperationCanceledException or IOException or SocketException or
-            UnauthorizedAccessException or ArgumentException) { }
+            UnauthorizedAccessException or ArgumentException)
+        {
+        }
     }
 
     static string? ContentType(string name) => name switch

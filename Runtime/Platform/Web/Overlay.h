@@ -53,7 +53,10 @@ namespace Sailor::Web
 		{
 			ImGui::Render();
 			ImDrawData& data = *ImGui::GetDrawData();
-			if (!data.TotalIdxCount) return nullptr;
+			if (!data.TotalIdxCount)
+			{
+				return nullptr;
+			}
 			data.ScaleClipRects(data.FramebufferScale);
 
 			m_vertices.Clear(false);
@@ -63,7 +66,10 @@ namespace Sailor::Web
 			{
 				for (const auto& cmd : list->CmdBuffer)
 				{
-					if (cmd.UserCallback == ImDrawCallback_ResetRenderState) continue;
+					if (cmd.UserCallback == ImDrawCallback_ResetRenderState)
+					{
+						continue;
+					}
 					if (cmd.UserCallback || cmd.GetTexID() != ImGui::GetIO().Fonts->TexID)
 					{
 						throw std::runtime_error("WebGPU ImGui supports the font atlas and built-in widgets only.");
@@ -71,7 +77,10 @@ namespace Sailor::Web
 					const auto& clip = cmd.ClipRect;
 					const float x = std::max(0.0f, clip.x), y = std::max(0.0f, clip.y);
 					const float right = std::min(float(size.x), clip.z), bottom = std::min(float(size.y), clip.w);
-					if (x >= right || y >= bottom) continue;
+					if (x >= right || y >= bottom)
+					{
+						continue;
+					}
 					m_draws.Add(Draw{ cmd.ElemCount, cmd.IdxOffset + uint32_t(m_indices.Num()),
 						cmd.VtxOffset + uint32_t(m_vertices.Num()), uint32_t(x), uint32_t(y),
 						uint32_t(std::ceil(right)) - uint32_t(x), uint32_t(std::ceil(bottom)) - uint32_t(y) });
@@ -79,7 +88,10 @@ namespace Sailor::Web
 				m_vertices.AddRange(list->VtxBuffer.Data, list->VtxBuffer.Size);
 				m_indices.AddRange(list->IdxBuffer.Data, list->IdxBuffer.Size);
 			}
-			if (m_indices.Num() % 2) m_indices.Add(0); // WebGPU buffer writes are four-byte aligned.
+			if (m_indices.Num() % 2)
+			{
+				m_indices.Add(0); // WebGPU buffer writes are four-byte aligned.
+			}
 			m_frame.vertices = m_vertices.GetData();
 			m_frame.vertexBytes = m_vertices.Num() * sizeof(ImDrawVert);
 			m_frame.indices = m_indices.GetData();

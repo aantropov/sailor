@@ -35,7 +35,8 @@
     </main>
   </section>
   <script>
-    if (location.protocol === "file:") {
+    if (location.protocol === "file:")
+    {
       document.querySelector("p").textContent = "Use Build & Run or serve this folder on localhost or HTTPS.";
       document.querySelector("progress").hidden = true;
     }

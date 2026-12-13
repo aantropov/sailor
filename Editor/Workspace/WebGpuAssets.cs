@@ -221,7 +221,10 @@ internal sealed class WebGpuAssets(string output, string content, string engineC
         var tone = toneIndex >= 0 ? passes[toneIndex] : new Map();
         var options = Links(tone, "string");
         var defines = Defines(options);
-        if (defines.Length == 0) defines = ["AGX"];
+        if (defines.Length == 0)
+        {
+            defines = ["AGX"];
+        }
         AddProgram("tone", Find(options.GetValueOrDefault("shader", "Shaders/Tonemapping.shader")), defines);
         var uniforms = Uniforms(tone);
         uniforms.TryAdd("whitePoint", [11.2f, 11.2f, 11.2f, 0]);
@@ -237,17 +240,26 @@ internal sealed class WebGpuAssets(string output, string content, string engineC
         {
             var depth = Links(passes[scene], "renderTargets").GetValueOrDefault("sceneDepth");
             _sceneDepth = depth is "" or "~" or "null" ? null : depth;
-            if (_sceneDepth != null) needed.Add(_sceneDepth);
+            if (_sceneDepth != null)
+            {
+                needed.Add(_sceneDepth);
+            }
             needed.Add("g_AO");
             TracePasses(graph, passes.AsSpan(0, scene), needed, _screenPasses);
             needed.ExceptWith(["DepthBuffer", "HalfDepth", "g_AO"]);
         }
         int start = Array.FindLastIndex(passes, pass => Text(pass, "name") == "RenderScene") + 1;
         var post = inputs.Values.ToHashSet();
-        if (toneIndex > start) TracePasses(graph, passes.AsSpan(start, toneIndex - start), post, _postPasses);
+        if (toneIndex > start)
+        {
+            TracePasses(graph, passes.AsSpan(start, toneIndex - start), post, _postPasses);
+        }
         post.ExceptWith(["Main", "AverageLuminance"]);
         needed.UnionWith(post);
-        if (needed.Remove("LinearDepth")) AddProgram("linearize", Find("Shaders/LinearizeDepth.shader"));
+        if (needed.Remove("LinearDepth"))
+        {
+            AddProgram("linearize", Find("Shaders/LinearizeDepth.shader"));
+        }
         foreach (var name in needed)
         {
             _screenTextures[name] = Sampler(name) ?? throw new InvalidDataException($"Unresolved screen input {name}.");
@@ -280,9 +292,15 @@ internal sealed class WebGpuAssets(string output, string content, string engineC
         for (int i = passes.Length - 1; i >= 0; i--)
         {
             var pass = passes[i];
-            if (Text(pass, "name") != "PostProcess") continue;
+            if (Text(pass, "name") != "PostProcess")
+            {
+                continue;
+            }
             var inputs = Inputs(pass);
-            if (!inputs.Remove("color", out var target) || !needed.Remove(target)) continue;
+            if (!inputs.Remove("color", out var target) || !needed.Remove(target))
+            {
+                continue;
+            }
             needed.UnionWith(inputs.Values);
             var info = Items(graph, "renderTargets").Cast<Map>().FirstOrDefault(map => Text(map, "name") == target)
                 ?? throw new InvalidDataException($"Missing render target {target}.");
@@ -460,7 +478,10 @@ internal sealed class WebGpuAssets(string output, string content, string engineC
                 else
                 {
                     var options = defines.Append(variant).ToList();
-                    if (masked && supported.Contains("ALPHA_CUTOUT")) options.Add("ALPHA_CUTOUT");
+                    if (masked && supported.Contains("ALPHA_CUTOUT"))
+                    {
+                        options.Add("ALPHA_CUTOUT");
+                    }
                     AddProgram(shadow, shader, options.Distinct().ToArray());
                 }
             }
@@ -480,7 +501,10 @@ internal sealed class WebGpuAssets(string output, string content, string engineC
         foreach (var root in new[] { content, engineContent })
         {
             var path = WorkspacePathPolicy.ResolveOwnedPath(root, relative, "Shader dependency");
-            if (File.Exists(path)) return path;
+            if (File.Exists(path))
+            {
+                return path;
+            }
         }
         throw new InvalidDataException("Missing shader dependency " + relative);
     }
@@ -555,7 +579,10 @@ internal sealed class WebGpuAssets(string output, string content, string engineC
             var u = b.Uv - a.Uv;
             var v = c.Uv - a.Uv;
             var determinant = u.X * v.Y - u.Y * v.X;
-            if (Math.Abs(determinant) < 1e-10f) continue;
+            if (Math.Abs(determinant) < 1e-10f)
+            {
+                continue;
+            }
             var t = ((b.Position - a.Position) * v.Y - (c.Position - a.Position) * u.Y) / determinant;
             var b2 = ((c.Position - a.Position) * u.X - (b.Position - a.Position) * v.X) / determinant;
             for (int j = i; j < i + 3; ++j)
@@ -568,7 +595,10 @@ internal sealed class WebGpuAssets(string output, string content, string engineC
         for (int i = 0; i < vertices.Length; i++)
         {
             var n = vertices[i].Normal;
-            if (n.LengthSquared() < 1e-10f) n = Vector3.UnitY;
+            if (n.LengthSquared() < 1e-10f)
+            {
+                n = Vector3.UnitY;
+            }
             var t = tangent[i] - n * Vector3.Dot(tangent[i], n);
             if (t.LengthSquared() < 1e-10f)
             {
@@ -682,7 +712,10 @@ internal sealed class WebGpuAssets(string output, string content, string engineC
     static Guid? AssetId(YamlNode? node, string key)
     {
         var text = node is Map reference ? Text(reference, "fileId") : node?.ToString();
-        if (text is null or "" or "NullFileId" or "null" or "~") return null;
+        if (text is null or "" or "NullFileId" or "null" or "~")
+        {
+            return null;
+        }
         if (!Guid.TryParse(text, out var id))
         {
             throw new InvalidDataException($"Invalid asset ID for {key}. Expected a GUID, got '{text}'.");

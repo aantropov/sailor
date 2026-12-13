@@ -76,7 +76,10 @@ internal static class WebGpuBuild
         {
             var matches = Directory.EnumerateFiles(workspace).Where(file =>
                 Path.GetExtension(file).Equals(".sailor", StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
-            if (matches.Length == 0) return null;
+            if (matches.Length == 0)
+            {
+                return null;
+            }
             if (matches.Length != 1)
             {
                 throw new InvalidDataException("Multiple .sailor manifests found. Name the active one workspace.sailor.");
@@ -176,12 +179,18 @@ internal static class WebGpuBuild
             foreach (var package in Directory.EnumerateDirectories(share).Order(StringComparer.Ordinal))
             {
                 var license = Path.Combine(package, "copyright");
-                if (!File.Exists(license)) continue;
+                if (!File.Exists(license))
+                {
+                    continue;
+                }
                 notices.WriteLine(Path.GetFileName(package));
                 notices.WriteLine(File.ReadAllText(license));
             }
             var emscriptenLicense = Path.Combine(EmscriptenRoot(toolchain), "LICENSE");
-            if (File.Exists(emscriptenLicense)) notices.WriteLine(File.ReadAllText(emscriptenLicense));
+            if (File.Exists(emscriptenLicense))
+            {
+                notices.WriteLine(File.ReadAllText(emscriptenLicense));
+            }
         }
         report("Preparing WebGPU geometry, materials and audio");
         var jobs = Path.Combine(staging, "shader-sources.json");

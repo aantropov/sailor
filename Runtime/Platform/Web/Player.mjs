@@ -9,9 +9,15 @@ const run = new AbortController();
 const listen = (target, event, fn, options) => target.addEventListener(event, fn, { ...options, signal: run.signal });
 
 function stop(error) {
-    if (run.signal.aborted) return;
+    if (run.signal.aborted)
+    {
+        return;
+    }
     run.abort();
-    if (error) console.error(error);
+    if (error)
+    {
+        console.error(error);
+    }
     loading.hidden = false;
     progress.hidden = true;
     message.textContent = error ? error.message || String(error) : "Game ended. Reload the page to restart.";
@@ -19,7 +25,10 @@ function stop(error) {
 
 async function load(file) {
     const response = await fetch(file);
-    if (!response.ok) throw new Error("Cannot load " + file + " (HTTP " + response.status + ").");
+    if (!response.ok)
+    {
+        throw new Error("Cannot load " + file + " (HTTP " + response.status + ").");
+    }
     return response;
 }
 
@@ -28,14 +37,22 @@ function bindInput(game) {
     const keys = { ShiftLeft: 160, ShiftRight: 161, ControlLeft: 162, ControlRight: 163,
         AltLeft: 164, AltRight: 165, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Space: 32 };
     const key = event => {
-        if (event.type === "keydown" && (event.metaKey || event.ctrlKey && !event.code.startsWith("Control"))) return;
+        if (event.type === "keydown" && (event.metaKey || event.ctrlKey && !event.code.startsWith("Control")))
+        {
+            return;
+        }
         const code = /^Key[A-Z]$|^Digit[0-9]$/.test(event.code) ? event.code.at(-1).charCodeAt(0)
             : keys[event.code] ?? event.keyCode;
         const captured = code > 0 && code < 256 && game._SailorKey(code, event.type === "keydown");
-        if (event.type === "keydown" && !event.altKey && [...event.key].length === 1) {
-            for (let i = 0; i < event.key.length; i++) game._SailorCharacter(event.key.charCodeAt(i));
+        if (event.type === "keydown" && !event.altKey && [...event.key].length === 1)
+        {
+            for (let i = 0; i < event.key.length; i++)
+            {
+                game._SailorCharacter(event.key.charCodeAt(i));
+            }
         }
-        if (captured || event.code === "Space" || event.code === "Backspace" || event.code.startsWith("Arrow")) {
+        if (captured || event.code === "Space" || event.code === "Backspace" || event.code.startsWith("Arrow"))
+        {
             event.preventDefault();
         }
     };
@@ -62,14 +79,20 @@ function bindInput(game) {
     });
     listen(canvas, "pointercancel", () => {
         game._SailorFocus(false);
-        if (document.hasFocus()) game._SailorFocus(true);
+        if (document.hasFocus())
+        {
+            game._SailorFocus(true);
+        }
     });
     listen(canvas, "contextmenu", event => event.preventDefault());
     listen(canvas, "wheel", event => { event.preventDefault(); mouse(event); }, { passive: false });
 }
 
 function prepareAudio(sources) {
-    if (!sources.length || !window.AudioContext) return;
+    if (!sources.length || !window.AudioContext)
+    {
+        return;
+    }
     const context = new AudioContext();
     run.signal.addEventListener("abort", () => context.close(), { once: true });
     const sounds = new Map();
@@ -82,44 +105,68 @@ function prepareAudio(sources) {
     listen(window, "keydown", resume);
     listen(canvas, "pointerdown", resume);
     listen(document, "visibilitychange", () => {
-        if (document.hidden) context.suspend();
-        else context.resume();
+        if (document.hidden)
+        {
+            context.suspend();
+        }
+        else
+        {
+            context.resume();
+        }
     });
-    for (const clip of sources) {
-        if (!sounds.has(clip.file)) {
+    for (const clip of sources)
+    {
+        if (!sounds.has(clip.file))
+        {
             sounds.set(clip.file, load(clip.file).then(response => response.arrayBuffer())
                 .then(data => context.decodeAudioData(data)));
         }
         sounds.get(clip.file).then(buffer => {
-            if (run.signal.aborted) return;
+            if (run.signal.aborted)
+            {
+                return;
+            }
             const source = new AudioBufferSourceNode(context, { buffer, loop: clip.loop, playbackRate: clip.pitch });
             const gain = new GainNode(context, { gain: clip.volume });
             source.connect(gain);
-            if (clip.spatial) {
+            if (clip.spatial)
+            {
                 const panner = new PannerNode(context, { refDistance: clip.minDistance, maxDistance: clip.maxDistance });
                 spatial.push({ panner, index: clip.node * 16 });
                 gain.connect(panner).connect(context.destination);
-            } else {
+            }
+            else
+            {
                 gain.connect(context.destination);
             }
             source.start();
         }).catch(error => console.warn("Audio playback failed", clip.file, error));
     }
     return ({ camera, models }) => {
-        if (!spatial.length) return;
+        if (!spatial.length)
+        {
+            return;
+        }
         const listener = context.listener;
-        for (let i = 0; i < 3; i++) {
+        for (let i = 0; i < 3; i++)
+        {
             const axis = "XYZ"[i];
             listener["position" + axis].value = camera[12 + i];
             listener["forward" + axis].value = -camera[8 + i];
             listener["up" + axis].value = camera[4 + i];
-            for (const { panner, index } of spatial) panner["position" + axis].value = models[index + 12 + i];
+            for (const { panner, index } of spatial)
+            {
+                panner["position" + axis].value = models[index + 12 + i];
+            }
         }
     };
 }
 
 async function start() {
-    if (!navigator.gpu) throw new Error("WebGPU is unavailable. Open this game in a WebGPU browser on localhost or HTTPS.");
+    if (!navigator.gpu)
+    {
+        throw new Error("WebGPU is unavailable. Open this game in a WebGPU browser on localhost or HTTPS.");
+    }
     let diagnostic;
     const [adapter, game, manifest, scene, geometry, { programs, requiredLimits }] = await Promise.all([
         navigator.gpu.requestAdapter({ powerPreference: "high-performance" }),
@@ -127,14 +174,19 @@ async function start() {
         load("game.json").then(r => r.json()), load("scene.world").then(r => r.arrayBuffer()),
         load("geometry.bin").then(r => r.arrayBuffer()), load("shaders.json").then(r => r.json())
     ]);
-    if (!adapter) throw new Error("No WebGPU device is available. Check browser hardware acceleration.");
+    if (!adapter)
+    {
+        throw new Error("No WebGPU device is available. Check browser hardware acceleration.");
+    }
     document.title = loading.querySelector("h1").textContent = manifest.name;
     progress.value = 1;
     message.textContent = "Preparing graphics…";
     const requiredFeatures = adapter.features.has("float32-filterable") ? ["float32-filterable"] : [];
     requiredLimits.maxBufferSize = Math.max(4, geometry.byteLength);
-    for (const [limit, value] of Object.entries(requiredLimits)) {
-        if (value > adapter.limits[limit]) {
+    for (const [limit, value] of Object.entries(requiredLimits))
+    {
+        if (value > adapter.limits[limit])
+        {
             throw new Error("This game requires " + limit + " = " + value + ". The GPU supports " + adapter.limits[limit] + ".");
         }
     }
@@ -147,35 +199,63 @@ async function start() {
             device.limits.maxTextureDimension2D / Math.max(1, canvas.clientWidth, canvas.clientHeight));
         const width = Math.max(1, Math.round(canvas.clientWidth * scale));
         const height = Math.max(1, Math.round(canvas.clientHeight * scale));
-        if (canvas.width === width && canvas.height === height) return false;
+        if (canvas.width === width && canvas.height === height)
+        {
+            return false;
+        }
         canvas.width = width;
         canvas.height = height;
         return true;
     };
     resize();
     const renderer = await createRenderer(device, canvas, manifest, geometry, programs, load);
-    if (run.signal.aborted) return;
+    if (run.signal.aborted)
+    {
+        return;
+    }
     progress.value = 3;
     message.textContent = "Starting world…";
     const pointer = game._malloc(scene.byteLength);
-    if (!pointer) throw new Error("Not enough memory to open the scene.");
+    if (!pointer)
+    {
+        throw new Error("Not enough memory to open the scene.");
+    }
     game.HEAPU8.set(new Uint8Array(scene), pointer);
     const objects = game._SailorStart(pointer, scene.byteLength, canvas.width, canvas.height);
     game._free(pointer);
-    if (objects !== manifest.objects) throw new Error(diagnostic || "The scene does not match the build.");
+    if (objects !== manifest.objects)
+    {
+        throw new Error(diagnostic || "The scene does not match the build.");
+    }
     bindInput(game);
     const audio = prepareAudio(manifest.audio);
     let previous, elapsed = 0;
     listen(document, "visibilitychange", () => { previous = undefined; });
     function frame(now) {
-        if (run.signal.aborted) return;
-        try {
-            if (resize()) game._SailorResize(canvas.width, canvas.height);
-            if (previous !== undefined) elapsed += Math.min(now - previous, 100);
+        if (run.signal.aborted)
+        {
+            return;
+        }
+        try
+        {
+            if (resize())
+            {
+                game._SailorResize(canvas.width, canvas.height);
+            }
+            if (previous !== undefined)
+            {
+                elapsed += Math.min(now - previous, 100);
+            }
             previous = now;
             const address = game._SailorTick(Math.round(elapsed), canvas.clientWidth, canvas.clientHeight);
-            if (!game._SailorRunning()) return stop();
-            if (!address) throw new Error(diagnostic || "The engine stopped.");
+            if (!game._SailorRunning())
+            {
+                return stop();
+            }
+            if (!address)
+            {
+                throw new Error(diagnostic || "The engine stopped.");
+            }
             const fogSun = manifest.fog && game._SailorFogSun(...manifest.fog.sceneSun);
             // WebFrame in App.cpp. Reacquire these views after each Tick because the heap can grow.
             const heap = game.HEAPU8.buffer;
@@ -188,12 +268,15 @@ async function start() {
             };
             renderer.draw(view);
             audio?.(view);
-            if (!loading.hidden) {
+            if (!loading.hidden)
+            {
                 loading.hidden = true;
                 canvas.focus({ preventScroll: true });
             }
             requestAnimationFrame(frame);
-        } catch (error) {
+        }
+        catch (error)
+        {
             stop(error);
         }
     }

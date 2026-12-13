@@ -8,10 +8,22 @@ namespace Sailor::ImGuiInput
 	// Native adapters and the editor protocol use the same virtual-key codes.
 	inline ImGuiKey MapInputKey(uint32_t key)
 	{
-		if (key >= '0' && key <= '9') return static_cast<ImGuiKey>(ImGuiKey_0 + key - '0');
-		if (key >= 'A' && key <= 'Z') return static_cast<ImGuiKey>(ImGuiKey_A + key - 'A');
-		if (key >= 0x70 && key <= 0x87) return static_cast<ImGuiKey>(ImGuiKey_F1 + key - 0x70);
-		if (key >= 0x60 && key <= 0x69) return static_cast<ImGuiKey>(ImGuiKey_Keypad0 + key - 0x60);
+		if (key >= '0' && key <= '9')
+		{
+			return static_cast<ImGuiKey>(ImGuiKey_0 + key - '0');
+		}
+		if (key >= 'A' && key <= 'Z')
+		{
+			return static_cast<ImGuiKey>(ImGuiKey_A + key - 'A');
+		}
+		if (key >= 0x70 && key <= 0x87)
+		{
+			return static_cast<ImGuiKey>(ImGuiKey_F1 + key - 0x70);
+		}
+		if (key >= 0x60 && key <= 0x69)
+		{
+			return static_cast<ImGuiKey>(ImGuiKey_Keypad0 + key - 0x60);
+		}
 		switch (key)
 		{
 		case 0x08: return ImGuiKey_Backspace;
@@ -66,7 +78,10 @@ namespace Sailor::ImGuiInput
 
 	inline void HandleInput(const Platform::InputEvent& event)
 	{
-		if (!ImGui::GetCurrentContext()) return;
+		if (!ImGui::GetCurrentContext())
+		{
+			return;
+		}
 
 		using Type = Platform::InputEvent::Type;
 		ImGuiIO& io = ImGui::GetIO();
@@ -90,7 +105,9 @@ namespace Sailor::ImGuiInput
 		case Type::MouseButton:
 			io.AddMousePosEvent(event.m_x / scale.x, event.m_y / scale.y);
 			if (event.m_button >= 0 && event.m_button < ImGuiMouseButton_COUNT)
+			{
 				io.AddMouseButtonEvent(event.m_button, event.m_bIsPressed);
+			}
 			break;
 		case Type::MouseWheel:
 			io.AddMouseWheelEvent(event.m_x, event.m_y);
@@ -104,7 +121,9 @@ namespace Sailor::ImGuiInput
 			io.AddKeyEvent(ImGuiKey_ModSuper, state.IsKeyDown(VK_LWIN) || state.IsKeyDown(VK_RWIN));
 			const auto key = event.m_key == 0x0D && event.m_bIsKeypad ? ImGuiKey_KeypadEnter : MapInputKey(event.m_key);
 			if (key != ImGuiKey_None)
+			{
 				io.AddKeyEvent(key, event.m_bIsPressed);
+			}
 			break;
 		}
 		case Type::Text:
