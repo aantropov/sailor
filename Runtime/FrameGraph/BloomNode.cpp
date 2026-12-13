@@ -67,6 +67,12 @@ void BloomNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr tran
 	if (m_computeUpscaleBindings.Num() == 0)
 	{
 		m_computeUpscaleBindings.Resize(bloomRenderTarget->GetMipLevels());
+#if defined(SAILOR_WEBGPU)
+		// Portable WGSL cannot read and write the same rgba16float storage subresource.
+		m_upscaleSource = driver->CreateRenderTarget(bloomRenderTarget->GetExtent(), numMipBindings,
+			bloomRenderTarget->GetFormat(), ETextureFiltration::Nearest, ETextureClamping::Clamp,
+			Storage_Bit | TextureTransferDst_Bit);
+#endif
 
 		for (uint32_t i = (uint32_t)bloomRenderTarget->GetMipLevels() - 1; i >= 1; --i)
 		{
@@ -79,6 +85,9 @@ void BloomNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr tran
 
 			driver->AddStorageImageToShaderBindings(m_computeUpscaleBindings[i], "u_input_texture"_h, readMipLevel, 0);
 			driver->AddStorageImageToShaderBindings(m_computeUpscaleBindings[i], "u_output_image"_h, writeMipLevel, 1);
+#if defined(SAILOR_WEBGPU)
+			driver->AddStorageImageToShaderBindings(m_computeUpscaleBindings[i], "u_current_image"_h, m_upscaleSource->GetMipLayer(i - 1), 4);
+#endif
 		}
 	}
 
@@ -150,6 +159,10 @@ void BloomNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr tran
 		const glm::uvec2 mipSize = glm::uvec2(writeMipLevel->GetExtent().x, writeMipLevel->GetExtent().y);
 
 		upscaleParams.m_mipLevel = i;
+#if defined(SAILOR_WEBGPU)
+		const glm::ivec4 area(0, 0, mipSize.x, mipSize.y);
+		commands->BlitImage(commandList, writeMipLevel, m_upscaleSource->GetMipLayer(i - 1), area, area);
+#endif
 
 		commands->ImageMemoryBarrier(commandList, readMipLevel, EImageLayout::ComputeRead);
 		commands->ImageMemoryBarrier(commandList, writeMipLevel, EImageLayout::ComputeWrite);
@@ -171,6 +184,9 @@ void BloomNode::Clear()
 	m_pComputeUpscaleShader.Clear();
 	m_computeDownscaleBindings.Clear();
 	m_computeUpscaleBindings.Clear();
+#if defined(SAILOR_WEBGPU)
+	m_upscaleSource.Clear();
+#endif
 	m_bloomTarget.Clear();
 	m_averageLuminance.Clear();
 	m_lensDirt.Clear();

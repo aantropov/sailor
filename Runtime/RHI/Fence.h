@@ -48,6 +48,13 @@ namespace Sailor::RHI
 		SAILOR_API bool IsFinished() const;
 		bool HasFailed() const { return m_status.load(std::memory_order_acquire) == EFenceStatus::Failed; }
 		SAILOR_API void MarkSubmissionFailed();
+#if defined(SAILOR_WEBGPU)
+		void MarkSubmissionFinished()
+		{
+			auto pending = EFenceStatus::Pending;
+			m_status.compare_exchange_strong(pending, EFenceStatus::Finished, std::memory_order_release);
+		}
+#endif
 
 	protected:
 		friend class Sailor::GraphicsDriver::Vulkan::VulkanGraphicsDriver;

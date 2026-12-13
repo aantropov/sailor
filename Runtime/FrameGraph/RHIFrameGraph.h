@@ -13,6 +13,7 @@ using namespace Sailor::Framegraph;
 
 namespace Sailor
 {
+	class FrameGraphAsset;
 	class FrameGraphImporter;
 	class FrameGraphImporterTestAccess;
 }
@@ -31,6 +32,8 @@ namespace Sailor::RHI
 		SAILOR_API RHIFrameGraph() = default;
 		SAILOR_API virtual ~RHIFrameGraph() = default;
 
+		// The importer supplies resident samplers before building the graph.
+		SAILOR_API bool Build(const FrameGraphAsset& asset);
 		SAILOR_API FrameGraphNodePtr GetGraphNode(StringHash tag);
 		SAILOR_API TVector<FrameGraphNodePtr>& GetGraph() { return m_graph; }
 		SAILOR_API const TVector<FrameGraphNodePtr>& GetGraph() const { return m_graph; }
@@ -79,6 +82,7 @@ namespace Sailor::RHI
 		SAILOR_API RHIGlobalIlluminationRenderStats
 			GetGlobalIlluminationRenderStats() const;
 
+		SAILOR_API void SetCameraOutputExtent(Settings::GraphicsExtent output) { m_cameraOutputExtent = output; }
 		SAILOR_API void SetCameraQuality(Settings::EGraphicsQuality quality, const Settings::GraphicsQualityProfile& profile)
 		{
 			m_cameraQuality = quality;

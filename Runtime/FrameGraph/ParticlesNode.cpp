@@ -46,7 +46,6 @@ void ParticlesNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr 
 	auto& driver = App::GetSubmodule<RHI::Renderer>()->GetDriver();
 	auto commands = App::GetSubmodule<RHI::Renderer>()->GetDriverCommands();
 	auto assetRegistry = App::GetSubmodule<AssetRegistry>();
-	auto modelImporter = App::GetSubmodule<ModelImporter>();
 
 	std::string m_particlesPath;
 	if (!m_particlesHeader.m_bIsLoaded && TryGetString("particlesData"_h, m_particlesPath))
@@ -84,8 +83,10 @@ void ParticlesNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr 
 		Sailor::RHI::Renderer::GetDriver()->AddSamplerToShaderBindings(m_shadowMapBinding, "shadowMapSampler"_h, m_shadowMap, 0);
 	}
 
+#if !defined(SAILOR_WEBGPU)
 	if (m_mesh == nullptr || m_material == nullptr || m_shadowMaterial == nullptr)
 	{
+		auto modelImporter = App::GetSubmodule<ModelImporter>();
 		ModelPtr model;
 		TVector<MaterialPtr> materials;
 
@@ -126,11 +127,10 @@ void ParticlesNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr 
 			return;
 		}
 
-		m_mesh = meshes[0];
-
-		m_material = materials[0]->GetOrAddRHI(m_mesh->m_vertexDescription);
-		m_shadowMaterial = shadowCasterMaterial->GetOrAddRHI(m_mesh->m_vertexDescription);
+		SetResources(meshes[0], materials[0]->GetOrAddRHI(meshes[0]->m_vertexDescription),
+			shadowCasterMaterial->GetOrAddRHI(meshes[0]->m_vertexDescription));
 	}
+#endif
 
 	if (!m_pComputeShader)
 	{

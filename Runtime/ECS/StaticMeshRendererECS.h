@@ -80,6 +80,7 @@ namespace Sailor
 	public:
 #if defined(SAILOR_WEBGPU)
 		const auto& GetMeshes() const { return m_components; }
+		void SetPackagedInstance(size_t slot, const RHI::RHISceneInstanceRecord* record);
 #endif
 
 		SAILOR_API virtual void BeginPlay() override;

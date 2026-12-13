@@ -26,6 +26,8 @@ namespace Sailor::RHI
 			uint32_t m_storageInstanceIndex = 0;
 			bool m_bBindSsboWithOffset = false;
 		} m_vulkan;
+#elif defined(SAILOR_WEBGPU)
+		RHIBufferPtr m_buffer;
 #endif
 
 		SAILOR_API bool IsBind() const;

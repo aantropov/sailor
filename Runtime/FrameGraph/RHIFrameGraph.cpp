@@ -1,4 +1,5 @@
 #include "RHIFrameGraph.h"
+#include "FrameGraphNode.h"
 #include "Containers/Hash.h"
 #include "RHI/SceneView.h"
 #include "RHI/Renderer.h"
@@ -196,6 +197,7 @@ namespace
 				resources->m_shadowAtlasTileCapacity,
 				11u,
 				true);
+#if !defined(SAILOR_WEBGPU)
 			driver->AddShaderBinding(
 				resources->m_lightsBindings,
 				sharedResources->m_globalIlluminationStorage
@@ -232,6 +234,7 @@ namespace
 					->GetOrAddShaderBinding("globalIlluminationStates"_h),
 				"globalIlluminationStates"_h,
 				17u);
+#endif
 			CloneTextureBindings(lightsTemplate, resources->m_lightsBindings);
 			if (auto texture = owner->GetSampler("g_irradianceCubemap"_h))
 			{
@@ -270,10 +273,10 @@ namespace
 					sheenEnvironment,
 					19u);
 			}
-			if (auto texture = owner->GetRenderTarget("g_AO"_h))
-			{
-				driver->AddSamplerToShaderBindings(resources->m_lightsBindings, "g_aoSampler"_h, texture, 8u);
-			}
+			// Probe captures and lightweight camera graphs can omit screen-space AO.
+			RHITexturePtr ao = owner->GetRenderTarget("g_AO"_h);
+			driver->AddSamplerToShaderBindings(resources->m_lightsBindings, "g_aoSampler"_h,
+				ao ? ao : driver->GetDefaultTexture(), 8u);
 			auto localEnvironment = owner->GetSampler("g_localEnvCubemap"_h);
 			if (!localEnvironment) localEnvironment = owner->GetSampler("g_envCubemap"_h);
 			if (localEnvironment)
@@ -411,6 +414,128 @@ bool RHIFrameGraph::BindDisabledContactShadows(RHIShaderBindingSetPtr& bindings)
 		m_disabledContactShadows = std::move(neutral);
 	}
 	return driver->AddBufferToShaderBindings(bindings, m_disabledContactShadows, "contactShadows"_h, 6u).IsValid();
+}
+
+bool RHIFrameGraph::Build(const FrameGraphAsset& asset)
+{
+	auto* builder = App::GetSubmodule<FrameGraphBuilder>();
+
+	for (const auto& renderTarget : asset.m_renderTargets)
+	{
+		const auto name = StringHash::Runtime(renderTarget.m_first);
+		const bool bUsedWithComputeShaders = renderTarget.m_second->m_bIsCompatibleWithComputeShaders;
+		const bool bShouldGenerateMips = renderTarget.m_second->m_bGenerateMips;
+		const bool bIsDepthFormat = RHI::IsDepthFormat(renderTarget.m_second->m_format);
+
+		const RHI::ETextureUsageFlags defaultUsage = (bIsDepthFormat ? RHI::ETextureUsageBit::DepthStencilAttachment_Bit : RHI::ETextureUsageBit::ColorAttachment_Bit) |
+			RHI::ETextureUsageBit::TextureTransferSrc_Bit |
+			RHI::ETextureUsageBit::TextureTransferDst_Bit |
+			RHI::ETextureUsageBit::Sampled_Bit |
+			(bUsedWithComputeShaders ? RHI::ETextureUsageBit::Storage_Bit : 0);
+
+		const uint32_t maxExtent = std::max(renderTarget.m_second->m_width, renderTarget.m_second->m_height);
+		const uint32_t numMips = std::min(renderTarget.m_second->m_maxMipLevel, bShouldGenerateMips ? (uint32_t)std::floor(std::log2f((float)maxExtent)) + 1 : 1u);
+		const RHI::ETextureFiltration filtration = renderTarget.m_second->m_filtration;
+		const RHI::ETextureClamping clamping = renderTarget.m_second->m_clamping;
+		const RHI::ESamplerReductionMode reduction = renderTarget.m_second->m_reduction;
+
+		if (renderTarget.m_second->m_bIsSurface)
+		{
+			RHI::RHISurfacePtr rhiSurface = RHI::Renderer::GetDriver()->CreateSurface(glm::vec2(renderTarget.m_second->m_width, renderTarget.m_second->m_height),
+				numMips, renderTarget.m_second->m_format, filtration, clamping, defaultUsage);
+			if (!rhiSurface)
+			{
+				SAILOR_LOG_ERROR("Cannot initialize frame graph surface '%s'.", renderTarget.m_first.c_str());
+				return false;
+			}
+
+			SetSurface(name, rhiSurface);
+			SetRenderTarget(name, rhiSurface->GetResolved());
+
+			RHI::Renderer::GetDriver()->SetDebugName(rhiSurface->GetTarget(), renderTarget.m_first + " Target");
+			RHI::Renderer::GetDriver()->SetDebugName(rhiSurface->GetResolved(), renderTarget.m_first + " Resolved");
+		}
+		else
+		{
+			RHI::RHIRenderTargetPtr rhiRenderTarget = RHI::Renderer::GetDriver()->CreateRenderTarget(glm::vec2(renderTarget.m_second->m_width, renderTarget.m_second->m_height),
+				numMips, renderTarget.m_second->m_format, filtration, clamping, defaultUsage, reduction);
+			if (!rhiRenderTarget)
+			{
+				SAILOR_LOG_ERROR("Cannot initialize frame graph render target '%s'.", renderTarget.m_first.c_str());
+				return false;
+			}
+
+			SetRenderTarget(name, rhiRenderTarget);
+
+			RHI::Renderer::GetDriver()->SetDebugName(rhiRenderTarget, renderTarget.m_first);
+		}
+	}
+
+	for (const auto& value : asset.m_values)
+	{
+		if (value.m_second->IsVec4())
+		{
+			SetValue(StringHash::Runtime(value.m_first), value.m_second->GetVec4());
+		}
+		else if (value.m_second->IsFloat())
+		{
+			SetValue(StringHash::Runtime(value.m_first), value.m_second->GetFloat());
+		}
+	}
+
+	for (auto& node : asset.m_nodes)
+	{
+		const auto name = StringHash::Runtime(node.m_name);
+		auto pNewNode = builder->CreateNode(name);
+
+		if (!pNewNode)
+		{
+			SAILOR_LOG_ERROR("Cannot build frame graph: unknown node '%s'.", node.m_name.c_str());
+			return false;
+		}
+
+		pNewNode->SetTag(node.m_tag.empty() ? name : StringHash::Runtime(node.m_tag));
+
+		for (const auto& param : node.m_values)
+		{
+			if (param.m_second->IsVec4())
+			{
+				pNewNode->SetVec4(StringHash::Runtime(param.m_first), param.m_second->GetVec4());
+			}
+			else if (param.m_second->IsFloat())
+			{
+				pNewNode->SetFloat(StringHash::Runtime(param.m_first), param.m_second->GetFloat());
+			}
+			else if (param.m_second->IsString())
+			{
+				pNewNode->SetString(StringHash::Runtime(param.m_first), param.m_second->GetString());
+			}
+		}
+
+		for (const auto& param : node.m_renderTargets)
+		{
+			const auto resourceName = StringHash::Runtime(*param.m_second);
+			if (auto resource = GetResource(resourceName))
+			{
+				pNewNode->SetRHIResource(StringHash::Runtime(param.m_first), resource);
+			}
+			else
+			{
+				// Resolve per-frame resources, such as DepthBuffer and BackBuffer,
+				// when the frame is recorded.
+				pNewNode->SetRHIResource_Unresolved(StringHash::Runtime(param.m_first), resourceName);
+			}
+		}
+		// TODO: Build params
+		m_graph.Add(pNewNode);
+	}
+
+	if (!m_graph.IsEmpty() && !PrepareRenderTargets())
+	{
+		SAILOR_LOG_ERROR("Cannot initialize frame graph MSAA attachments.");
+		return false;
+	}
+	return true;
 }
 
 void RHIFrameGraph::Clear()
@@ -755,7 +880,9 @@ bool RHIFrameGraph::Process(RHI::RHISceneViewPtr rhiSceneView,
 		auto sharedResources = snapshot.m_submissionContext->GetOrAddFrameGraphResources<RHISharedViewSubmissionResources>(
 			this, (std::numeric_limits<uint32_t>::max)(), 1u);
 		UploadSharedLighting(resourceUploadCommandList, snapshot, *sharedResources);
+#if !defined(SAILOR_WEBGPU)
 		globalIlluminationRenderStats = UploadGlobalIllumination(resourceUploadCommandList, snapshot, *sharedResources);
+#endif
 		UploadSharedBones(resourceUploadCommandList, snapshot, *sharedResources);
 		const bool bHasSharedResourceUploads =
 			resourceUploadCommandList->GetNumRecordedCommands() > 0u;

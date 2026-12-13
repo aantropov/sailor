@@ -250,7 +250,7 @@ Tasks::TaskPtr<void, void> ShadowPrepassNode::Prepare(RHIFrameGraphPtr frameGrap
 			for (uint32_t passIndex = 0; passIndex < NumShadowPasses; ++passIndex)
 			{
 				const auto& shadowPass = sceneView.m_shadowMapsToUpdate[passIndex];
-				size_t viewKey = Fnv1aOffsetBasis;
+				uint64_t viewKey = Fnv1aOffsetBasis;
 				HashCombine(
 					viewKey,
 					shadowPass.m_lighMatrixIndex,
@@ -324,18 +324,18 @@ void ShadowPrepassNode::BuildStableArenas(const RHISceneViewSnapshot& sceneView,
 	auto& viewResources = *resources.m_activeShadowViews[passIndex];
 	auto& payloadComplete = resources.m_shadowPayloadComplete[passIndex];
 	const uint64_t materialSubmissionId = sceneView.m_submissionContext->GetSubmissionId();
-	const size_t opaqueQueueTag = "Opaque"_h.GetHash();
-	const size_t maskedQueueTag = "Masked"_h.GetHash();
+	const size_t opaqueQueueTag = size_t("Opaque"_h.GetHash());
+	const size_t maskedQueueTag = size_t("Masked"_h.GetHash());
 	RHIPackedDrawSceneState sceneState{ sceneView.m_sceneVersions };
 	HashCombine(sceneState.m_configurationRevision, static_cast<uint32_t>(shadowPass.m_shadowType),
 		sceneView.m_submissionContext->GetMaterialRevision());
 	for (const EMobilityType mobility : { EMobilityType::Static, EMobilityType::Stationary })
 	{
 		const size_t arenaPayloadIndex = TPackedDrawPacket<PerInstanceData>::ToSegmentIndex(mobility);
-		size_t payloadRevision = Fnv1aOffsetBasis;
+		size_t payloadRevision = size_t(Fnv1aOffsetBasis);
 		HashCombine(payloadRevision, arenaPayloadIndex, static_cast<uint32_t>(shadowPass.m_shadowType),
 			sceneView.m_submissionContext->GetMaterialRevision(), sceneView.GetMobilityRevision(mobility));
-		size_t arenaCacheSlot = Fnv1aOffsetBasis;
+		size_t arenaCacheSlot = size_t(Fnv1aOffsetBasis);
 		HashCombine(arenaCacheSlot, static_cast<uint32_t>(shadowPass.m_shadowType), arenaPayloadIndex);
 		if (auto payload = m_pagedArenaCache.Find(arenaCacheSlot, payloadRevision, sceneView.m_frame, &sceneState))
 		{
@@ -536,8 +536,8 @@ void ShadowPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView
 	auto& viewResources = *resources.m_activeShadowViews[passIndex];
 	auto& payloadComplete = resources.m_shadowPayloadComplete[passIndex];
 	const uint64_t materialSubmissionId = sceneView.m_submissionContext->GetSubmissionId();
-	const size_t opaqueQueueTag = "Opaque"_h.GetHash();
-	const size_t maskedQueueTag = "Masked"_h.GetHash();
+	const size_t opaqueQueueTag = size_t("Opaque"_h.GetHash());
+	const size_t maskedQueueTag = size_t("Masked"_h.GetHash());
 	const Math::Frustum lightFrustum(shadowPass.m_lightMatrix);
 	for (const auto& proxy : shadowPass.m_meshList)
 	{
@@ -628,6 +628,9 @@ void ShadowPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView
 				batch.m_textureBindings = Framegraph::Details::GetTextureBindingSet(m_textureBindingCache,
 					shadowMesh.m_materialTextureSamplers, sceneView.m_frame, supportedMeshesPerBatch,
 					bCurrentTextureBindings);
+	#elif defined(SAILOR_WEBGPU)
+				batch.m_textureBindings = shadowMesh.m_customDepthMaterial->GetBindings();
+				bCurrentTextureBindings = batch.m_textureBindings.IsValid();
 	#else
 				batch.m_textureBindings = App::GetSubmodule<TextureImporter>()->GetTextureSamplersBindingSet();
 				bCurrentTextureBindings = batch.m_textureBindings.IsValid();

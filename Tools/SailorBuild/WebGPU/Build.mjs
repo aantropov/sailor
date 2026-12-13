@@ -81,6 +81,10 @@ function checkBindings(program, resources, material = false) {
 function checkMaterial(material, program, sceneDepth, pass = "color") {
     const resources = new Set(["frame", "instanceIndices", "data", "sailorLinear", "sailorRepeat",
         ...Object.keys(material.textures)]);
+    if (material.particle)
+    {
+        resources.add("shadowMapSampler");
+    }
     if (material.skinned)
     {
         resources.add("bones");
@@ -94,7 +98,7 @@ function checkMaterial(material, program, sceneDepth, pass = "color") {
         }
     }
     for (const key of pass !== "color" ? ["shadow", "PushConstants"] : ["light", "lights", "lightsGrid", "culledLights",
-        "lightsMatrices", "shadowMaps", "webMovingShadows", "webShadowMoments", "shadowIndices", "shadowAtlasTiles",
+        "lightsMatrices", "shadowMaps", "webCascade1", "webCascade2", "webCascade3", "webLocalShadows", "shadowIndices", "shadowAtlasTiles",
         "contactShadows", "g_contactShadowDepth",
         "g_brdfSampler", "g_aoSampler", "g_irradianceCubemap",
         "g_envCubemap", "g_sheenEnvCubemap", "reflectionProbes", "reflectionTextures", "reflectionSheen"])
@@ -110,7 +114,7 @@ function checkMaterial(material, program, sceneDepth, pass = "color") {
         resources.add("g_sceneDepthSampler");
     }
     const instances = program.vert.bindings.find(binding => binding.name === "data");
-    const layouts = { color: [undefined, 192], depth: [undefined, 192], shadow: [128, 192, 224] };
+    const layouts = { color: material.particle ? [112] : [undefined, 192], depth: [undefined, 192], shadow: [128, 192, 224] };
     if (!layouts[pass].includes(instances?.stride))
     {
         throw new Error(program.name + " uses an unsupported PerInstanceData layout.");
@@ -142,7 +146,7 @@ try
     {
         throw new Error("WebAssembly scene validation failed.");
     }
-    if (!game._SailorGraphics || !game._SailorChunkRequests || !game._SailorPublishChunk)
+    if (!game._SailorGraphics || !game._SailorChunkRequests || !game._SailorPublishChunk || !game._SailorCanRender)
     {
         throw new Error("Rebuild the WebAssembly runtime for graphics and chunk streaming.");
     }
@@ -154,15 +158,11 @@ try
         maxResolution: { width: settings[18], height: settings[19] } };
     await generateLods(manifest);
     writeFileSync(join(output, "game.json"), JSON.stringify(manifest));
-    if (manifest.fog && !game._SailorFogSun)
-    {
-        throw new Error("Rebuild the WebAssembly runtime for atmospheric fog.");
-    }
     console.log("WebAssembly validated " + count + " game objects.");
     const shaders = JSON.parse(readFileSync(jobs));
     for (const material of manifest.materials)
     {
-        if (material.depth)
+        if (material.depth && !shaders[material.program + "Depth"])
         {
             shaders[material.program].depth = true;
         }
@@ -178,14 +178,15 @@ try
         if (material.depth)
         {
             const program = programs[material.program];
-            checkMaterial(material, { ...program, frag: program.depth }, null, "depth");
+            checkMaterial(material, programs[material.program + "Depth"] ?? { ...program, frag: program.depth }, null, "depth");
         }
     }
-    for (const pass of [...manifest.screenPasses, ...manifest.geometryPasses, ...manifest.postPasses,
-        ...(manifest.motion ? [manifest.motion] : []), { ...manifest.exposure, program: "tone" }])
+    for (const [id, job] of Object.entries(shaders))
     {
-        checkBindings(programs[pass.program], new Set(["frame", "previousFrame", "light", "data", "sailorLinear", "sailorRepeat",
-            ...Object.keys(pass.inputs)]));
+        if (job.inputs)
+        {
+            checkBindings(programs[id], new Set(["frame", "previousFrame", "light", "data", "sailorLinear", "sailorRepeat", ...job.inputs]));
+        }
     }
     if (programs.ui)
     {

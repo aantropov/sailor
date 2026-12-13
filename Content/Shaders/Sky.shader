@@ -87,9 +87,7 @@ glslVertex: |
       gl_Position = vec4(inPosition, 1);
       fragTexcoord = inTexcoord;
 
-      // WebGPU renders clouds and the sun's transmittance lookup in the
-      // same top-left framebuffer space as the composite pass.
-      #if !defined(COMPOSE) && !(defined(SAILOR_WEBGPU) && defined(CLOUDS))
+      #ifndef COMPOSE
         fragTexcoord.y = 1.0f - fragTexcoord.y;
       #endif
   }

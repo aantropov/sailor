@@ -23,17 +23,11 @@ internal sealed partial class WebGpuAssets(string output, string content, string
     sealed record Asset(string Path, Map Metadata);
     sealed record Mesh(string? File, long Bytes, int Lods, float Reduction);
     sealed record Draw(int Source, long VertexOffset, long SkinOffset, long IndexOffset, int Count, int Material,
-        float[] Bounds, List<int> Objects);
-    sealed record Exposure(float[] Metering, float[] Adaptation, string Tone,
-        Dictionary<string, string> Inputs, Dictionary<string, float[]> Uniforms);
+        float[] Bounds);
     sealed record Texture(string File, bool Srgb, bool Mips, bool Repeat, bool Nearest, int Target = -1);
     sealed record CameraTarget(string Name, int Width, int Height, string Format);
     readonly Dictionary<Guid, int> _targetIds = [];
     readonly List<CameraTarget> _targets = [];
-    sealed record Bloom(float Intensity, float Scatter, float Threshold, float Knee, float DirtIntensity, Texture? Dirt);
-    sealed record Fog(float[] Density, float[] Scattering, float[] SceneSun);
-    sealed record ScreenPass(string Program, string Target, string Format, float Scale,
-        Dictionary<string, string> Inputs, Dictionary<string, float[]> Uniforms);
     readonly Dictionary<Guid, Asset> _assets = [];
     readonly Dictionary<string, int> _models = [];
     readonly List<List<Draw>> _draws = [];
@@ -43,21 +37,16 @@ internal sealed partial class WebGpuAssets(string output, string content, string
     readonly Dictionary<Guid, string> _files = [];
     readonly List<object> _audio = [];
     Texture? _clouds;
-    Texture? _dither;
     int _objectCount;
-    Exposure? _exposure;
-    Bloom? _bloom;
-    Fog? _fog;
-    readonly List<ScreenPass> _screenPasses = [];
-    readonly List<string> _queues = [];
-    bool _sortTransparent;
-    readonly List<ScreenPass> _geometryPasses = [];
-    readonly List<ScreenPass> _postPasses = [];
-    ScreenPass? _motion;
-    string? _surface, _fallback;
-    readonly Dictionary<string, Texture> _screenTextures = [];
-    string? _sceneDepth;
-    bool _hasPanoramas;
+    readonly Map _renderers = new();
+    readonly Dictionary<string, Dictionary<string, Texture>> _graphSamplers = [];
+    readonly HashSet<string> _nodes = [];
+    sealed record ParticlePass(string Renderer, string Tag, int Source, int Shadow);
+    readonly List<ParticlePass> _particles = [];
+    readonly HashSet<int> _particleMaterials = [];
+    readonly SortedSet<string> _particleFiles = new(StringComparer.Ordinal);
+    bool _hasCamera, _sceneDepth, _surface;
+    bool _hasReflectionProbes;
     bool _shadows;
     string _quality = "High";
     Map _profile = new();
@@ -87,30 +76,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
                 exporter.Index(engineContent);
             }
             exporter.WriteWorld(Read(WorkspacePathPolicy.ResolveOwnedPath(content, scene, "Startup scene")));
-            exporter.AddCompute("brdf", "ComputeBrdfLut");
-            exporter.AddCompute("histogram", "ComputeHistogram");
-            exporter.AddCompute("luminance", "ComputeAverageLuminance");
-            exporter.AddProgram("blit", exporter.Find("Shaders/Blit.shader"));
-            if (exporter._bloom != null)
-            {
-                exporter.AddCompute("downscale", "ComputeBloomDownscale");
-                exporter.AddCompute("upscale", "ComputeBloomUpscale");
-            }
-            if (exporter._clouds != null)
-            {
-                var sky = exporter.Find("Shaders/Sky.shader");
-                foreach (var pass in new[] { "FILL", "CLOUDS", "SUN", "COMPOSE" })
-                {
-                    exporter.AddProgram("sky" + pass, sky, pass);
-                }
-                if (exporter._dither != null)
-                {
-                    exporter.AddProgram("skyDither", sky, "CLOUDS", "DITHER");
-                }
-                exporter.AddCompute("irradiance", "ComputeIrradianceMap");
-            }
-            exporter.AddCompute("specular", "ComputeEnvMap_IBL");
-            exporter.AddCompute("sheen", "ComputeSheenEnvMap");
+            exporter.IncludeRendererShaders();
             File.WriteAllText(jobFile, JsonSerializer.Serialize(exporter._jobs, JsonSerializerOptions.Web));
             return exporter._clouds != null;
         }
@@ -180,255 +146,248 @@ internal sealed partial class WebGpuAssets(string output, string content, string
             }
             prefab.Children["components"] = runtime;
         }
-        if (_exposure == null)
+        if (!_hasCamera)
         {
             throw new InvalidDataException("The startup scene needs a game camera.");
         }
         WriteStreams();
         IncludeRuntimeModels();
         var materials = _materialIds.OrderBy(pair => pair.Value)
-            .Select(pair => Material(pair.Key.Id, pair.Key.Skinned, pair.Key.Landscape)).ToArray();
+            .Select(pair => Material(pair.Key.Id, pair.Key.Skinned, pair.Key.Landscape, _particleMaterials.Contains(pair.Value))).ToArray();
         var files = new Sequence();
-        var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
-        foreach (var path in Directory.EnumerateFiles(content, "*", options).Order(StringComparer.Ordinal))
+        void Pack(string relative, string path)
         {
-            var relative = Path.GetRelativePath(content, path).Replace('\\', '/');
-            if (!relative.StartsWith("StreamingAssets/", StringComparison.Ordinal) &&
-                (!relative.EndsWith(".bin", StringComparison.OrdinalIgnoreCase) || File.Exists(Path.ChangeExtension(path, ".gltf"))))
-            {
-                continue;
-            }
             token.ThrowIfCancellationRequested();
             using var input = File.OpenRead(path);
             files.Add(new Map { { "path", relative }, { "offset", Number(assets.Position) }, { "size", Number(input.Length) } });
             input.CopyTo(assets);
         }
+        if (_clouds != null)
+        {
+            Pack("StarsColor.yaml", Find("StarsColor.yaml"));
+            Pack("BSC5", Find("BSC5"));
+        }
+        foreach (var file in _particleFiles)
+        {
+            Pack(file, Find(file));
+        }
+        var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
+        foreach (var path in Directory.EnumerateFiles(content, "*", options).Order(StringComparer.Ordinal))
+        {
+            var relative = Path.GetRelativePath(content, path).Replace('\\', '/');
+            if (_particleFiles.Contains(relative) || !relative.StartsWith("StreamingAssets/", StringComparison.Ordinal) &&
+                (!relative.EndsWith(".bin", StringComparison.OrdinalIgnoreCase) || File.Exists(Path.ChangeExtension(path, ".gltf"))))
+            {
+                continue;
+            }
+            Pack(relative, path);
+        }
         using (var writer = File.CreateText(Path.Combine(output, "scene.world")))
         {
             var scene = new Map { { "name", name }, { "prefabs", prefabs }, { "assets", _package }, { "streams", _streams }, { "landscapes", _landscapes },
-                { "meshes", Number(_meshes.Count) }, { "quality", _quality }, { "graphics", _profile }, { "files", files } };
+                { "meshes", Number(_meshes.Count) }, { "quality", _quality }, { "graphics", _profile }, { "files", files }, { "renderers", _renderers } };
             new YamlStream(new YamlDocument(scene)).Save(writer, false);
         }
         var draws = _draws.SelectMany(model => model).ToArray();
         var manifest = new
         {
             name, objects = _objectCount, draws, meshes = _meshes, materials, audio = _audio, assetBytes = assets.Length,
-            streams = _streamFiles, images = _images, terrainMaterials = _terrainMaterials, renderTargets = _targets, queues = _queues,
-            hasPanoramas = _hasPanoramas, shadows = _shadows, sky = _clouds, exposure = _exposure, bloom = _bloom, fog = _fog,
-            sortTransparent = _sortTransparent, dither = _dither, cacheSkyEnvironmentMaps = Bool(_profile, "cacheSkyEnvironmentMaps"),
-            textureBudgetMiB = _textureBudget, textureHysteresisMiB = _textureHysteresis,
-            screenPasses = _screenPasses, postPasses = _postPasses, screenTextures = _screenTextures, sceneDepth = _sceneDepth,
-            geometryPasses = _geometryPasses, surface = _surface, fallback = _fallback, motion = _motion
+            streams = _streamFiles, images = _images, terrainMaterials = _terrainMaterials, renderTargets = _targets,
+            sky = _clouds, graphSamplers = _graphSamplers, particles = _particles, sceneDepth = _sceneDepth,
+            textureBudgetMiB = _textureBudget, textureHysteresisMiB = _textureHysteresis
         };
         File.WriteAllText(Path.Combine(output, "game.json"), JsonSerializer.Serialize(manifest, JsonSerializerOptions.Web));
         report($"WebGPU prepared {_objectCount} objects, {draws.Length} draw groups, {materials.Length} materials and {_audio.Count} sound sources.");
     }
 
-    Exposure ReadExposure(Map camera)
+    // Package the original graph. The RHI parser owns execution order, target sizes,
+    // parameters and resource resolution, including repeated nodes and per-camera overrides.
+    void IncludeRenderer(Map camera)
     {
-        var renderer = Reference(camera, "rendererConfig") is { } id
-            ? Resolve(id, "FrameGraph").Path : Find("DefaultRenderer.renderer");
-        var graph = Read(renderer);
-        var passes = Items(graph, "frame").Cast<Map>().ToArray();
-        _shadows |= passes.Any(pass => Text(pass, "name") == "ShadowPrepass");
-        if (passes.Any(pass => Text(pass, "name") == "LightCulling"))
+        var id = Reference(camera, "rendererConfig");
+        string key = id?.ToString() ?? "default";
+        if (_renderers.Children.ContainsKey(key))
+        {
+            return;
+        }
+        string path = id.HasValue ? Resolve(id.Value, "FrameGraph").Path : Find("DefaultRenderer.renderer");
+        var graph = Read(path);
+        _renderers.Add(key, graph);
+        var textures = new Dictionary<string, Texture>();
+        foreach (Map sampler in Items(graph, "samplers"))
+        {
+            var uid = Reference(sampler, "fileId") ?? FileIdAt(Text(sampler, "path"));
+            textures.Add(Text(sampler, "name"), ReadTexture(uid));
+        }
+        _graphSamplers.Add(key, textures);
+        var resources = Items(graph, "renderTargets").Cast<Map>().Select(node => Text(node, "name"))
+            .Concat(textures.Keys).Append("BackBuffer").ToHashSet(StringComparer.Ordinal);
+        foreach (Map pass in Items(graph, "frame"))
+        {
+            var options = Links(pass, "string");
+            var targets = Links(pass, "renderTargets");
+            string node = Text(pass, "name");
+            _nodes.Add(node);
+            switch (node)
+            {
+                case "RenderScene":
+                    _surface |= targets.ContainsKey("reflectionSurface");
+                    _sceneDepth |= targets.ContainsKey("sceneDepth");
+                    break;
+                case "PostProcess":
+                case "MotionBlur":
+                    string shader = options.GetValueOrDefault("shader", node == "MotionBlur" ? "Shaders/MotionBlur.shader" : "");
+                    string[] defines = Defines(options);
+                    string program = "screen" + _jobs.Count;
+                    foreach (var target in targets.Values)
+                    {
+                        if (!resources.Contains(target))
+                        {
+                            throw new InvalidDataException($"Unresolved screen input {target} in {shader}.");
+                        }
+                    }
+                    AddShader(program, Find(shader), false, defines, targets.Keys.ToArray());
+                    break;
+                case "ExperimentalParticles":
+                    IncludeParticles(key, Text(pass, "tag", node), options);
+                    break;
+                case "DebugView":
+                    foreach (var define in new[] { "AO", "CASCADES", "LIGHT_TILES" })
+                    {
+                        AddProgram("debug" + _jobs.Count, Find(options["shader"]), define);
+                    }
+                    break;
+                case "ShadowPrepass":
+                    _shadows = true;
+                    break;
+                case "Sky":
+                    _clouds ??= ReadTexture(FileIdAt("Textures/CloudsMap.png"));
+                    if (Bool(_profile, "cloudsDithering"))
+                    {
+                        const string sampler = "g_ditherPatternSampler";
+                        var dither = textures.GetValueOrDefault(sampler) ?? ReadTexture(FileIdAt("Textures/DitherPattern.png"));
+                        textures[sampler] = dither with { Srgb = false, Mips = false };
+                    }
+                    break;
+            }
+        }
+    }
+
+    void IncludeParticles(string renderer, string tag, Dictionary<string, string> options)
+    {
+        string file = options["particlesData"];
+        string frames = Path.ChangeExtension(file, ".dat");
+        var header = Read(Find(file));
+        int count = Integer(header, "n", 0), length = Integer(header, "frames", 0);
+        int traces = Integer(header, "traceFrames", 0);
+        if (count < 1 || length < 1 || traces < 1 || Integer(header, "fps", 0) < 1 ||
+            checked((long)count * length * 80) != new FileInfo(Find(frames)).Length ||
+            (long)count * traces > int.MaxValue / 112)
+        {
+            throw new InvalidDataException("Invalid particle frame data in " + file);
+        }
+        _particleFiles.Add(file);
+        _particleFiles.Add(frames);
+        int source = AddModel(new Map { { "model", FileIdAt(options["particleModel"]).ToString() } }, false);
+        var shadow = (FileIdAt(options["particleShadowMaterial"]), false, -1);
+        _materialIds.TryAdd(shadow, _materialIds.Count);
+        _particleMaterials.Add(_draws[source][0].Material);
+        _particleMaterials.Add(_materialIds[shadow]);
+        _particles.Add(new(renderer, tag, source, _materialIds[shadow]));
+    }
+
+    void IncludeRendererShaders()
+    {
+        if (_particles.Count != 0)
+        {
+            AddShader("particles", Find("Experimental/MeshParticles/ComputeParticles.shader"), true, []);
+        }
+        var attachment = Find("Shaders/Attachment.shader");
+        AddProgram("filter", attachment);
+        AddProgram("resolveDepth", attachment, "RESOLVE_DEPTH");
+        AddProgram("resolveMsaa", attachment, "RESOLVE_DEPTH", "MSAA");
+        AddProgram("clearTile", attachment, "CLEAR_TILE");
+        AddProgram("blit", Find("Shaders/Blit.shader"));
+        if (_hasReflectionProbes)
+        {
+            AddProgram("captureSky", Find("Shaders/ReflectionCaptureSky.shader"));
+            AddProgram("captureFace", Find("Shaders/ReflectionCaptureFace.shader"));
+        }
+        if (_nodes.Contains("LightCulling") || _hasReflectionProbes)
         {
             AddCompute("lightCulling", "ComputeLightCulling");
         }
-        if (passes.Any(pass => Text(pass, "name") == "Sky"))
+        if (_nodes.Contains("DepthHighZ"))
         {
-            _clouds = ReadTexture(FindTexture("Textures/CloudsMap.png"));
-            if (Bool(_profile, "cloudsDithering"))
-            {
-                _dither = ReadTexture(FindTexture("Textures/DitherPattern.png")) with { Srgb = false, Mips = false };
-            }
+            AddCompute("highZ", "ComputeDepthHighZ");
+            AddCompute("highZInput", "ComputeDepthHighZ", "DEPTH_INPUT");
+            AddCompute("highZMsaa", "ComputeDepthHighZ", "MSAA_DEPTH_INPUT");
         }
-        if (passes.Any(pass => Text(pass, "name") == "RenderImGui"))
+        if (_nodes.Contains("DepthPrepass") || _nodes.Contains("RenderScene"))
         {
-            AddProgram("ui", Find("Shaders/ImGuiUI.shader"));
+            AddCompute("culling", "ComputeMeshCulling", "OCCLUSION_CULLING");
+            AddCompute("frustum", "ComputeMeshCulling");
+            AddCompute("depthFrustum", "ComputeMeshCulling", "DEPTH_INSTANCE_LAYOUT");
+            AddCompute("depthCulling", "ComputeMeshCulling", "DEPTH_INSTANCE_LAYOUT", "OCCLUSION_CULLING");
         }
-        var eye = passes.FirstOrDefault(pass => Text(pass, "name") == "EyeAdaptation");
-        static float[] Option(Map? pass, string name, params float[] fallback) =>
-            pass != null && Items(pass, "vec4").Cast<Map>().FirstOrDefault(map => Get(map, name) != null) is { } map
-                ? Vector(map, name, fallback) : fallback;
-        Texture? Sampler(string name)
-        {
-            var sampler = Items(graph, "samplers").Cast<Map>().FirstOrDefault(map => Text(map, "name") == name);
-            return sampler == null ? null : ReadTexture(Reference(sampler, "fileId") ?? FindTexture(Text(sampler, "path")));
-        }
-        if (passes.FirstOrDefault(pass => Text(pass, "name") == "AtmosphericFog") is { } fog)
-        {
-            var density = Option(fog, "fog", 0, 0, 0, 0);
-            var scattering = Option(fog, "scattering", .9f, .3f, .95f, .35f);
-            if (density[0] > 0 && scattering[2] > 0)
-            {
-                _fog = new(density, scattering, Option(fog, "sceneSunScattering", 0, 0, 0));
-                AddProgram("fog", Find("Shaders/AtmosphericFog.shader"));
-            }
-        }
-        if (passes.FirstOrDefault(pass => Text(pass, "name") == "Bloom") is { } bloom)
-        {
-            float Amount(string name) => Option(bloom, name, 0)[0];
-            float intensity = Amount("bloomIntensity");
-            if (intensity > 0)
-            {
-                var dirt = Amount("dirtIntensity") > 0 ? Sampler("g_lensDirtSampler") : null;
-                _bloom = new(intensity, Amount("scatter"), Amount("threshold"), Amount("knee"), Amount("dirtIntensity"), dirt);
-            }
-        }
-        // Tags are project-defined. Identify the final color pass by its shader.
-        var toneIndex = Array.FindLastIndex(passes, pass => Text(pass, "name") == "PostProcess" &&
-            (Text(pass, "tag") == "Tonemapping" ||
-                Path.GetFileName(Links(pass, "string").GetValueOrDefault("shader")) == "Tonemapping.shader"));
-        var tone = toneIndex >= 0 ? passes[toneIndex] : new Map();
-        var options = Links(tone, "string");
-        var defines = Defines(options);
-        if (defines.Length == 0)
-        {
-            defines = ["AGX"];
-        }
-        AddProgram("tone", Find(options.GetValueOrDefault("shader", "Shaders/Tonemapping.shader")), defines);
-        var uniforms = Uniforms(tone);
-        uniforms.TryAdd("whitePoint", [11.2f, 11.2f, 11.2f, 0]);
-        uniforms.TryAdd("exposureCompensation", [.15f, 0, 0, 0]);
-        var inputs = Inputs(tone);
-        inputs.Remove("color");
-        inputs.TryAdd("colorSampler", "Main");
-        inputs.TryAdd("averageLuminanceSampler", "AverageLuminance");
-
-        int scene = Array.FindIndex(passes, pass => Text(pass, "name") == "RenderScene");
-        foreach (var pass in passes.Where(pass => Text(pass, "name") == "RenderScene"))
-        {
-            var controls = Links(pass, "string");
-            var queue = controls.GetValueOrDefault("Tag");
-            _sortTransparent |= queue == "Transparent" && controls.GetValueOrDefault("Sorting") == "BackToFront";
-            if (queue == "OpaqueAndMasked")
-            {
-                _queues.AddRange(["Opaque", "Masked"]);
-            }
-            else if (!string.IsNullOrEmpty(queue))
-            {
-                _queues.Add(queue);
-            }
-        }
-        var needed = new HashSet<string>();
-        if (scene >= 0)
-        {
-            var targets = Links(passes[scene], "renderTargets");
-            var depth = targets.GetValueOrDefault("sceneDepth");
-            _surface = targets.GetValueOrDefault("reflectionSurface");
-            _fallback = targets.GetValueOrDefault("reflectionFallback");
-            int transparent = Array.FindIndex(passes, scene, pass => Text(pass, "name") == "RenderScene" &&
-                Links(pass, "string").GetValueOrDefault("Tag") == "Transparent");
-            if (transparent > scene)
-            {
-                var between = new HashSet<string> { "Main" };
-                TracePasses(graph, passes.AsSpan(scene + 1, transparent - scene - 1), between, _geometryPasses);
-                between.ExceptWith(["Main", "Secondary", "DepthBuffer", "MotionVectors", _surface ?? "", _fallback ?? ""]);
-                needed.UnionWith(between);
-            }
-            _sceneDepth = depth is "" or "~" or "null" ? null : depth;
-            if (_sceneDepth != null)
-            {
-                needed.Add(_sceneDepth);
-            }
-            needed.Add("g_AO");
-            TracePasses(graph, passes.AsSpan(0, scene), needed, _screenPasses);
-            needed.ExceptWith(["DepthBuffer", "HalfDepth", "g_AO"]);
-        }
-        if (passes.FirstOrDefault(pass => Text(pass, "name") == "MotionBlur") is { } motion)
-        {
-            var settings = Links(motion, "string");
-            var uniform = Uniforms(motion);
-            if (!uniform.TryGetValue("intensity", out var intensity) || intensity[0] > 0)
-            {
-                AddProgram("motion", Find(settings.GetValueOrDefault("shader", "Shaders/MotionBlur.shader")), Defines(settings));
-                _motion = new("motion", "Motion blur", "rgba16float", 1, new()
-                {
-                    ["depthSampler"] = "DepthBuffer", ["motionSampler"] = "MotionVectors", ["colorSampler"] = "Main"
-                }, uniform);
-            }
-        }
-        int start = Array.FindLastIndex(passes, pass => Text(pass, "name") == "RenderScene") + 1;
-        var post = inputs.Values.ToHashSet();
-        if (toneIndex > start)
-        {
-            TracePasses(graph, passes.AsSpan(start, toneIndex - start), post, _postPasses);
-        }
-        post.ExceptWith(["Main", "AverageLuminance"]);
-        needed.UnionWith(post);
-        if (needed.Remove("LinearDepth") || _jobs.ContainsKey("lightCulling"))
+        if ((_nodes.Contains("LinearizeDepth") || _hasReflectionProbes) && !_jobs.ContainsKey("linearize"))
         {
             AddProgram("linearize", Find("Shaders/LinearizeDepth.shader"));
         }
-        foreach (var name in needed)
+        if (_nodes.Contains("AtmosphericFog"))
         {
-            _screenTextures[name] = Sampler(name) ?? throw new InvalidDataException($"Unresolved screen input {name}.");
+            AddProgram("fog", Find("Shaders/AtmosphericFog.shader"));
         }
-        return new(Option(eye, "metering", 1.5f, .45f, .98f, 0), Option(eye, "adaptation", 0, 16, 3.6f, 1.2f),
-            string.Join(" ", defines), inputs, uniforms);
+        if (_nodes.Contains("EyeAdaptation"))
+        {
+            AddCompute("histogram", "ComputeHistogram");
+            AddCompute("luminance", "ComputeAverageLuminance");
+        }
+        if (_nodes.Contains("Bloom"))
+        {
+            AddCompute("downscale", "ComputeBloomDownscale");
+            AddCompute("upscale", "ComputeBloomUpscale");
+        }
+        if (_nodes.Contains("RenderImGui"))
+        {
+            AddProgram("ui", Find("Shaders/ImGuiUI.shader"));
+        }
+        if (_shadows || _hasReflectionProbes)
+        {
+            AddProgram("blurH", Find("Shaders/Blur.shader"), "HORIZONTAL", "EVSM");
+            AddProgram("blurV", Find("Shaders/Blur.shader"), "VERTICAL", "EVSM");
+        }
+        if (_clouds != null)
+        {
+            var sky = Find("Shaders/Sky.shader");
+            AddProgram("sky", sky);
+            foreach (var pass in new[] { "FILL", "CLOUDS", "SUN", "COMPOSE" })
+            {
+                AddProgram("sky" + pass, sky, pass);
+            }
+            if (Bool(_profile, "cloudsDithering"))
+            {
+                AddProgram("skyDither", sky, "CLOUDS", "DITHER");
+            }
+            AddProgram("cloudsResolve", Find("Shaders/CloudsResolve.shader"));
+            AddProgram("sunShafts", Find("Shaders/SunShafts.shader"));
+            AddProgram("stars", Find("Shaders/Stars.shader"));
+        }
+        if (_nodes.Contains("Environment") || _hasReflectionProbes)
+        {
+            AddCompute("brdf", "ComputeBrdfLut");
+            AddCompute("irradiance", "ComputeIrradianceMap");
+            AddCompute("specular", "ComputeEnvMap_IBL");
+            AddCompute("sheen", "ComputeSheenEnvMap");
+            AddCompute("equirect", "ComputeEquirect2Cube");
+        }
     }
 
     static Dictionary<string, string> Links(Map pass, string section) => Items(pass, section).Cast<Map>()
         .SelectMany(map => map.Children).ToDictionary(pair => pair.Key.ToString(), pair => pair.Value.ToString());
 
-    static Dictionary<string, string> Inputs(Map pass)
-    {
-        var inputs = Links(pass, "renderTargets");
-        inputs.Remove("depthStencil");
-        return inputs;
-    }
-
     static string[] Defines(Dictionary<string, string> options) => options.GetValueOrDefault("defines") is { } value
         && value is not ("~" or "null") ? value.Split(' ', StringSplitOptions.RemoveEmptyEntries) : [];
-
-    static Dictionary<string, float[]> Uniforms(Map pass) => new[] { "float", "vec4" }
-        .SelectMany(section => Items(pass, section).Cast<Map>()).SelectMany(map => map.Children)
-        .ToDictionary(pair => pair.Key.ToString().Split('.').Last(),
-            pair => pair.Value is Sequence vector ? vector.Children.Select(Parse).ToArray() : [Parse(pair.Value)]);
-
-    // Walk backwards so each input resolves to the most recent write, even when a blur reuses a target.
-    void TracePasses(Map graph, ReadOnlySpan<Map> passes, HashSet<string> needed, List<ScreenPass> chain)
-    {
-        for (int i = passes.Length - 1; i >= 0; i--)
-        {
-            var pass = passes[i];
-            if (Text(pass, "name") != "PostProcess")
-            {
-                continue;
-            }
-            var inputs = Inputs(pass);
-            if (!inputs.Remove("color", out var target) || !needed.Remove(target))
-            {
-                continue;
-            }
-            needed.UnionWith(inputs.Values);
-            var info = Items(graph, "renderTargets").Cast<Map>().FirstOrDefault(map => Text(map, "name") == target)
-                ?? throw new InvalidDataException($"Missing render target {target}.");
-            var scale = (Text(info, "width"), Text(info, "height")) switch
-            {
-                ("RenderWidth", "RenderHeight") => 1f,
-                ("RenderWidth/2", "RenderHeight/2") => .5f,
-                ("RenderWidth/4", "RenderHeight/4") => .25f,
-                ("RenderWidth/8", "RenderHeight/8") => .125f,
-                _ => throw new InvalidDataException($"Unsupported dimensions for {target}.")
-            };
-            var format = Text(info, "format") switch
-            {
-                "R8_UNORM" => "r8unorm",
-                "R16_SFLOAT" => "r16float",
-                "R16G16_SFLOAT" => "rg16float",
-                "R8G8B8A8_UNORM" => "rgba8unorm",
-                "R16G16B16A16_SFLOAT" => "rgba16float",
-                _ => throw new InvalidDataException($"Unsupported render target format for {target}.")
-            };
-            var options = Links(pass, "string");
-            var program = "screen" + _jobs.Count;
-            AddProgram(program, Find(options["shader"]), Defines(options));
-            chain.Add(new(program, target, format, scale, inputs, Uniforms(pass)));
-        }
-        chain.Reverse();
-    }
 
     // Return true for components instantiated in WebAssembly. Browser-only data is cooked separately.
     bool PrepareComponent(string type, Map properties)
@@ -438,6 +397,11 @@ internal sealed partial class WebGpuAssets(string output, string content, string
             case "Sailor::EditorComponent":
                 return false;
             case "Sailor::CameraComponent":
+                IncludeRenderer(properties);
+                if (Reference(properties, "rendererConfig") is { } renderer)
+                {
+                    properties.Children["rendererConfig"] = renderer.ToString("B");
+                }
                 if (Reference(properties, "renderTarget") is { } target)
                 {
                     AddTarget(target);
@@ -445,15 +409,15 @@ internal sealed partial class WebGpuAssets(string output, string content, string
                 }
                 else
                 {
-                    _exposure ??= ReadExposure(properties);
+                    _hasCamera = true;
                 }
                 return true;
             case "Sailor::ReflectionProbeComponent":
+                _hasReflectionProbes = true;
                 if (Reference(properties, "reflectionMap") is { } panorama)
                 {
                     if (!_package.Children.ContainsKey(panorama.ToString()))
                     {
-                        _hasPanoramas = true;
                         using var source = File.OpenRead(Resolve(panorama, "Texture").Path);
                         _package.Add(panorama.ToString(), new Map { { "type", "panorama" },
                             { "offset", Number(assets.Position) }, { "size", Number(source.Length) } });
@@ -585,7 +549,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
                 _materialIds.TryAdd(material, _materialIds.Count);
                 var center = (min + max) * .5f;
                 draws.Add(new(source, vertexOffset, skinOffset, indexOffset, surface.Indices.Length, _materialIds[material],
-                    [center.X, center.Y, center.Z, Vector3.Distance(min, center)], []));
+                    [center.X, center.Y, center.Z, Vector3.Distance(min, center)]));
             }
             int lods = Bool(asset.Metadata, "bGenerateLods", true)
                 ? Math.Clamp(Integer(asset.Metadata, "numGeneratedLods", 2), 0, 8) : 0;
@@ -595,17 +559,10 @@ internal sealed partial class WebGpuAssets(string output, string content, string
             _meshes.Add(new(file, target.Position - start, lods,
                 Math.Clamp(Float(asset.Metadata, "lodReductionFactor", .5f), .05f, .95f)));
         }
-        if (!lazy)
-        {
-            foreach (var draw in _draws[source])
-            {
-                draw.Objects.Add(_objectCount);
-            }
-        }
         return source;
     }
 
-    object Material(Guid id, bool skinned, int landscape)
+    object Material(Guid id, bool skinned, int landscape, bool particle)
     {
         token.ThrowIfCancellationRequested();
         var data = id == Guid.Empty ? new Map() : Read(Resolve(id, "Material").Path);
@@ -620,11 +577,11 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         string[] skin = skinned ? ["SKINNING"] : [];
         var keywords = Items(data, "defines").Select(define => define.ToString())
             .Where(d => d is not ("SKINNING" or "MOTIONS" or "SSLR_SURFACE")).Concat(skin).ToList();
-        if (_motion != null && supported.Contains("MOTIONS"))
+        if (_nodes.Contains("MotionBlur") && supported.Contains("MOTIONS"))
         {
             keywords.Add("MOTIONS");
         }
-        if (_surface != null && queue != "Transparent" && supported.Contains("SSLR_SURFACE"))
+        if (_surface && queue != "Transparent" && supported.Contains("SSLR_SURFACE"))
         {
             keywords.Add("SSLR_SURFACE");
         }
@@ -680,7 +637,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
             AddProgram("linearize", Find("Shaders/LinearizeDepth.shader"));
         }
         string? shadow = null;
-        bool masked = queue == "Masked" || defines.Contains("ALPHA_CUTOUT");
+        bool masked = queue == "Masked";
         string[] depthDefines = masked ? [..skin, "MASKED"] : skin;
         string depthSuffix = (skinned ? "Skin" : "") + (masked ? "Masked" : "");
         bool contact = Float(Mapping(_profile, "contactShadows"), "strength", 0) > 0;
@@ -690,33 +647,47 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         }
         bool depthWrite = Bool(data, "bEnableZWrite", queue != "Transparent");
         bool depthTest = Bool(data, "bEnableDepthTest", true);
-        bool depth = (queue is "Opaque" or "Masked") && depthTest && depthWrite &&
-            (contact || _jobs.ContainsKey("lightCulling") || _screenPasses.Count != 0 || _sceneDepth != null);
-        if (_shadows && queue is "Opaque" or "Masked")
+        bool prepass = !particle && (queue is "Opaque" or "Masked") && depthTest && depthWrite &&
+            (_nodes.Contains("DepthPrepass") || _hasReflectionProbes);
+        bool depth = prepass && Bool(data, "bCustomDepthShader", false);
+        if (depth && supported.Contains("DEPTH_ONLY") && !_jobs.ContainsKey(program + "Depth"))
         {
-            string? variant = supported.Contains("PACKED_SHADOW_CASTER") ? "PACKED_SHADOW_CASTER" :
-                supported.Contains("SHADOW_CASTER") ? "SHADOW_CASTER" : null;
+            AddProgram(program + "Depth", shader, [..defines, "DEPTH_ONLY"]);
+        }
+        if (prepass && !_jobs.ContainsKey("depth" + depthSuffix))
+        {
+            AddProgram("depth" + depthSuffix, Find("Shaders/DepthOnly.shader"), depthDefines);
+        }
+        if (!particle && (_shadows || _hasReflectionProbes) && queue is "Opaque" or "Masked")
+        {
+            string? variant = supported.Contains("PACKED_SHADOW_CASTER") ? "PACKED_SHADOW_CASTER" : null;
             shadow = (variant == null ? "shadow" : program + "Shadow") + depthSuffix;
             if (!_jobs.ContainsKey(shadow))
             {
                 if (variant == null)
                 {
-                    AddProgram(shadow, Find("Shaders/ShadowCaster.shader"), depthDefines);
+                    var caster = Find("Shaders/ShadowCaster.shader");
+                    AddProgram(shadow, caster, depthDefines);
+                    AddProgram(shadow + "Evsm", caster, [..depthDefines, "EVSM"]);
                 }
                 else
                 {
-                    var options = defines.Where(d => d is not ("MOTIONS" or "SSLR_SURFACE")).Append(variant).ToList();
+                    var options = defines.Append(variant).ToList();
                     if (masked && supported.Contains("ALPHA_CUTOUT"))
                     {
                         options.Add("ALPHA_CUTOUT");
                     }
                     AddProgram(shadow, shader, options.Distinct().ToArray());
+                    if (supported.Contains("EVSM"))
+                    {
+                        AddProgram(shadow + "Evsm", shader, [..options.Distinct(), "EVSM"]);
+                    }
                 }
             }
         }
         return new
         {
-            program, shadow, depth, skinned, uniforms, textures, queue, cull = Text(data, "cullMode", "Back"),
+            program, shadow, depth, skinned, particle, uniforms, textures, queue, cull = Text(data, "cullMode", "Back"),
             motion = defines.Contains("MOTIONS"), surface = defines.Contains("SSLR_SURFACE"),
             blend = Text(data, "blendMode", "None"), depthWrite, depthTest
         };
@@ -737,11 +708,11 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         throw new InvalidDataException("Missing shader dependency " + relative);
     }
 
-    void AddCompute(string id, string shader) => AddShader(id, Find("Shaders/" + shader + ".shader"), true, []);
+    void AddCompute(string id, string shader, params string[] defines) => AddShader(id, Find("Shaders/" + shader + ".shader"), true, defines);
 
     void AddProgram(string id, string path, params string[] defines) => AddShader(id, path, false, defines);
 
-    void AddShader(string id, string path, bool compute, string[] defines)
+    void AddShader(string id, string path, bool compute, string[] defines, string[]? inputs = null)
     {
         if (!path.EndsWith(".shader", StringComparison.OrdinalIgnoreCase))
         {
@@ -788,7 +759,9 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         {
             throw new InvalidDataException("Missing shader stage in " + name);
         }
-        _jobs.Add(id, new { name, stages });
+        var root = WorkspacePathPolicy.IsInsideRoot(content, path) ? content : engineContent;
+        string asset = Path.GetRelativePath(root, path).Replace('\\', '/');
+        _jobs.Add(id, new { name, stages, asset, defines, supported, inputs });
     }
 
     static void WriteVertices(WorldChunkGeometry.Surface surface, Stream target)
@@ -840,8 +813,8 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         target.Write(MemoryMarshal.AsBytes(packed.AsSpan()));
     }
 
-    Guid FindTexture(string path) => Reference(Read(Find(path + ".asset")), "fileId") ??
-        throw new InvalidDataException("Missing texture fileId for " + path);
+    Guid FileIdAt(string path) => Reference(Read(Find(path + ".asset")), "fileId") ??
+        throw new InvalidDataException("Missing fileId for " + path);
 
     int AddTarget(Guid id)
     {

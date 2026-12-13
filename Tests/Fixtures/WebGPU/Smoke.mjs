@@ -225,6 +225,8 @@ function publishStreaming(scene) {
         }
         box.gameObjects[0].components = [0];
         box.gameObjects[0].mobilityType = "Static";
+        // Keep the geometry in view while crossing all streaming thresholds.
+        box.gameObjects[0].position = [0, 0, -60, 1];
         box.components.length = 1;
         box.components[0].overrideProperties.model = model;
         delete box.components[0].overrideProperties.overrideMaterials;
@@ -343,9 +345,9 @@ function publishAnimated(scene) {
     delete renderer.overrideProperties.overrideMaterials;
     animator.typename = "Sailor::AnimatorComponent";
     animator.overrideProperties.animation = clip;
-    for (const [i, lightType] of ["Directional", "Spot", "Point"].entries())
+    for (const [i, lightType] of ["Directional", "Spot", "Point", "Point", "Point"].entries())
     {
-        const prefix = String(i + 1);
+        const prefix = String(i < 3 ? i + 1 : i + 3);
         const instanceId = prefix + "5AB6AB755A55258BFFD";
         world.prefabs.push({ gameObjects: [{ ...world.prefabs[0].gameObjects[0], instanceId, name: lightType }],
             components: [{ typename: "Sailor::LightComponent", overrideProperties: {
@@ -375,7 +377,30 @@ function publishAnimated(scene) {
     writeFileSync(scene, stringify(world));
     writeFileSync(join(workspace, "ProjectSettings.yaml"), stringify({ graphics: { defaultQuality: "High", presets: {
         High: { msaaSamples: 4, cloudsDithering: true, cacheSkyEnvironmentMaps: true, shadowCascadeCount: 4, shadowCascadeResolutions: [1024,512,512,256] } } } }));
+    const graph = join(content, "DefaultRenderer.renderer");
+    const pipeline = parse(readFileSync(join(engine, "Content/DefaultRenderer.renderer"), "utf8"));
+    const { frame } = pipeline;
+    frame.splice(frame.findIndex(p => p.name === "MotionBlur"), 0, {
+        name: "ExperimentalParticles",
+        renderTargets: [{ color: "Main" }, { depthStencil: "DepthBuffer" }],
+        string: [{ particlesData: "Trace.yaml" }, { particleModel: "Experimental/MeshParticles/Particle.gltf" },
+            { particleShadowMaterial: "Experimental/MeshParticles/ParticleShadow.mat" }]
+    });
+    const output = frame.findIndex(p => p.name === "Blit" && p.renderTargets.some(r => r.dst === "EditorOutput"));
+    frame[output] = { name: "DebugView", string: [{ shader: "Shaders/Debug.shader" }],
+        renderTargets: [...frame[output].renderTargets, { linearDepth: "LinearDepth" }] };
+    writeFileSync(graph, stringify(pipeline));
+    const trace = join(content, "Trace.dat");
+    writeFileSync(join(content, "Trace.yaml"), stringify({ screenW: 640, screenH: 360, n: 1, fps: 10,
+        frames: 2, traceFrames: 3, traceDecay: .6 }));
+    const data = new Float32Array([1, .1, .2, 0, -1, 1, -3, 1, 1, 0, 0, 1, 0, 1, -3, 1, 0, 1, 0, 1]);
+    writeFileSync(trace, data);
+    publish("incomplete-particles", /Invalid particle frame data/);
+    writeFileSync(trace, new Float32Array([...data, ...data]));
     const site = publish("animated");
+    rmSync(graph);
+    rmSync(trace);
+    rmSync(join(content, "Trace.yaml"));
     rmSync(join(workspace, "ProjectSettings.yaml"));
     const removed = mesh.skins[0].joints.pop();
     writeFileSync(join(content, "Skinned.gltf"), JSON.stringify(mesh));
@@ -452,13 +477,14 @@ async function verifyShaderCatalog(page) {
             }
             // Linking also validates the varying interface, target formats,
             // shader-stage visibility and the adapter's per-stage limits.
-            const depthOnly = name.endsWith(" DEPTH_ONLY");
-            const count = depthOnly ? 0 : name.endsWith(" SSLR_SURFACE") ? 4 : name.endsWith(" MOTIONS") ? 2 : 1;
+            const count = Math.max(-1, ...frag.interfaceSlots) + 1;
             const format = frag.code.includes("-> @location(0) f32") ? "r16float" : "rgba16float";
-            const targets = Array.from({ length: count }, (_, i) => count === 4 && i === 1 ? null : { format });
+            const targets = Array.from({ length: count }, (_, i) => frag.interfaceSlots.includes(i) ? { format } : null);
             await device.createRenderPipelineAsync({ label: name, layout: "auto", vertex: { module: modules[0], buffers },
                 fragment: { module: modules[1], targets }, depthStencil: { format: "depth32float",
-                    depthWriteEnabled: true, depthCompare: "greater-equal" } });
+                    depthWriteEnabled: true, depthCompare: "greater-equal" } }).catch(error => {
+                throw new Error(name + " failed to link. " + error.message);
+            });
         }
         device.destroy();
         return stages;
@@ -491,6 +517,228 @@ async function pointerCoordinates(page) {
     return (x, y) => [(x - x0) * 300 / (x1 - x0), (y - y0) * 300 / (y1 - y0)];
 }
 
+// Observe actual RHI commands. EmDawn passes byte ranges of the Wasm heap.
+function observeGpu(channel) {
+    const views = new WeakMap(), meshes = new Set(), landscape = new WeakSet();
+    window.framesUploaded = window.chunks = 0;
+    window.resident = [];
+    window.passes = [];
+    window.samples = {};
+    window.pipelines = new Set();
+    function observe(type, method, inspect) {
+        const original = type.prototype[method];
+        type.prototype[method] = function (...args) {
+            const result = Reflect.apply(original, this, args);
+            inspect(this, result, ...args);
+            return result;
+        };
+    }
+    observe(GPUTexture, "createView", (texture, view, descriptor) => {
+        views.set(view, texture);
+        if (descriptor?.dimension === "2d-array" && texture.width === 4096)
+        {
+            window.atlasPages = texture.depthOrArrayLayers;
+        }
+    });
+    if (channel === 0)
+    {
+        // Emulate an adapter that can only draw nonzero firstInstance directly.
+        const request = GPUAdapter.prototype.requestDevice;
+        GPUAdapter.prototype.requestDevice = function (options = {}) {
+            const requiredFeatures = (options.requiredFeatures ?? []).filter(name => name !== "indirect-first-instance");
+            return request.call(this, { ...options, requiredFeatures });
+        };
+        observe(GPURenderPassEncoder, "drawIndexedIndirect", () => window.usedIndirect = true);
+    }
+    if (channel === "mips")
+    {
+        window.boundMips = [];
+        const pairs = new WeakMap();
+        observe(GPUDevice, "createBindGroup", (_, group, descriptor) => {
+            const widths = descriptor.entries.map(entry => views.get(entry.resource)?.width).filter(Boolean);
+            if (widths.length === 2)
+            {
+                pairs.set(group, widths);
+            }
+        });
+        observe(GPURenderPassEncoder, "setBindGroup", (_, result, index, group) => {
+            const widths = pairs.get(group);
+            const last = window.boundMips.at(-1);
+            if (index === 3 && widths && (last?.[0] !== widths[0] || last?.[1] !== widths[1]))
+            {
+                window.boundMips.push(widths);
+            }
+        });
+    }
+    observe(GPUCanvasContext, "getCurrentTexture", () => {
+        window.resident = [...meshes];
+        meshes.clear();
+        ++window.framesUploaded;
+    });
+    observe(GPURenderPassEncoder, "setVertexBuffer", (_, pass, slot, buffer) => {
+        if (buffer.label.endsWith(".mesh"))
+        {
+            meshes.add(buffer.label);
+        }
+        if (buffer.label === "Landscape" && !landscape.has(buffer))
+        {
+            landscape.add(buffer);
+            ++window.chunks;
+        }
+    });
+    for (const type of [GPURenderPassEncoder, GPUComputePassEncoder])
+    {
+        observe(type, "setPipeline", (_, pass, pipeline) => window.pipelines.add(pipeline.label));
+    }
+    observe(GPUCommandEncoder, "beginRenderPass", (_, pass, descriptor) => {
+        const label = descriptor.label ?? "";
+        if (label.startsWith("DepthPrepass QueueTag:Opaque"))
+        {
+            window.samples.depth = views.get(descriptor.depthStencilAttachment.view)?.sampleCount;
+        }
+        if (label.startsWith("RenderScene QueueTag:Opaque"))
+        {
+            const color = views.get(descriptor.colorAttachments[0].view);
+            window.samples.opaque = color.sampleCount;
+            window.sceneSize = [color.width, color.height];
+        }
+        if (channel === 2 && window.framesUploaded === 1)
+        {
+            window.passes.push(label);
+        }
+    });
+    observe(GPUQueue, "writeBuffer", (_, result, buffer, offset, source, start = 0, count) => {
+        const unit = source.BYTES_PER_ELEMENT ?? 1;
+        const bytes = count === undefined ? source.byteLength - start * unit : count * unit;
+        const address = (source.byteOffset ?? 0) + start * unit;
+        const data = new Float32Array(source.buffer ?? source, address, bytes / 4);
+        const words = new Uint32Array(data.buffer, address, data.length);
+        if (buffer.label === "frameData" && data.length >= 54 && offset === 0)
+        {
+            window.observer = data[48];
+            window.viewport = Array.from(words.subarray(52, 54));
+        }
+        if (buffer.label === "bones" && data.length === 32)
+        {
+            window.firstJoint ??= data[28];
+            window.joint = data[28];
+        }
+        if (buffer.label === "shadowAtlasTiles")
+        {
+            window.tiles = words.length;
+            window.lastPage = Math.max(...Array.from(words, tile => tile >>> 15));
+        }
+        if (buffer.label === "shadowIndices")
+        {
+            window.shadowSlots = Array.from(words, slot => slot & 0x7fffffff);
+        }
+        if (buffer.label !== "data" || buffer.size % 192 || data.length % 48)
+        {
+            return;
+        }
+        for (let i = 0; i < data.length; i += 48)
+        {
+            if (data[i + 15] !== 1)
+            {
+                continue;
+            }
+            const [x, y, z] = data.subarray(i + 12, i + 15);
+            if (x === 0 && y === 0 && z === 0)
+            {
+                window.rotation = data[i + 2];
+            }
+            if (channel === "stream" && x === 34 && z === 0)
+            {
+                const valid = words[i + 45];
+                window.validMotion = valid;
+                queueMicrotask(() => {
+                    const current = meshes.values().next().value;
+                    if (current && window.meshHistory?.[0] !== current)
+                    {
+                        window.meshHistory = [current, valid];
+                    }
+                });
+            }
+            if (channel === "physics")
+            {
+                if (y > 49 && window.initialHeight === undefined)
+                {
+                    window.initialHeight = y;
+                    window.body = [x, z];
+                }
+                if (window.body && window.body[0] === x && window.body[1] === z)
+                {
+                    window.currentHeight = y;
+                }
+            }
+        }
+    });
+}
+
+async function verifyMipBudget(page, directory, address) {
+    // Two 512 RGBA8 mip chains take 2.67 MiB. At 2 MiB one must shrink,
+    // and with a 1 MiB low watermark both must shrink to 256.
+    const game = JSON.parse(readFileSync(join(directory, "game.json")));
+    const levels = [512, 256, 128, 64];
+    const pixels = await page.evaluate(levels => {
+        const canvas = document.createElement("canvas");
+        return levels.map(size => {
+            canvas.width = canvas.height = size;
+            const ctx = canvas.getContext("2d");
+            ctx.fillStyle = "#0f0f0f";
+            ctx.fillRect(0, 0, size, size);
+            return canvas.toDataURL().split(",")[1];
+        });
+    }, levels);
+    const { baseColorSampler, detailSampler } = game.materials[0].textures;
+    const small = baseColorSampler.file;
+    for (const sampler of [...Object.values(game.graphSamplers.default), game.sky])
+    {
+        sampler.file = small;
+    }
+    const requested = [];
+    const { promise, resolve } = Promise.withResolvers();
+    for (const [i, texture] of [baseColorSampler, detailSampler].entries())
+    {
+        texture.mips = true;
+        texture.file = "test-" + i + "-512.png";
+        game.images[texture.file] = levels.map(width => ({ file: "test-" + i + "-" + width + ".png", width, height: width }));
+    }
+    await page.route("**/test-*.png", async route => {
+        const size = Number(/-(\d+)\.png$/.exec(route.request().url())[1]);
+        requested.push(size);
+        if (size === 128)
+        {
+            await promise;
+        }
+        await route.fulfill({ contentType: "image/png", body: Buffer.from(pixels[levels.indexOf(size)], "base64") });
+    });
+    game.textureBudgetMiB = 2;
+    game.textureHysteresisMiB = 1;
+    await page.route("**/game.json", route => route.fulfill({ json: game }));
+    await page.setViewportSize({ width: 960, height: 540 });
+    await page.goto(address);
+    await page.waitForFunction(() => window.boundMips?.length && window.framesUploaded > 4);
+    assert.deepEqual(requested.slice(0, 2), [64, 64]);
+    assert.ok(requested.includes(128));
+    assert.deepEqual(await page.evaluate(() => window.boundMips), [[64, 64]]);
+    resolve();
+    await page.waitForFunction(() => window.boundMips.some(pair => Math.min(...pair) === 256));
+    const frame = await page.evaluate(() => window.framesUploaded);
+    await page.waitForFunction(frame => window.framesUploaded > frame + 12, frame);
+    assert.ok(!requested.includes(512));
+    const transitions = await page.evaluate(() => window.boundMips);
+    assert.deepEqual(transitions.at(-1), [256, 256]);
+    assert.ok(transitions.every(pair => pair.every(width => width >= 64)));
+    game.textureHysteresisMiB = 0;
+    requested.length = 0;
+    await page.reload();
+    await page.waitForFunction(() => window.boundMips?.some(pair => pair.includes(512)));
+    assert.deepEqual(await page.evaluate(() => window.boundMips.at(-1).sort((a, b) => a - b)), [256, 512]);
+    assert.equal(requested.filter(size => size === 512).length, 1);
+    console.log("Held both 64 px previews during delayed fetches and verified the 2 MiB budget with and without hysteresis.");
+}
+
 async function verify(browser, directory, channel) {
     const preview = spawn("dotnet", [cli, "--preview", directory], { stdio: ["ignore", "pipe", "inherit"] });
     const exit = once(preview, "exit");
@@ -498,129 +746,12 @@ async function verify(browser, directory, channel) {
     try
     {
         const errors = [];
-        if (channel === "stream")
-        {
-            await page.addInitScript(() => {
-                window.resident = [];
-                window.framesUploaded = 0;
-                const destroy = GPUBuffer.prototype.destroy;
-                GPUBuffer.prototype.destroy = function () {
-                    window.resident = window.resident.filter(name => name !== this.label);
-                    return destroy.call(this);
-                };
-                const write = GPUQueue.prototype.writeBuffer;
-                GPUQueue.prototype.writeBuffer = function (buffer, offset, data, ...rest) {
-                    if (buffer.label.endsWith(".mesh"))
-                    {
-                        window.resident.push(buffer.label);
-                    }
-                    if (buffer.label === "PerInstanceData")
-                    {
-                        ++window.framesUploaded;
-                        window.observer = data[12];
-                        // The spawned object is at (34,0,0), the camera is at (34,0,3).
-                        for (let i = 48; i < rest[1]; i += 48)
-                        {
-                            if (data[i + 12] === 34 && data[i + 14] === 0)
-                            {
-                                window.validMotion = new Uint32Array(data.buffer, data.byteOffset)[i + 45];
-                                if (window.meshHistory?.[0] !== window.resident[0])
-                                {
-                                    window.meshHistory = [window.resident[0], window.validMotion];
-                                }
-                            }
-                        }
-                    }
-                    return write.call(this, buffer, offset, data, ...rest);
-                };
-            });
-        }
-        else if (channel === 2)
-        {
-            await page.addInitScript(() => {
-                const begin = GPUCommandEncoder.prototype.beginRenderPass;
-                window.passes = new Set();
-                GPUCommandEncoder.prototype.beginRenderPass = function (descriptor) {
-                    window.passes.add(descriptor.label);
-                    return begin.call(this, descriptor);
-                };
-            });
-        }
-        else
-        {
-            // Observe the matrices uploaded for the project cube and the
-            // dynamic box in PhysicsFallingBodies without in-game test hooks.
-            await page.addInitScript(() => {
-                const write = GPUQueue.prototype.writeBuffer;
-                GPUQueue.prototype.writeBuffer = function (buffer, offset, data, ...rest) {
-                    if (buffer.label === "PerInstanceData" && data[15] === 1)
-                    {
-                        window.rotation = data[48 + 2];
-                        const y = data[3 * 48 + 13];
-                        window.initialHeight ??= y;
-                        window.currentHeight = y;
-                    }
-                    if (buffer.label === "FrameData")
-                    {
-                        window.viewport = Array.from(new Uint32Array(data.buffer, data.byteOffset + 52 * 4, 2));
-                    }
-                    if (buffer.label === "Bone matrices" && data.length === 32)
-                    {
-                        window.firstJoint ??= data[28];
-                        window.joint = data[28];
-                    }
-                    if (buffer.label === "Shadow tiles")
-                    {
-                        window.tiles = data.length;
-                    }
-                    if (buffer.label === "Shadow indices")
-                    {
-                        window.shadowSlots = Array.from(data, slot => slot & 0x7fffffff);
-                    }
-                    return write.call(this, buffer, offset, data, ...rest);
-                };
-            });
-        }
+        await page.addInitScript(observeGpu, channel ?? "physics");
         if (channel === 0)
         {
             await page.addInitScript(() => {
                 HTMLCanvasElement.prototype.requestPointerLock = async () => {
                     throw new DOMException("Pointer lock requires a user gesture.", "NotAllowedError");
-                };
-                const allocate = GPUDevice.prototype.createTexture;
-                GPUDevice.prototype.createTexture = function (descriptor) {
-                    const image = allocate.call(this, descriptor);
-                    if (descriptor.label === "HDR scene")
-                    {
-                        window.sceneSize = [image.width, image.height];
-                    }
-                    return image;
-                };
-            });
-        }
-        if (channel === "animation")
-        {
-            await page.addInitScript(() => {
-                window.compute = new Set();
-                window.samples = {};
-                window.chunks = 0;
-                const begin = GPUCommandEncoder.prototype.beginComputePass;
-                GPUCommandEncoder.prototype.beginComputePass = function (descriptor) {
-                    window.compute.add(descriptor?.label);
-                    return begin.call(this, descriptor);
-                };
-                const bundles = GPUDevice.prototype.createRenderBundleEncoder;
-                GPUDevice.prototype.createRenderBundleEncoder = function (descriptor) {
-                    window.samples[descriptor.label] = descriptor.sampleCount;
-                    return bundles.call(this, descriptor);
-                };
-                const buffer = GPUDevice.prototype.createBuffer;
-                GPUDevice.prototype.createBuffer = function (descriptor) {
-                    if (descriptor.label === "Landscape" && descriptor.size > 8 * 8 * 72)
-                    {
-                        ++window.chunks;
-                    }
-                    return buffer.call(this, descriptor);
                 };
             });
         }
@@ -635,6 +766,12 @@ async function verify(browser, directory, channel) {
         const [line] = await Promise.race([once(lines, "line"), exit]);
         const address = /http:\/\/127\.0\.0\.1:\d+\//.exec(line)?.[0];
         assert.ok(address, "The build preview could not start.");
+        if (channel === "mips")
+        {
+            await verifyMipBudget(page, directory, address);
+            assert.deepEqual(errors, []);
+            return;
+        }
         await page.goto(address);
         await page.waitForFunction(() => document.querySelector("#loading").hidden || document.querySelector("progress").hidden);
         assert.deepEqual(errors, []);
@@ -649,12 +786,19 @@ async function verify(browser, directory, channel) {
         {
             await page.waitForFunction(() => window.joint > 0.15);
             const result = await page.evaluate(() => [window.firstJoint, window.tiles, window.rotation, window.chunks,
-                window.compute.has("EVSM near cascade"), window.compute.has("Light culling"),
+                window.pipelines.has("Blur.shader HORIZONTAL EVSM"), window.pipelines.has("ComputeLightCulling.shader"),
                 window.samples.depth, window.samples.opaque]);
-            assert.deepEqual(result, [0, 11, 0, 4, true, true, 4, 4]);
-            assert.deepEqual(await page.evaluate(() => window.shadowSlots), [0x7fffffff, 4, 5, 0x7fffffff]);
+            // The shared shadow table reserves five directional slots even with four active cascades.
+            assert.deepEqual(result, [0, 24, 0, 4, true, true, 4, 4]);
+            const particlePasses = await page.evaluate(() => [...window.pipelines].filter(name => name.includes("Particle")));
+            assert.deepEqual(particlePasses.sort(), ["ComputeParticles.shader", "Particle.shader", "Particle.shader SHADOW_CASTER"]);
+            const slots = await page.evaluate(() => window.shadowSlots);
+            // Equidistant point lights can be allocated in any order. Each occupies six adjacent faces.
+            assert.deepEqual(slots.slice(2, 5).sort((a, b) => a - b), [6, 12, 18]);
+            assert.deepEqual([slots[0], slots[1], slots[5]], [0x7fffffff, 5, 0x7fffffff]);
+            assert.deepEqual(await page.evaluate(() => [window.atlasPages, window.lastPage]), [2, 1]);
             assert.deepEqual(errors, []);
-            console.log(browser.browserType().name(), "Skinning, terrain, MSAA depth, light culling, four cascades, EVSM, spot and point shadows.");
+            console.log(browser.browserType().name(), "Skinning, terrain, MSAA depth, light culling, four cascades, EVSM and two pages of local shadows.");
             return;
         }
         if (channel === undefined)
@@ -672,6 +816,8 @@ async function verify(browser, directory, channel) {
         });
         if (channel === 0)
         {
+            assert.equal(await page.evaluate(() => Boolean(window.usedIndirect) ||
+                [...window.pipelines].some(name => name.startsWith("ComputeMeshCulling.shader"))), false);
             assert.deepEqual(await sizes(), [[1280, 720], [960, 540], [960, 540]]);
         }
         await page.setViewportSize({ width: 420, height: 520 });
@@ -694,9 +840,24 @@ async function verify(browser, directory, channel) {
         assert.ok(corner.every(v => v > 10), "Default sky missing " + JSON.stringify(pixels));
         if (channel === 2)
         {
-            const passes = await page.evaluate(() => [...window.passes]);
-            assert.deepEqual(passes.slice(-4), ["Atmospheric fog", "DepthOfField.shader PREFILTER NEAR_ONLY",
-                "DepthOfField.shader NEAR NEAR_ONLY", "Tonemapping"]);
+            const order = () => page.evaluate(() => window.passes.filter(name =>
+                /AtmosphericFog|MotionBlur|DepthOfField|Tonemapping/.test(name)));
+            const fog = "AtmosphericFog";
+            const motion = "PostProcess:Shaders/MotionBlur.shader";
+            const film = ["PostProcess:Shaders/DepthOfField.shader", "PostProcess:Shaders/DepthOfField.shader",
+                "PostProcess:Shaders/Tonemapping.shader"];
+            assert.deepEqual(await order(), [fog, motion, ...film]);
+            // Move the same fog node past motion blur and its blit. Neither
+            // the compiled shaders nor the runtime change between these runs.
+            const world = parse(readFileSync(join(directory, "scene.world"), "utf8"));
+            const frame = world.renderers.default.frame;
+            const [node] = frame.splice(frame.findIndex(p => p.name === fog), 1);
+            frame.splice(frame.findIndex(p => p.name === "EyeAdaptation"), 0, node);
+            await page.route("**/scene.world", route => route.fulfill({ body: stringify(world) }));
+            await page.reload();
+            await page.waitForFunction(() => window.framesUploaded > 1 || document.querySelector("progress").hidden);
+            assert.deepEqual(errors, []);
+            assert.deepEqual(await order(), [motion, fog, ...film]);
         }
         assert.deepEqual(errors, []);
         console.log(browser.browserType().name(), "left/right RGB", left, right, "background RGB", corner);
@@ -756,34 +917,38 @@ try
     // Displace the box away from the camera and mask it with a texture.
     // The front face must be 2.75 m away in both the depth and color passes.
     const graph = join(workspace, "Content/DefaultRenderer.renderer");
-    const passes = [
-        "renderTargets:",
-        "- {name: Contact, format: R16_SFLOAT, width: RenderWidth/2, height: RenderHeight/2}",
-        "- {name: Lens, format: R16G16B16A16_SFLOAT, width: RenderWidth/2, height: RenderHeight/2}",
-        "- {name: Near, format: R16G16B16A16_SFLOAT, width: RenderWidth/2, height: RenderHeight/2}",
-        "frame:",
-        "- name: Sky",
-        "- name: PostProcess",
-        "  string: [{shader: Shaders/Blit.shader}]",
-        "  renderTargets: [{color: Contact}, {colorSampler: LinearDepth}]",
-        "- name: RenderScene",
-        "  renderTargets: [{sceneDepth: Contact}]",
-        "- name: AtmosphericFog",
-        "  vec4: [{fog: [0.001, 0.05, 30, 100]}]",
-        "- name: PostProcess",
-        "  string: [{shader: Shaders/DepthOfField.shader}, {defines: PREFILTER NEAR_ONLY}]",
-        "  vec4: [{data.lens: [1.35, 0.35, 0, 16]}]",
-        "  renderTargets: [{color: Lens}, {colorSampler: Main}, {depthSampler: LinearDepth}]",
-        "- name: PostProcess",
-        "  string: [{shader: Shaders/DepthOfField.shader}, {defines: NEAR NEAR_ONLY}]",
-        "  vec4: [{data.lens: [1.35, 0.35, 0, 16]}]",
-        "  renderTargets: [{color: Near}, {lensSampleSampler: Lens}]",
-        "- name: PostProcess",
-        "  tag: Film",
-        "  string: [{shader: Shaders/Tonemapping.shader}, {defines: FILM FILM_NEAR_DOF}]",
-        "  vec4: [{data.filmGrade: [0, 1, 0, 0]}]",
-        "  renderTargets: [{color: Output}, {nearBlurSampler: Near}]"
-    ].join("\n");
+    const renderer = parse(readFileSync(join(engine, "Content/DefaultRenderer.renderer"), "utf8"));
+    const { frame } = renderer;
+    writeFileSync(graph, stringify({ ...renderer, frame: [...frame, { name: "UnregisteredTestPass" }] }));
+    publish("unknown-pass", /Unsupported WebGPU frame graph node UnregisteredTestPass/);
+    for (const name of ["Contact", "Lens", "Near"])
+    {
+        renderer.renderTargets.push({ name, format: name === "Contact" ? "R16_SFLOAT" : "R16G16B16A16_SFLOAT",
+            width: "RenderWidth/2", height: "RenderHeight/2" });
+    }
+    const opaque = frame.findIndex(pass => pass.name === "RenderScene");
+    frame[opaque].renderTargets.push({ sceneDepth: "Contact" });
+    frame.splice(opaque, 0, { name: "PostProcess", string: [{ shader: "Shaders/Blit.shader" }],
+        renderTargets: [{ color: "Contact" }, { colorSampler: "LinearDepth" }] });
+    frame.splice(frame.findIndex(pass => pass.name === "MotionBlur"), 0,
+        { name: "AtmosphericFog", vec4: [{ fog: [0.001, 0.05, 30, 100] }],
+            renderTargets: [{ color: "Main" }, { depthSampler: "DepthBuffer" }] });
+    const film = frame.findIndex(pass => pass.tag === "Tonemapping");
+    frame[film].tag = "Film";
+    frame[film].string[1].defines = "FILM FILM_NEAR_DOF";
+    frame[film].vec4.push({ "data.filmGrade": [0, 1, 0, 0] });
+    frame[film].renderTargets.push({ nearBlurSampler: "Near" });
+    frame.splice(film, 0,
+        { name: "PostProcess", string: [{ shader: "Shaders/DepthOfField.shader" }, { defines: "PREFILTER NEAR_ONLY" }],
+            vec4: [{ "data.lens": [1.35, 0.35, 0, 16] }],
+            renderTargets: [{ color: "Lens" }, { colorSampler: "Main" }, { depthSampler: "LinearDepth" }] },
+        { name: "PostProcess", string: [{ shader: "Shaders/DepthOfField.shader" }, { defines: "NEAR NEAR_ONLY" }],
+            vec4: [{ "data.lens": [1.35, 0.35, 0, 16] }],
+            renderTargets: [{ color: "Near" }, { lensSampleSampler: "Lens" }] });
+    const passes = stringify(renderer);
+    const material = join(workspace, "Content/Probe.mat");
+    const originalMaterial = readFileSync(material, "utf8");
+    writeFileSync(material, originalMaterial + "\nbCustomDepthShader: true\n");
     writeFileSync(source, original.replace("tint.rgba", "tint.bgra")
         .replace("vec4(position, 1.0)", "vec4(position - vec3(0.0, 0.0, 0.25), 1.0)")
         .replace("    MaterialData m =", "    if (d > 0.99)\n    {\n      discard;\n    }\n    MaterialData m =")
@@ -796,6 +961,7 @@ try
     writeFileSync(graph, passes);
     const blue = publish("blue");
     rmSync(graph);
+    writeFileSync(material, originalMaterial);
     assert.deepEqual(readFileSync(join(red, "SailorWeb.wasm")), readFileSync(join(blue, "SailorWeb.wasm")));
     writeFileSync(source, original.replace("tint.rgba", "missing"));
     const errorLine = original.split("tint.rgba")[0].split("\n").length;
@@ -818,6 +984,7 @@ try
     try
     {
         await verify(browser, red, 0);
+        await verify(browser, red, "mips");
         await verify(browser, blue, 2);
         await verify(browser, animated, "animation");
         await verify(browser, streamed, "stream");

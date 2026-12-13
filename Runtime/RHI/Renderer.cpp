@@ -8,11 +8,19 @@
 #include "VertexDescription.h"
 #include "Engine/EngineLoop.h"
 #include "Engine/GameObject.h"
+#if defined(SAILOR_BUILD_WITH_VULKAN)
 #include "GraphicsDriver/Vulkan/VulkanApi.h"
 #include "GraphicsDriver/Vulkan/VulkanDevice.h"
+#include "GraphicsDriver/Vulkan/VulkanGraphicsDriver.h"
+#elif defined(SAILOR_WEBGPU)
+#include "GraphicsDriver/WebGPU/WebGPUGraphicsDriver.h"
+#endif
 #include "Tasks/Scheduler.h"
 #include "Memory/MemoryBlockAllocator.hpp"
-#include "GraphicsDriver/Vulkan/VulkanGraphicsDriver.h"
+#include "FrameGraph/SkyNode.h"
+#include "RHI/Fence.h"
+#include "RHI/ViewSubmissionResources.h"
+#if !defined(SAILOR_WEBGPU)
 #include "Components/TestComponent.h"
 #include "Components/MeshRendererComponent.h"
 #include "Components/SkyComponent.h"
@@ -30,12 +38,13 @@
 #include "Settings/GraphicsSettings.h"
 #include "FrameGraph/EditorReadbackNode.h"
 #include "FrameGraph/CPUPathTracerNode.h"
-#include "FrameGraph/SkyNode.h"
+#endif
 #include "Platform/Window.h"
 
 using namespace Sailor;
 using namespace Sailor::RHI;
 
+#if !defined(SAILOR_WEBGPU)
 struct Renderer::FrameSubmission
 {
 	struct CameraPass
@@ -81,6 +90,8 @@ struct Renderer::FrameSubmission
 	TVector<CameraPass> m_cameraPasses;
 	bool m_bWantsPresent = false;
 };
+
+#endif
 
 void IDelayedInitialization::TraceVisit(class TRefPtr<RHIResource> visitor, bool& bShouldRemoveFromList)
 {
@@ -141,6 +152,9 @@ Renderer::Renderer(Platform::Window* pViewport, RHI::EMsaaSamples msaaSamples, b
 	}
 	m_msaaSamples = static_cast<EMsaaSamples>(
 		Sailor::GraphicsDriver::Vulkan::VulkanApi::GetInstance()->GetMainDevice()->GetCurrentMsaaSamples());
+#elif defined(SAILOR_WEBGPU)
+	m_driverInstance = TUniquePtr<Sailor::GraphicsDriver::WebGPU::WebGPUGraphicsDriver>::Make();
+	m_driverInstance->Initialize(pViewport, msaaSamples, bIsDebug);
 #endif
 	m_bIsInitialized = true;
 
@@ -208,7 +222,9 @@ Renderer::~Renderer()
 	// instance has already been destroyed (MoltenVK crashes in that ordering).
 	m_previousRenderFrame.Clear();
 	m_previousSceneVersionRelease.Clear();
+#if !defined(SAILOR_WEBGPU)
 	m_editorReadback.Clear();
+#endif
 	m_frameGraph.Clear();
 	m_skyNode.Clear();
 	m_cachedSceneViews.Clear();
@@ -377,14 +393,10 @@ TUniquePtr<IGraphicsDriver>& Renderer::GetDriver()
 
 IGraphicsDriverCommands* Renderer::GetDriverCommands()
 {
-
-#if defined(SAILOR_BUILD_WITH_VULKAN)
-	return dynamic_cast<IGraphicsDriverCommands*>(App::GetSubmodule<Renderer>()->m_driverInstance.GetRawPtr());
-#endif
-
-	return nullptr;
+	return dynamic_cast<IGraphicsDriverCommands*>(GetDriver().GetRawPtr());
 }
 
+#if !defined(SAILOR_WEBGPU)
 void Renderer::FixLostDevice()
 {
 	if (!m_bIsInitialized || !m_driverInstance ||
@@ -945,7 +957,7 @@ bool Renderer::PushFrame(const Sailor::FrameState& frame)
 			const bool bAcquired = AcquireSubmission(*current);
 			if (bAcquired)
 			{
-				PrepareSceneView(*current);
+				PrepareSceneView(current->m_sceneView, current->m_context);
 				if (current->m_reflections)
 				{
 					current->m_reflections->Poll(current->m_frameGraph);
@@ -1195,13 +1207,8 @@ bool Renderer::AcquireSubmission(FrameSubmission& submission)
 	if (bAcquired &&
 		flightSlot < m_submissionContexts.Num())
 	{
-		auto context = m_submissionContexts[flightSlot];
-		context->BeginSubmission(
-			submission.m_submissionId,
-			flightSlot,
-			submission.m_materialRevision,
-			submission.m_frameGraphResourceGeneration);
-		submission.m_context = std::move(context);
+		submission.m_context = BeginSubmission(submission.m_submissionId, flightSlot,
+			submission.m_materialRevision, submission.m_frameGraphResourceGeneration);
 	}
 	else
 	{
@@ -1215,11 +1222,19 @@ bool Renderer::AcquireSubmission(FrameSubmission& submission)
 	return static_cast<bool>(submission.m_context);
 }
 
-void Renderer::PrepareSceneView(FrameSubmission& submission)
+#endif
+
+RHIRenderSubmissionContextPtr Renderer::BeginSubmission(uint64_t id, uint32_t flightSlot,
+	uint64_t materialRevision, uint64_t resourceGeneration)
 {
-	auto& rhiSceneView = submission.m_sceneView;
+	auto context = m_submissionContexts[flightSlot];
+	context->BeginSubmission(id, flightSlot, materialRevision, resourceGeneration);
+	return context;
+}
+
+void Renderer::PrepareSceneView(RHISceneViewPtr& rhiSceneView, RHIRenderSubmissionContextPtr& context)
+{
 	SAILOR_PROFILE_SCOPE("Prepare flight-local scene view");
-	auto& context = submission.m_context;
 	for (const auto& spatialVersion : rhiSceneView->m_sceneVersions)
 	{
 		if (!spatialVersion || !spatialVersion->m_scene ||
@@ -1240,6 +1255,7 @@ void Renderer::PrepareSceneView(FrameSubmission& submission)
 	rhiSceneView->SetSubmissionContext(context);
 }
 
+#if !defined(SAILOR_WEBGPU)
 void Renderer::RecordAndSubmitFrame(FrameSubmission& submission, const Sailor::FrameState& frame)
 {
 	auto& rhiSceneView = submission.m_sceneView;
@@ -1607,6 +1623,8 @@ void Renderer::ReturnSceneView(RHISceneViewPtr& rhiSceneView)
 
 	m_cachedSceneViews.Unlock(rhiSceneView->m_world);
 }
+
+#endif
 
 void Renderer::WaitIdle()
 {

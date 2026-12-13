@@ -14,9 +14,12 @@ set(SAILOR_WEB_OUTPUT "${CMAKE_BINARY_DIR}/web" CACHE PATH "Browser runtime outp
 add_library(SailorWebRuntime STATIC
   Runtime/AssetRegistry/Animation/AnimationController.cpp
   Runtime/AssetRegistry/Animation/AnimationPose.cpp
+  Runtime/AssetRegistry/FrameGraph/FrameGraphParser.cpp
   Runtime/AssetRegistry/Landscape/LandscapeVegetationAsset.cpp
   Runtime/AssetRegistry/Model/Model.cpp
   Runtime/AssetRegistry/Model/ModelAssetInfo.cpp
+  Runtime/AssetRegistry/Shader/ShaderAsset.cpp
+  Runtime/AssetRegistry/Texture/TextureAssetInfo.cpp
   Runtime/AssetRegistry/FileId.cpp
   Runtime/AssetRegistry/Prefab/PrefabImporter.cpp
   Runtime/AssetRegistry/Prefab/PrefabInstance.cpp
@@ -48,11 +51,16 @@ add_library(SailorWebRuntime STATIC
   Runtime/ECS/ECS.cpp
   Runtime/ECS/AnimationECS.cpp
   Runtime/ECS/ReflectionsECS.cpp
+  Runtime/ECS/ReflectionProbeRendering.cpp
+  Runtime/ECS/LightingReflection.cpp
   Runtime/ECS/StaticMeshRendererECS.cpp
   Runtime/ECS/TransformECS.cpp
   Runtime/ECS/CameraECS.cpp
   Runtime/ECS/LandscapeECS.cpp
   Runtime/ECS/LightingECS.cpp
+  Runtime/ECS/LightingCSM.cpp
+  Runtime/ECS/LightingLocalShadows.cpp
+  Runtime/ECS/LightingScene.cpp
   Runtime/ECS/PhysicsECS.cpp
   Runtime/Landscape/LandscapeData.cpp
   Runtime/Landscape/LandscapeGeometry.cpp
@@ -68,6 +76,24 @@ add_library(SailorWebRuntime STATIC
   Runtime/Physics/PhysicsTypes.cpp
   Runtime/Physics/PhysicsWorld.cpp
   Runtime/Raytracing/SkyEnvironmentGenerator.cpp
+  Runtime/RHI/Buffer.cpp
+  Runtime/RHI/CommandList.cpp
+  Runtime/RHI/Cubemap.cpp
+  Runtime/RHI/Fence.cpp
+  Runtime/RHI/GlobalIllumination.cpp
+  Runtime/RHI/GraphicsDriver.cpp
+  Runtime/RHI/Material.cpp
+  Runtime/RHI/Mesh.cpp
+  Runtime/RHI/MotionHistory.cpp
+  Runtime/RHI/PackedDraw.cpp
+  Runtime/RHI/RenderTarget.cpp
+  Runtime/RHI/Scene.cpp
+  Runtime/RHI/SceneView.cpp
+  Runtime/RHI/Shader.cpp
+  Runtime/RHI/ShaderLayout.cpp
+  Runtime/RHI/Types.cpp
+  Runtime/RHI/VertexDescription.cpp
+  Runtime/RHI/ViewSubmissionResources.cpp
   Runtime/RHI/ScreenCoverage.cpp
   Runtime/Platform/Win32/Input.cpp
   Runtime/Platform/Web/Assets.cpp
@@ -83,7 +109,7 @@ add_library(SailorWebRuntime STATIC
 target_compile_features(SailorWebRuntime PUBLIC cxx_std_20)
 target_compile_definitions(SailorWebRuntime PUBLIC SAILOR_WEBGPU SAILOR_ENGINE_VERSION="${PROJECT_VERSION}")
 target_include_directories(SailorWebRuntime PUBLIC Runtime External "${CMAKE_BINARY_DIR}/include")
-target_compile_options(SailorWebRuntime PUBLIC -fwasm-exceptions -include type_traits)
+target_compile_options(SailorWebRuntime PUBLIC --use-port=emdawnwebgpu -fwasm-exceptions -include type_traits)
 target_link_libraries(SailorWebRuntime PUBLIC glm::glm imgui::imgui magic_enum::magic_enum yaml-cpp::yaml-cpp
   nlohmann_json::nlohmann_json Jolt::Jolt)
 sailor_generate_workspace_interface(SailorWebRuntime "${PROJECT_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/include" "webgpu")
@@ -111,7 +137,46 @@ target_link_options(SailorWebLods PRIVATE --no-entry -O3 -sMODULARIZE -sEXPORT_E
   -sALLOW_MEMORY_GROWTH "-sEXPORTED_FUNCTIONS=_malloc,_free" "-sEXPORTED_RUNTIME_METHODS=HEAPU8")
 set_target_properties(SailorWebLods PROPERTIES SUFFIX ".mjs")
 
-add_executable(SailorWeb Runtime/Platform/Web/App.cpp)
+# Node factories register at static initialization, so link their objects directly.
+add_executable(SailorWeb
+  Runtime/GraphicsDriver/WebGPU/WebGPUBindings.cpp
+  Runtime/GraphicsDriver/WebGPU/WebGPUGraphicsDriver.cpp
+  Runtime/GraphicsDriver/WebGPU/WebGPUPasses.cpp
+  Runtime/GraphicsDriver/WebGPU/WebGPUPipelines.cpp
+  Runtime/GraphicsDriver/WebGPU/WebGPUTextures.cpp
+  Runtime/Platform/Web/App.cpp
+  Runtime/Platform/Web/Render.cpp
+  Runtime/Platform/Web/Package.cpp
+  Runtime/Platform/Web/Stream.cpp
+  Runtime/Platform/Web/Shaders.cpp
+  Runtime/RHI/Renderer.cpp
+  Runtime/Tasks/Scheduler.cpp
+  Runtime/Tasks/Tasks.cpp
+  Runtime/FrameGraph/AtmosphericFogNode.cpp
+  Runtime/FrameGraph/BaseFrameGraphNode.cpp
+  Runtime/FrameGraph/BlitNode.cpp
+  Runtime/FrameGraph/BloomNode.cpp
+  Runtime/FrameGraph/ClearNode.cpp
+  Runtime/FrameGraph/DebugDrawNode.cpp
+  Runtime/FrameGraph/DebugViewNode.cpp
+  Runtime/FrameGraph/DepthHighZNode.cpp
+  Runtime/FrameGraph/DepthPrepassNode.cpp
+  Runtime/FrameGraph/EnvironmentNode.cpp
+  Runtime/FrameGraph/EnvironmentSource.cpp
+  Runtime/FrameGraph/EyeAdaptationNode.cpp
+  Runtime/FrameGraph/FrameGraphNode.cpp
+  Runtime/FrameGraph/LightCullingNode.cpp
+  Runtime/FrameGraph/LinearizeDepthNode.cpp
+  Runtime/FrameGraph/MotionBlurNode.cpp
+  Runtime/FrameGraph/ParticlesNode.cpp
+  Runtime/FrameGraph/PostProcessNode.cpp
+  Runtime/FrameGraph/RenderImGuiNode.cpp
+  Runtime/FrameGraph/RenderSceneNode.cpp
+  Runtime/FrameGraph/RHIFrameGraph.cpp
+  Runtime/FrameGraph/ShadowPrepassNode.cpp
+  Runtime/FrameGraph/SkyNode.cpp
+)
+target_precompile_headers(SailorWeb PRIVATE <Sailor.h> <RHI/Shader.h> <RHI/Material.h> <AssetRegistry/Shader/ShaderCompiler.h>)
 add_dependencies(SailorWeb SailorCloudVolumes SailorWebLods)
 if(SAILOR_WEB_SOURCE)
   file(GLOB_RECURSE workspace_sources CONFIGURE_DEPENDS "${SAILOR_WEB_SOURCE}/*.cpp")
@@ -123,7 +188,7 @@ if(SAILOR_WEB_SOURCE)
   target_include_directories(SailorWeb PRIVATE "${SAILOR_WEB_SOURCE}")
 endif()
 target_link_libraries(SailorWeb PRIVATE SailorWebRuntime)
-target_link_options(SailorWeb PRIVATE --no-entry -fwasm-exceptions -sMODULARIZE -sEXPORT_ES6
+target_link_options(SailorWeb PRIVATE --use-port=emdawnwebgpu --no-entry -fwasm-exceptions -sMODULARIZE -sEXPORT_ES6
   -sENVIRONMENT=web,node -sALLOW_MEMORY_GROWTH -sSTACK_SIZE=2097152 -sINITIAL_MEMORY=67108864
   "-sEXPORTED_FUNCTIONS=_malloc,_free" "-sEXPORTED_RUNTIME_METHODS=HEAPU8")
 set_target_properties(SailorWeb PROPERTIES SUFFIX ".mjs" RUNTIME_OUTPUT_DIRECTORY "${SAILOR_WEB_OUTPUT}")

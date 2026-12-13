@@ -1,8 +1,8 @@
 # Build a Sailor project for WebGPU
 
 WebGPU is an experimental source build target. A build produces a static website.
-The browser runs the Sailor simulation and project components in WebAssembly and
-renders the scene with WebGPU. The editor and the command line use the same exporter.
+WebAssembly runs the project, the engine frame graph and the C++ WebGPU RHI
+driver. The editor and the command line use the same exporter.
 
 ## Set up the build machine
 
@@ -19,8 +19,9 @@ renders the scene with WebGPU. The editor and the command line use the same expo
    and hardware acceleration. Preview over localhost or deploy over HTTPS.
 
 The first build configures a separate wasm32 vcpkg manifest. It installs the
-native shader tools and target libraries. The Node.js bundled with emsdk runs
-the shader compiler and validates the exported world. The site needs no build tools.
+native shader tools and target libraries. Emscripten downloads its EmDawnWebGPU
+port on first use. The Node.js bundled with emsdk runs the shader compiler and
+validates the exported world. The site needs no build tools.
 
 ## Export and run
 
@@ -68,11 +69,11 @@ A click or key press may be needed for sound.
 
 - CMake compiles the engine subset, single-threaded Jolt and the workspace's
   `.cpp` sources into `SailorWeb.wasm`. Project types register through the same
-  workspace module API used by desktop builds. The player ticks the engine
-  world with keyboard and pointer input and reads the camera, transforms,
-  lights and sky parameters after each tick. When a browser declines pointer
-  lock, a held pointer still supplies relative motion during a drag.
-- A camera with a `RenderImGui` pass draws project widgets after tonemapping.
+  workspace module API used by desktop builds. The browser provides the
+  canvas, WebGPU device, animation clock, input, audio, file requests and
+  image decoding. A mouse drag still supplies relative motion when the
+  browser declines pointer lock.
+- A camera draws project widgets at the `RenderImGui` pass in its graph.
   The game uses its normal ImGui calls in `Tick`. The browser sends keyboard,
   text and pointer events through Sailor input and scales the widget positions
   independently of render resolution. The WebGPU overlay supports the default
@@ -90,9 +91,9 @@ A click or key press may be needed for sound.
   sets and controllers. The player uploads bone matrices for color, depth,
   shadow and reflection rendering. Morph target tracks are unsupported.
 - The game camera presents to the browser canvas. Additional cameras can
-  render to project render textures sampled by materials. Cameras share the
-  main renderer configuration and GPU assets. Each has separate attachments,
-  motion history, exposure, culling and shadows.
+  render to project render textures sampled by materials. Each camera can
+  select its own `.renderer` asset. Offscreen passes run before the display
+  camera. Cameras share GPU assets and have separate frame graphs.
 - The engine builds landscape patches and collision shapes from the terrain
   settings, heightmap and masks. Layer textures, skirts, distance LODs,
   baked vegetation placements and the grass instance budget are supported.
@@ -129,9 +130,11 @@ camera's 3D targets. For example, `maxResolution: { width: 1920, height: 1080 }`
 fits the scaled scene inside Full HD while preserving its aspect ratio.
 The engine applies `resolutionFactor` first. At 1.0, a 1280 × 720 output
 renders at 1280 × 720, and a 3024 × 1760 output renders at 1856 × 1080.
-Tonemapping samples the scene at display size and ImGui draws at that size.
+In the default graph, tonemapping samples the scene at display size and ImGui
+draws at that size.
 Omit both dimensions by leaving out `maxResolution`, or set both to zero,
-to remove the limit. Offscreen cameras keep their render texture sizes.
+to remove the limit. Offscreen cameras use their render texture as the output
+extent when evaluating graph sizes.
 
 The following three settings control texture residency and sky caching.
 
@@ -146,42 +149,56 @@ keeps its lowest available mip even if this minimum exceeds the budget.
 Render targets, shadow atlases and reflection probes allocate separately.
 Texture promotion and eviction update bindings without redrawing static shadows.
 
-## Rendering
+## From a renderer asset to the canvas
 
-- Each referenced `.shader` permutation uses its GLSL, includes and defines.
-  The build defines `SAILOR_WEBGPU`, compiles SPIR-V with glslc, reflects the
-  resources and translates to WGSL with Naga. `shaders.json` contains the
-  selected programs, binding metadata and required texture and sampler limits.
-  The player checks the adapter before requesting a device. Material sampler
-  fields replace unbounded texture arrays. Direct field access, aliases
-  and conditional choices between two sampler fields are supported.
-- Geometry uses opaque, masked, transparent and viewmodel passes. The depth
-  prepass shares the material's vertex stage and retains its discard logic.
-  The main pass can then reject hidden fragments at equal depth. Multisampled
-  geometry uses four samples for project settings of 2, 4 or 8. A setting of
-  1 disables MSAA. The nearest covered sample wins the reverse-Z resolve.
-- Lighting supports tiled light culling, up to four directional shadow
-  cascades, point and spot shadows, PCF, near-cascade EVSM and contact shadows.
-  Static and moving casters use separate atlases. Each shadow view selects
-  mesh detail independently of the camera. The engine tests local light
-  volumes against the camera frustum before assigning shadow tiles. Tiles
-  can shrink under atlas pressure. The sky uses the project's cloud resolution
-  and dithering settings. The build prepares cloud noise volumes once per
-  build tree.
-- Local reflections use filtered cubemaps from static panoramas or scene
-  captures. The player updates one complete probe at a time in round-robin
-  order. Screen-space reflections, refraction, atmospheric height fog,
-  motion blur, histogram exposure, bloom and tonemapping use resolved color.
-- The exporter follows `sceneDepth` and `g_AO` before geometry, reflection
-  inputs between opaque and transparent draws, and the inputs to
-  `Tonemapping.shader` after geometry. Post-processing supports linear depth,
-  named textures, intermediate outputs, floats, vec4 parameters and shader
-  defines. Full and half resolution targets include R8_UNORM, R16_SFLOAT,
-  R16G16_SFLOAT and R16G16B16A16_SFLOAT.
-- This is a game build target. It does not implement GI, baked fog visibility,
-  arbitrary desktop frame graphs or editor GPU readback. Guard desktop-only
-  dependencies in project code with `#if !defined(SAILOR_WEBGPU)`. Missing
-  assets, unsupported shader resources and unknown component types fail export.
+1. The exporter embeds each referenced renderer in `scene.world` under
+   `renderers`, keyed by asset ID or `default`. It collects dependencies
+   including samplers, shader permutations, the star catalog and particle data.
+2. [Render.cpp](../../../Runtime/Platform/Web/Render.cpp) deserializes the
+   asset with `FrameGraphAsset`. The shared `RHIFrameGraph::Build` creates
+   nodes, connects named resources and applies parameters. A change to the
+   renderer or output size rebuilds the camera graph.
+3. The game publishes resident meshes through the engine scene and spatial
+   index. The normal C++ scene snapshots, draw packets, lighting, animation
+   and reflection captures feed `Prepare` and `Process`. The graph determines
+   pass order, including repeated nodes, blits and presentation.
+4. The [WebGPU driver](../../../Runtime/GraphicsDriver/WebGPU) encodes RHI
+   commands with EmDawnWebGPU. One ordered queue handles transfers, compute
+   and drawing. Queue completion signals RHI fences. With both flight slots
+   in use the player waits for another animation callback.
+
+The build defines `SAILOR_WEBGPU` for the same GLSL sources, includes and
+keywords used on desktop. [CompileShaders.mjs](CompileShaders.mjs) lowers
+material samplers, push constants and stage interfaces, compiles SPIR-V with
+glslc, reflects resources and translates to WGSL with Naga. `shaders.json`
+holds WGSL, binding layouts and required adapter limits. RHI sets 4–7 occupy
+slots 128–255 of WebGPU bind group 2. Reflection preserves the original set
+for C++ binding lookup. Bindless material textures need a named sampler
+field, an alias or a conditional choice between two fields.
+
+### Supported passes and limits
+
+- Depth, opaque, masked, transparent and viewmodel draws use the engine's
+  draw packets. Adapters with `indirect-first-instance` can run GPU mesh
+  culling. Other adapters submit the CPU-selected instances with direct
+  indexed draws. A project MSAA setting above 1 selects four samples.
+  The reverse-Z depth resolve keeps the nearest covered sample.
+- Lighting includes tiled culling, up to four directional cascades, PCF,
+  near-cascade EVSM, contact shadows and paged point and spot shadows.
+  Reflections use static panoramas or scene captures. The sky pass uses
+  the star catalog, precomputed cloud noise and the camera quality preset.
+- Post-processing includes linear depth, ambient occlusion, screen-space
+  reflections, refraction, fog, motion blur, exposure, bloom and tonemapping.
+  The graph controls intermediate formats. An sRGB attachment after linear
+  tonemapping preserves more detail in dark gradients than 8-bit linear UNORM.
+- `ExperimentalParticles` needs the model, both materials, a YAML header
+  and a matching `.dat` with 80 bytes per particle per frame. The exporter
+  checks the frame data before publishing.
+- The game target skips GI resolve, CPU path tracing, editor readback and
+  copies to RAM. Baked fog visibility, native memory sharing and GPU
+  timestamp queries are unavailable. Guard desktop dependencies with
+  `#if !defined(SAILOR_WEBGPU)`. Unknown graph nodes, missing assets,
+  unsupported shader resources and unknown component types fail export.
 
 Builds stage into a temporary directory and publish only after validation.
 The project log is in `Cache/BuildLogs`. The default build tree is
@@ -206,16 +223,13 @@ node Tests/Fixtures/WebGPU/Smoke.mjs "$test_tools/runtime"
 WEBGPU_BROWSER=webkit node Tests/Fixtures/WebGPU/Smoke.mjs "$test_tools/runtime"
 ```
 
-The test compiles the example workspace, checks the render and display
-sizes after a HiDPI resize, rotates the mesh with pointer lock denied and
-edits its ImGui title. It samples two material textures, verifies the
-depth of a box through a custom camera pass, checks the order of fog, near
-depth of field and film tonemapping, and checks changed pixels after
-editing GLSL while keeping the WASM binary identical. It links the base shader
-catalog and each individual keyword variant, checks Jolt motion in the
-uploaded instance buffers and verifies that invalid exports leave no
-published game. Additional scenes check a two-joint clip, terrain uploads,
-multisampled depth, light culling, cascaded and local shadows, offscreen
-cameras, reflection probes, prefab overrides and delayed model and chunk
-replacement. The Node tests exercise mip residency, sky capture thresholds
-and shadow invalidation. Pipeline creation alone cannot verify image quality.
+The browser test moves fog past motion blur in the packaged renderer and
+checks the order of actual render passes with identical WASM and shaders.
+It also edits GLSL and verifies changed pixels with identical WASM. Other
+checks cover shader variants, invalid exports, HiDPI, ImGui, dragging without
+pointer lock, direct draws, depth sampling, Jolt, animation, particles,
+terrain, MSAA, tiled lighting, directional and multi-page local shadows,
+offscreen cameras, reflection probes, prefabs, delayed mesh replacement
+and mip budgets with and without hysteresis. The Node tests cover file
+requests, heap growth, decoder cleanup and chunk publication. Use the native
+sky and frame graph tests for the shared capture and cache policies.

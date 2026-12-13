@@ -163,7 +163,7 @@ namespace
 		const auto& proxy = resource.m_proxy;
 		// LOD chains are complete before this immutable topology is published.
 		resource.m_bHasLods = false;
-		size_t geometryRevision = Fnv1aOffsetBasis;
+		size_t geometryRevision = size_t(Fnv1aOffsetBasis);
 		HashCombine(
 			geometryRevision,
 			proxy.m_meshes.Num(),
@@ -1029,11 +1029,11 @@ void RHISceneViewSnapshot::PrepareLods(const glm::mat4& viewMatrix, const glm::m
 
 uint64_t RHISceneViewSnapshot::GetMobilityRevision(EMobilityType mobility) const
 {
-	size_t result = Fnv1aOffsetBasis;
+	uint64_t result = Fnv1aOffsetBasis;
 	HashCombine(result, static_cast<uint32_t>(mobility));
 	if (!m_sceneVersions)
 	{
-		return static_cast<uint64_t>(result);
+		return result;
 	}
 
 	HashCombine(result, m_sceneVersions->Num());
@@ -1069,7 +1069,7 @@ uint64_t RHISceneViewSnapshot::GetMobilityRevision(EMobilityType mobility) const
 			revision,
 			numHandles);
 	}
-	return static_cast<uint64_t>(result);
+	return result;
 }
 
 void RHISceneView::AddSceneVersion(RHISpatialSceneVersionPtr sceneVersion)

@@ -42,7 +42,7 @@ namespace Sailor::Framegraph
 		size_t GetHash() const
 		{
 			const auto& textures = GetTextures();
-			size_t result = Fnv1aOffsetBasis;
+			size_t result = size_t(Fnv1aOffsetBasis);
 			HashCombine(result, textures.Num());
 			for (uint32_t texture : textures)
 			{

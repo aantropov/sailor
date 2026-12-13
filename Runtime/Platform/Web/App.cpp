@@ -1,4 +1,6 @@
 #include "Sailor.h"
+#include "FrameGraph/FrameGraphNode.h"
+#include "AssetRegistry/Texture/TextureImporter.h"
 #include "AssetRegistry/Prefab/PrefabImporter.h"
 #include "Engine/GameObject.h"
 #include "Components/CameraComponent.h"
@@ -19,7 +21,7 @@
 #include "Workspace/WorkspaceModuleApi.h"
 #include "Platform/Web/Overlay.h"
 #include "Platform/Web/FileSystem.h"
-#include "Platform/Web/ShadowViews.h"
+#include "Platform/Web/Render.h"
 #include "Settings/GraphicsSettingsReflection.h"
 #include <cstdarg>
 #include <emscripten.h>
@@ -81,6 +83,7 @@ namespace
 		}
 		Preset::decode(values, profile);
 		profile.m_bEnableGlobalIllumination = false;
+		Web::SetRenderers(scene["renderers"], *quality);
 		if (profile.m_shadowCascadeCount > 4u)
 		{
 			throw std::runtime_error("WebGPU supports up to four shadow cascades.");
@@ -108,8 +111,12 @@ EAppInitializationResult App::Initialize(const char**, int32_t)
 {
 	s_pInstance = new App();
 	GetMainWindow() = TUniquePtr<Platform::NativeWindow>::Make();
+	AddSubmodule(TSubmodule<Tasks::Scheduler>::Make());
 	AddSubmodule(TSubmodule<ECS::ECSFactory>::Make());
 	AddSubmodule(TSubmodule<AssetRegistry>::Make());
+	AddSubmodule(TSubmodule<Framegraph::FrameGraphBuilder>::Make());
+	AddSubmodule(TSubmodule<ShaderCompiler>::Make());
+	AddSubmodule(TSubmodule<TextureImporter>::Make());
 	AddSubmodule(TSubmodule<AnimationImporter>::Make());
 	AddSubmodule(TSubmodule<ModelImporter>::Make());
 	AddSubmodule(TSubmodule<Physics::JoltRuntime>::Make());
@@ -132,59 +139,15 @@ namespace
 	uint32_t meshCount = 0;
 	FrameState previous;
 	Web::Overlay overlay;
-	Web::ShadowViews shadows;
-
-	// Borrowed views, valid until the next Tick. GPU buffer layouts are shared
-	// with the desktop engine, including integer fields and std430 padding.
-	struct WebCamera
-	{
-		RHI::UboFrameData frame;
-		glm::mat4 transform;
-		uint32_t target;
-		const Web::ShadowViews::Frame* shadows;
-		uint32_t history;
-		const uint8_t* lods;
-	};
-	static_assert(sizeof(WebCamera) == 78 * sizeof(uint32_t));
-	TVector<WebCamera> cameras;
-	TVector<Web::ShadowViews> cameraShadows;
-	TVector<TVector<uint8_t>> cameraLods;
-
-	struct WebFrame
-	{
-		const RHI::UboFrameData* frame;
-		const glm::mat4* camera;
-		const glm::mat4* models;
-		const SkyParameters* sky;
-		const RHI::RHILightShaderData* lights;
-		uint32_t lightCount;
-		uint32_t shadowLight;
-		const Web::Overlay::Frame* ui;
-		const glm::mat4* bones;
-		uint32_t boneCount;
-		const uint32_t* skeletons;
-		const Web::ShadowViews::Frame* shadows;
-		const uint32_t* sources;
-		uint32_t objectCount;
-		const Web::TerrainMesh* terrain;
-		uint32_t terrainCount;
-		const WebCamera* cameras;
-		uint32_t cameraCount;
-		uint32_t history;
-		ReflectionProbeRenderState::Probe* probes;
-		int32_t solarMinute;
-		const uint8_t* lods;
-	};
-	static_assert(sizeof(WebFrame) == 22 * sizeof(uint32_t));
-	static_assert(sizeof(RHI::UboFrameData) == 232);
-	static_assert(offsetof(RHI::UboFrameData, m_viewportSize) == 52 * sizeof(float));
-	static_assert(sizeof(SkyParameters) == 124);
-	static_assert(sizeof(RHI::RHILightShaderData) == 96);
-	RHI::UboFrameData frameData{};
-	const SkyParameters defaultSky{};
+	TVector<const StaticMeshRendererData*> components;
 	glm::mat4 cameraWorld{ 1.0f };
-	WebFrame view{};
-	glm::vec4 fogSun[2]{};
+
+	struct AudioTransforms
+	{
+		const glm::mat4* listener;
+		const glm::mat4* sources;
+	};
+	AudioTransforms audio{};
 
 #if defined(SAILOR_WORKSPACE_MODULE)
 	void RegisterProject()
@@ -318,36 +281,6 @@ namespace
 		world->GetECS<TransformECS>()->Tick(0.0f);
 	}
 
-	const uint8_t* SelectLods(const CameraData& camera, const Web::ShadowViews::Frame& maps, TVector<uint8_t>& lods)
-	{
-		// Store one row per projection. A camera LOD change alone must not dirty
-		// a cached shadow when the silhouette in light space is unchanged.
-		lods.Resize(sources.Num() * (maps.count + 1u));
-		std::fill(lods.begin(), lods.end(), 0);
-		const auto& meshes = world->GetECS<StaticMeshRendererECS>()->GetMeshes();
-		for (size_t i = 0; i < meshes.Num(); ++i)
-		{
-			const auto& mesh = meshes[i];
-			if (!mesh.GetOwner() || !mesh.m_webLods)
-			{
-				continue;
-			}
-			const auto index = mesh.m_webObject == UINT32_MAX ? objects.Num() + i : mesh.m_webObject;
-			auto bounds = mesh.m_webBounds;
-			bounds.Apply(transforms[index]);
-			const float coverage = RHI::CalculateScreenCoverage(bounds, camera.GetViewMatrix(), camera.GetProjectionMatrix());
-			lods[index] = static_cast<uint8_t>(mesh.ResolveLod(coverage, mesh.m_webLods + 1));
-			for (uint32_t slot = 0; slot < maps.count; ++slot)
-			{
-				const float projected = RHI::CalculateScreenCoverage(bounds, glm::mat4(1.0f), maps.matrices[slot]);
-				lods[(slot + 1u) * sources.Num() + index] = static_cast<uint8_t>(
-					mesh.ResolveLod(projected, mesh.m_webLods + 1));
-			}
-		}
-		world->GetECS<LandscapeECS>()->SelectLods(glm::vec3(camera.GetInvViewMatrix()[3]), lods);
-		return lods.GetData();
-	}
-
 	void CollectMeshes(bool hasAnimation)
 	{
 		// Startup slots also drive positional audio. Extra renderers are created by
@@ -364,8 +297,10 @@ namespace
 		transforms.Resize(count);
 		skeletonOffsets.Resize(count);
 		sources.Resize(count);
+		components.Resize(count);
 		for (size_t i = 0; i < count; ++i)
 		{
+			components[i] = nullptr;
 			sources[i] = UINT32_MAX;
 			skeletonOffsets[i] = AnimatorComponentData::InvalidGpuOffset;
 			transforms[i] = i < objects.Num() && objects[i]
@@ -380,9 +315,8 @@ namespace
 			}
 			const size_t index = mesh.m_webObject == UINT32_MAX ? objects.Num() + i : mesh.m_webObject;
 			auto* owner = static_cast<GameObject*>(mesh.GetOwner().GetRawPtr());
-			// The two high bits select dynamic shadow casters and vegetation
-			// without shadows. The low 30 bits are the immutable mesh index.
-			sources[index] = mesh.m_webSource | (owner->GetMobilityType() == EMobilityType::Static ? 0u : 0x40000000u);
+			components[index] = &mesh;
+			sources[index] = mesh.m_webSource;
 			if (index >= objects.Num())
 			{
 				transforms[index] = owner->GetTransformComponent().GetCachedWorldMatrix();
@@ -440,6 +374,21 @@ extern "C" EMSCRIPTEN_KEEPALIVE bool SailorPublishChunk(size_t stream, size_t in
 }
 
 // The build validator publishes the effective settings, including engine defaults.
+extern "C" EMSCRIPTEN_KEEPALIVE bool SailorInitRenderer(const uint8_t* data, size_t length,
+	const uint8_t* geometry, size_t bytes, const uint8_t* clouds, size_t cloudBytes)
+{
+	try
+	{
+		Web::Initialize(*world, data, length, geometry, bytes, clouds, cloudBytes);
+		return true;
+	}
+	catch (const std::exception& error)
+	{
+		SAILOR_LOG_ERROR("Renderer startup failed. %s", error.what());
+		return false;
+	}
+}
+
 extern "C" EMSCRIPTEN_KEEPALIVE const float* SailorGraphics()
 {
 	const auto& c = profile.m_contactShadows;
@@ -454,7 +403,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE const float* SailorGraphics()
 	return graphics;
 }
 
-extern "C" EMSCRIPTEN_KEEPALIVE const WebFrame* SailorTick(int time, int clientWidth, int clientHeight)
+extern "C" EMSCRIPTEN_KEEPALIVE const AudioTransforms* SailorTick(int time, int clientWidth, int clientHeight, bool warming)
 {
 	try
 	{
@@ -468,6 +417,11 @@ extern "C" EMSCRIPTEN_KEEPALIVE const WebFrame* SailorTick(int time, int clientW
 			return nullptr;
 		}
 		previous = std::move(current);
+		if (warming)
+		{
+			// BeginPlay and world streaming still tick behind the loading screen.
+			return &audio;
+		}
 		Math::Transform cameraTransform;
 		CameraData camera;
 		if (!world->GetECS<CameraECS>()->TryGetActiveCamera(cameraTransform, camera))
@@ -475,85 +429,18 @@ extern "C" EMSCRIPTEN_KEEPALIVE const WebFrame* SailorTick(int time, int clientW
 			throw std::runtime_error("A game camera is required.");
 		}
 
-		const auto size = window->GetRenderArea();
-		const auto extent = profile.GetRenderExtent({ static_cast<uint32_t>(size.x), static_cast<uint32_t>(size.y) });
 		cameraWorld = camera.GetInvViewMatrix();
-		frameData = { camera.GetViewMatrix(), camera.GetProjectionMatrix(), camera.GetInvProjection(),
-			cameraWorld[3], glm::ivec2(extent.m_width, extent.m_height), { camera.GetZNear(), camera.GetZFar() },
-			world->GetTime(), previous.GetDeltaTime() };
-		const auto& bones = world->GetECS<AnimationECS>()->GetBoneMatrices();
-		CollectMeshes(!bones.IsEmpty());
+		CollectMeshes(!world->GetECS<AnimationECS>()->GetBoneMatrices().IsEmpty());
 		const auto& terrain = world->GetECS<LandscapeECS>()->Collect(glm::vec3(cameraWorld[3]), meshCount, sources, transforms);
-		while (skeletonOffsets.Num() < sources.Num())
-		{
-			skeletonOffsets.Add(AnimatorComponentData::InvalidGpuOffset);
-		}
-		const auto* lighting = world->GetECS<LightingECS>();
-		const auto& views = world->GetECS<CameraECS>()->GetActiveCameras();
-		cameras.Clear(false);
-		cameraShadows.Resize(views.Num());
-		cameraLods.Resize(views.Num() + 1);
-		for (const auto& other : views)
-		{
-			if (const auto target = other.GetRenderTarget())
-			{
-				const auto* projections = cameraShadows[cameras.Num()].Update(other, *lighting);
-				const auto transform = other.GetInvViewMatrix();
-				const glm::ivec2 extent(target->GetWidth(), target->GetHeight());
-				cameras.Add({ { other.GetViewMatrix(), other.GetProjectionMatrix(), other.GetInvProjection(), transform[3],
-					extent, { other.GetZNear(), other.GetZFar() }, world->GetTime(), previous.GetDeltaTime() },
-					transform, target->m_webIndex, projections,
-					static_cast<uint32_t>(other.GetMotionHistoryRevision()), SelectLods(other, *projections, cameraLods[cameras.Num() + 1]) });
-			}
-		}
-		const auto* projections = shadows.Update(camera, *lighting);
-		const auto& lights = lighting->GetLightBuffer();
-		const auto sky = lighting->GetSky();
-		view = { &frameData, &cameraWorld, transforms.GetData(),
-			sky ? &sky->GetSkyParameters() : &defaultSky, lights.GetData(),
-			static_cast<uint32_t>(lights.Num()), lighting->GetShadowLightIndex(), ui,
-			bones.GetData(), static_cast<uint32_t>(bones.Num()), skeletonOffsets.GetData(),
-			projections, sources.GetData(), static_cast<uint32_t>(transforms.Num()),
-			terrain.GetData(), static_cast<uint32_t>(terrain.Num()), cameras.GetData(),
-			static_cast<uint32_t>(cameras.Num()), static_cast<uint32_t>(camera.GetMotionHistoryRevision()),
-			world->GetECS<ReflectionsECS>()->GetRenderState()->GetProbes(), sky ? sky->GetSolarMinute() : -1,
-			SelectLods(camera, *projections, cameraLods[0]) };
-		return &view;
+		Web::Render({ *world, previous, sources, transforms, skeletonOffsets, components, terrain, ui });
+		audio = { &cameraWorld, transforms.GetData() };
+		return &audio;
 	}
 	catch (const std::exception& error)
 	{
 		SAILOR_LOG_ERROR("Sailor frame failed. %s", error.what());
 		return nullptr;
 	}
-}
-
-// Match AtmosphericFogNode's choice of sunlight after this frame's sky and lights have updated.
-extern "C" EMSCRIPTEN_KEEPALIVE const glm::vec4* SailorFogSun(float red, float green, float blue)
-{
-	const glm::vec3 weight = glm::clamp(glm::vec3(red, green, blue), 0.0f, 1.0f);
-	glm::vec3 direction = Math::vec3_Up;
-	glm::vec3 illuminance{};
-	if (glm::any(glm::greaterThan(weight, glm::vec3(0.0f))))
-	{
-		for (uint32_t i = 0; i < view.lightCount; ++i)
-		{
-			const auto& light = view.lights[i];
-			if (light.m_type == static_cast<uint32_t>(ELightType::Directional))
-			{
-				direction = Math::SafeNormalize(-light.m_direction, Math::vec3_Up);
-				illuminance = light.m_intensity * weight;
-				break;
-			}
-		}
-	}
-	else
-	{
-		direction = Math::SafeNormalize(-glm::vec3(view.sky->m_lightDirection), Math::vec3_Up);
-		illuminance = Raytracing::CalculateDirectSunIlluminance(*view.sky);
-	}
-	fogSun[0] = glm::vec4(direction, 0.0f);
-	fogSun[1] = glm::vec4(illuminance, 0.0f);
-	return fogSun;
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE bool SailorRunning()

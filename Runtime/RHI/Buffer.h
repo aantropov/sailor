@@ -3,6 +3,8 @@
 #include "Types.h"
 #if defined(SAILOR_BUILD_WITH_VULKAN)
 #include "GraphicsDriver/Vulkan/VulkanBufferMemory.h"
+#elif defined(SAILOR_WEBGPU)
+#include <webgpu/webgpu_cpp.h>
 #endif
 
 namespace Sailor::RHI
@@ -21,6 +23,10 @@ namespace Sailor::RHI
 		{
 			TManagedMemoryPtr<Memory::VulkanBufferMemoryPtr, VulkanBufferAllocator> m_buffer;
 		} m_vulkan;
+#elif defined(SAILOR_WEBGPU)
+		wgpu::Buffer m_buffer;
+		TVector<uint8_t> m_hostData;
+		size_t m_size = 0;
 #endif
 
 		SAILOR_API EBufferUsageFlags GetUsage() const { return m_usage; }

@@ -1,5 +1,5 @@
 import createSailor from "./SailorWeb.mjs";
-import { createRenderer } from "./Renderer.mjs";
+import { assets as prepareAssets, withBytes } from "./Assets.mjs";
 
 const canvas = document.querySelector("#sailor");
 const loading = document.querySelector("#loading");
@@ -220,7 +220,7 @@ async function start() {
     document.title = loading.querySelector("h1").textContent = manifest.name;
     progress.value = 1;
     message.textContent = "Preparing graphics…";
-    const requiredFeatures = adapter.features.has("float32-filterable") ? ["float32-filterable"] : [];
+    const requiredFeatures = ["float32-filterable", "indirect-first-instance"].filter(name => adapter.features.has(name));
     requiredLimits.maxBufferSize = manifest.meshes.reduce((max, mesh) => Math.max(max, mesh.bytes),
         Math.max(Math.min(256 * 1024 * 1024, adapter.limits.maxBufferSize), geometry.byteLength));
     for (const [limit, value] of Object.entries(requiredLimits))
@@ -249,29 +249,33 @@ async function start() {
         return true;
     };
     resize();
-    const renderer = await createRenderer(device, canvas, manifest, geometry, programs, load, game);
+    game.preinitializedWebGPUDevice = device;
+    const files = prepareAssets(game, manifest, load, stop, device.limits.maxTextureDimension2D);
+    const clouds = manifest.sky ? await (await load("Clouds.bin")).arrayBuffer() : new ArrayBuffer(0);
     if (run.signal.aborted)
     {
         return;
     }
     progress.value = 3;
     message.textContent = "Starting world…";
-    const pointer = game._malloc(scene.byteLength);
-    const packed = assets.byteLength && game._malloc(assets.byteLength);
-    if (!pointer || (assets.byteLength && !packed))
-    {
-        throw new Error("Not enough memory to open the scene.");
-    }
-    game.HEAPU8.set(new Uint8Array(scene), pointer);
-    game.HEAPU8.set(new Uint8Array(assets), packed);
     bindInput(game);
-    const objects = game._SailorStart(pointer, scene.byteLength, canvas.width, canvas.height, packed, assets.byteLength);
-    game._free(packed);
-    game._free(pointer);
+    const objects = withBytes(game, scene, (pointer, length) =>
+        withBytes(game, assets, (packed, size) =>
+            game._SailorStart(pointer, length, canvas.width, canvas.height, packed, size)));
     if (objects !== manifest.objects)
     {
         throw new Error(diagnostic || "The scene does not match the build.");
     }
+    const data = new TextEncoder().encode(JSON.stringify({ manifest, programs }));
+    const initialized = withBytes(game, data, (pointer, length) =>
+        withBytes(game, geometry, (mesh, bytes) =>
+            withBytes(game, clouds, (volume, size) =>
+                game._SailorInitRenderer(pointer, length, mesh, bytes, volume, size))));
+    if (!initialized)
+    {
+        throw new Error(diagnostic || "Could not initialize WebGPU.");
+    }
+    await files.ready();
     const audio = prepareAudio(manifest.audio);
     const interval = manifest.graphics.fpsCap > 0 ? 1000 / manifest.graphics.fpsCap : 0;
     let previous, elapsed = 0, nextFrame = 0;
@@ -286,6 +290,11 @@ async function start() {
         }
         try
         {
+            if (!game._SailorCanRender())
+            {
+                requestAnimationFrame(frame);
+                return;
+            }
             // Advance the deadline by whole intervals so 60 Hz RAF timestamps
             // just under 16.667 ms apart do not halve the requested frame rate.
             if (loading.hidden && interval)
@@ -306,13 +315,13 @@ async function start() {
                 elapsed += Math.min(now - previous, 100);
             }
             previous = now;
-            const chunks = renderer.publish();
+            const chunks = files.publish();
             const warming = !loading.hidden && chunks.pending;
             if (warming && chunks.error)
             {
                 throw chunks.error;
             }
-            const address = game._SailorTick(Math.round(elapsed), canvas.clientWidth, canvas.clientHeight);
+            const address = game._SailorTick(Math.round(elapsed), canvas.clientWidth, canvas.clientHeight, warming);
             if (!game._SailorRunning())
             {
                 return stop();
@@ -321,40 +330,6 @@ async function start() {
             {
                 throw new Error(diagnostic || "The engine stopped.");
             }
-            const fogSun = manifest.fog && game._SailorFogSun(...manifest.fog.sceneSun);
-            // WebFrame in App.cpp. Reacquire these views after each Tick because the heap can grow.
-            const heap = game.HEAPU8.buffer;
-            const [frameData, camera, models, sky, lights, count, shadowLight, ui, bones, boneCount, skeletons, shadows,
-                sources, countObjects, terrain, terrainCount, cameras, cameraCount, history, probes, solarMinute, lods] =
-                new Uint32Array(heap, address, 22);
-            const projections = (pointer, levels) => {
-                const [matrices, indices, sizes, maps] = new Uint32Array(heap, pointer, 4);
-                return { lods: new Uint8Array(heap, levels, countObjects * (maps + 1)),
-                    shadowMatrices: new Float32Array(heap, matrices, maps * 16),
-                    shadowSizes: new Uint32Array(heap, sizes, maps), shadowIndices: new Uint32Array(heap, indices, count) };
-            };
-            const [width, height] = new Uint32Array(heap, frameData + 52 * 4, 2); // UboFrameData::m_viewportSize
-            const view = {
-                ...projections(shadows, lods), history, cameras: [], solarMinute: solarMinute | 0,
-                probes: new Uint32Array(heap, probes, 32 * 12),
-                bones: new Float32Array(heap, bones, boneCount * 16), skeletons: new Uint32Array(heap, skeletons, countObjects),
-                sources: new Uint32Array(heap, sources, countObjects),
-                terrain: new Uint32Array(heap, terrain, terrainCount * 12),
-                frame: new Float32Array(heap, frameData, 58), camera: new Float32Array(heap, camera, 16),
-                width, height,
-                models: new Float32Array(heap, models, countObjects * 16), sky: sky && new Float32Array(heap, sky, 31),
-                lights: new Float32Array(heap, lights, count * 24), shadowLight, ui: ui && new Uint32Array(heap, ui, 9),
-                fogSun: fogSun && new Float32Array(heap, fogSun, 8)
-            };
-            for (let i = 0; i < cameraCount; ++i)
-            {
-                const start = cameras + i * 78 * 4;
-                const [target, matrices, revision, selection] = new Uint32Array(heap, start + 74 * 4, 4);
-                view.cameras.push({ ...view, ...projections(matrices, selection), target, history: revision, ui: null, cameras: null,
-                    frame: new Float32Array(heap, start, 58), camera: new Float32Array(heap, start + 58 * 4, 16),
-                    width: manifest.renderTargets[target].width, height: manifest.renderTargets[target].height });
-            }
-            renderer.draw(view, warming);
             if (warming)
             {
                 if (chunks.total)
@@ -365,7 +340,13 @@ async function start() {
                 requestAnimationFrame(frame);
                 return;
             }
-            audio?.(view);
+            if (audio)
+            {
+                const heap = game.HEAPU8.buffer;
+                const [camera, models] = new Uint32Array(heap, address, 2);
+                audio({ camera: new Float32Array(heap, camera, 16),
+                    models: new Float32Array(heap, models, manifest.objects * 16) });
+            }
             if (!loading.hidden)
             {
                 loading.hidden = true;

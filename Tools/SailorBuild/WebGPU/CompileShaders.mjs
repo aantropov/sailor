@@ -53,15 +53,14 @@ function flattenInterfaces(source, stage, coverage) {
         // Retain the material's actual discard logic. Privatizing its color
         // outputs lets glslc eliminate everything unrelated to coverage.
         source = source.replace(/\blayout\s*\(\s*location\s*=\s*\d+\s*\)\s*out\s+/g, "");
-        source += "\nlayout(location=0) out float sailorDepth;\n";
-        after.push("sailorDepth = gl_FragCoord.z;");
     }
-    // Naga converts Vulkan viewport coordinates. Sailor already uses an upright projection.
+    // WebGPU viewports have positive height. The RHI selects the flip per pipeline.
     if (stage === "vert")
     {
         // The only point size supported by WebGPU is one device pixel.
         source = source.replace(/\bgl_PointSize\s*=\s*1(?:\.0*)?f?\s*;/g, "");
-        after.push("gl_Position.y = -gl_Position.y;");
+        source += "\nlayout(constant_id=999) const bool sailorNegativeViewport = false;\n";
+        after.push("if (sailorNegativeViewport) gl_Position.y = -gl_Position.y;");
     }
     return source.replace(/\bvoid\s+main\s*\(\s*(?:void\s*)?\)/, "void sailorMain()") +
         "\nvoid main() {\n" + before.join("\n") + "\nsailorMain();\n" + after.join("\n") + "\n}\n";
@@ -130,12 +129,8 @@ function lowerMaterialTextures(source, bind) {
 // The portable binding model has no unbounded descriptor arrays. A draw group
 // uses one material. Map its named sampler fields to stable slots in group 3.
 function lowerBindings(source, slots) {
-    let declarations = "#extension GL_EXT_samplerless_texture_functions : enable\n" +
-        "layout(set=0,binding=31) uniform sampler sailorLinear;\n" +
-        "layout(set=0,binding=29) uniform sampler sailorRepeat;\n";
-    source = source.replace(/\bsampler2DMS\b/g, "texture2DMS")
-        .replace(/set\s*=\s*5\s*,\s*binding\s*=\s*0(?=\s*\)\s*readonly\s+buffer\s+BoneMatricesSSBO)/g,
-            "set=2,binding=28");
+    let declarations = "#extension GL_EXT_samplerless_texture_functions : enable\n";
+    source = source.replace(/\bsampler2DMS\b/g, "texture2DMS");
     source = source.replace(/layout\s*\(\s*(?:std430\s*,\s*)?push_constant\s*\)/g, "layout(set=0, binding=30, std140)");
     // WGSL storage buffers are read-only or read-write. Storage cubemaps are
     // six-layer 2D views, with the destination mip bound for each dispatch.
@@ -147,6 +142,7 @@ function lowerBindings(source, slots) {
             .replace(/\blocal_size_x\s*=\s*32\s*,\s*local_size_y\s*=\s*32/g, "local_size_x=16,local_size_y=16");
     }
     source = source.replace(/\bimageCube\b/g, "image2DArray");
+    const group = /layout\s*\([^)]*set\s*=\s*2\b[^)]*\)\s+uniform\s+sampler2D\s+textureSamplers/.test(source) ? 2 : 3;
     const used = new Set();
     source = source.replace(/layout\s*\([^)]*\)\s+uniform\s+sampler2D\s+textureSamplers\s*\[\s*\]\s*;/g, "");
     source = lowerMaterialTextures(source, field => {
@@ -159,20 +155,20 @@ function lowerBindings(source, slots) {
     });
     for (const field of used)
     {
-        declarations += "layout(set=3,binding=" + slots.get(field) + ") uniform sampler2D sailor_" + field + ";\n";
-        declarations += "layout(set=3,binding=" + (32 + slots.get(field)) + ") uniform sampler sailorSampler_" + field + ";\n";
+        declarations += "layout(set=" + group + ",binding=" + slots.get(field) + ") uniform sampler2D sailor_" + field + ";\n";
+        declarations += "layout(set=" + group + ",binding=" + (32 + slots.get(field)) + ") uniform sampler sailorSampler_" + field + ";\n";
     }
-    // All light projections use a common tile atlas in WebGPU.
+    // WebGPU selects the remaining cascades and local pages explicitly in Lighting.glsl.
     source = source.replace(/\bshadowMaps\s*\[[^\]]*\]/g, "shadowMaps").replace(/\bnonuniformEXT\b/g, "");
     source = source.replace(/^(?:#[^\n]*\n|\s)+/, prefix => prefix + declarations);
     const textures = new Map();
-    source = source.replace(/\b(sampler(?:2D|3D|Cube|CubeArray))\s+(\w+)/g, (_, type, name) => {
+    source = source.replace(/\b(sampler(?:2D|2DArray|3D|Cube|CubeArray))\s+(\w+)/g, (_, type, name) => {
         textures.set(name, type);
         return type.replace("sampler", "texture") + " " + name;
     });
     // Size, level queries and texelFetch lower to samplerless WGSL operations.
     // A sampler here would produce an unused layout entry in SPIR-V reflection.
-    return source.replace(/\b(texture(?!Size|QueryLevels|Samples)\w*\s*\(\s*)(\w+)(\s*[,)])/g, (original, prefix, name, suffix) => {
+    source = source.replace(/\b(texture(?!Size|QueryLevels|Samples)\w*\s*\(\s*)(\w+)(\s*[,)])/g, (original, prefix, name, suffix) => {
         if (!textures.has(name))
         {
             return original;
@@ -181,6 +177,15 @@ function lowerBindings(source, slots) {
             /^(cloudsNoise|cloudsMap|g_noise|g_dither|noiseSampler)/.test(name) ? "sailorRepeat" : "sailorLinear";
         return prefix + textures.get(name) + "(" + name + ", " + sampler + ")" + suffix;
     });
+    let samplers = "";
+    for (const [name, slot] of [["sailorLinear", 31], ["sailorRepeat", 29]])
+    {
+        if (source.includes(name))
+        {
+            samplers += "layout(set=0,binding=" + slot + ") uniform sampler " + name + ";\n";
+        }
+    }
+    return source.replace(/^(?:#[^\n]*\n|\s)+/, prefix => prefix + samplers);
 }
 
 function lowerMath(source) {
@@ -206,10 +211,11 @@ function lowerMath(source) {
 // rejects line records between type declarations, so remove only source/debug records.
 function reflect(binary, stage, { name, varyings }) {
     const words = new Uint32Array(binary.buffer, binary.byteOffset, binary.byteLength / 4);
-    const depthInput = stage === "frag" && (name === "LinearizeDepth.shader" || name === "AtmosphericFog.shader");
-    const locations = new Map(), interstage = new Set();
+    const depthInput = name.startsWith("Attachment.shader RESOLVE_DEPTH") ||
+        name === "ComputeDepthHighZ.shader MSAA_DEPTH_INPUT";
+    const locations = new Map(), interstage = new Set(), external = [];
     const types = new Map(), names = new Map(), decorations = new Map(), fields = new Map();
-    const resources = [];
+    const resources = [], descriptors = new Map();
     const decode = data => Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString().split("\0")[0];
     const member = (type, index) => {
         if (!fields.has(type))
@@ -227,9 +233,9 @@ function reflect(binary, stage, { name, varyings }) {
             throw new Error("Truncated SPIR-V instruction.");
         }
         const args = words.subarray(offset + 1, offset + length);
-        // These passes read the depth attachment as their only 2D image.
+        // Only these operations read an actual depth view. Post effects use the resolved scalar view.
         // Mark OpTypeImage Depth=1 for Naga, leaving cubemaps unchanged.
-        if (op === 25 && depthInput && args[2] === 1)
+        if (op === 25 && depthInput && args[2] === 1 && args[6] === 1)
         {
             args[3] = 1;
         }
@@ -253,11 +259,22 @@ function reflect(binary, stage, { name, varyings }) {
         {
             interstage.add(args[1]);
         }
+        if (op === 59 && (stage === "vert" && args[2] === 1 || stage === "frag" && args[2] === 3))
+        {
+            external.push(args[1]);
+        }
         if (op === 71)
         {
             if (args[1] === 30)
             {
                 locations.set(args[0], end + 3);
+            }
+            // GLSL descriptor-set and binding operands survive debug record removal.
+            if (args[1] === 33 || args[1] === 34)
+            {
+                const offsets = descriptors.get(args[0]) ?? {};
+                offsets[args[1]] = end + 3;
+                descriptors.set(args[0], offsets);
             }
             if (!decorations.has(args[0]))
             {
@@ -297,26 +314,47 @@ function reflect(binary, stage, { name, varyings }) {
             continue;
         }
         const group = attributes[34] ?? 0, slot = attributes[33], name = names.get(id);
+        // Additional RHI sets share the instance bind group on WebGPU.
+        // Keep their source indices in reflection, independent of shader names.
+        const binding = { group, slot, name };
         if (group >= 4)
         {
-            throw new Error("Descriptor " + name + " exceeds the four WebGPU bind groups.");
+            const target = 128 + (group - 4) * 32 + slot;
+            if (slot >= 32 || target > 255 || !descriptors.get(id)?.[34])
+            {
+                throw new Error("Cannot pack descriptor " + name + " into four WebGPU bind groups.");
+            }
+            words[descriptors.get(id)[34]] = binding.group = 2;
+            words[descriptors.get(id)[33]] = binding.slot = target;
+            binding.sourceGroup = group;
         }
-        const binding = { group, slot, name };
+        else if (slot > 255 || (group === 2 && slot >= 128))
+        {
+            throw new Error("Unsupported WebGPU descriptor slot for " + name);
+        }
         let type = types.get(pointer).args[1];
         const block = types.get(type);
         // OpTypeImage with Sampled=1 excludes storage images. Separate samplers
         // (OpTypeSampler) have their own limit, even for one combined GLSL sampler.
+        if (block.op === 25)
+        {
+            binding.kind = block.args[5] === 2 ? "storageImage" : "texture";
+            binding.dimension = block.args[1];
+            binding.depth = block.args[2] === 1;
+        }
         if (block.op === 25 && block.args[5] === 1)
         {
             ++textures;
         }
         if (block.op === 26)
         {
+            binding.kind = "sampler";
             ++samplers;
         }
-        if (block.op === 30 && (group === 3 || group > 0 && slot === 0 || group === 0 && slot === 30))
+        if (block.op === 30)
         {
             binding.uniform = types.get(pointer).args[0] === 2 && Object.hasOwn(decorations.get(type) ?? {}, 2);
+            binding.kind = binding.uniform ? "uniform" : "storage";
             const array = types.get(block.args[0]);
             if (array.op === 29)
             {
@@ -334,7 +372,8 @@ function reflect(binary, stage, { name, varyings }) {
         }
         bindings.push(binding);
     }
-    return { words: words.subarray(0, end), bindings, textures, samplers };
+    const interfaceSlots = external.filter(id => locations.has(id)).map(id => words[locations.get(id)]);
+    return { words: words.subarray(0, end), bindings, textures, samplers, interfaceSlots };
 }
 
 function compile(glslc, naga, source, stage, layout, limits, coverage = false) {
@@ -378,7 +417,7 @@ function compile(glslc, naga, source, stage, layout, limits, coverage = false) {
     }
     limits.maxSampledTexturesPerShaderStage = Math.max(limits.maxSampledTexturesPerShaderStage, result.textures);
     limits.maxSamplersPerShaderStage = Math.max(limits.maxSamplersPerShaderStage, result.samplers);
-    return { code, bindings: result.bindings };
+    return { code, bindings: result.bindings, interfaceSlots: result.interfaceSlots };
 }
 
 export async function compileShaders(tools, jobs, report = console.log) {
@@ -389,7 +428,7 @@ export async function compileShaders(tools, jobs, report = console.log) {
     for (const [id, job] of Object.entries(jobs))
     {
         const layout = { name: job.name, slots: new Map(), varyings: new Map() };
-        const program = { name: job.name };
+        const program = { name: job.name, asset: job.asset, defines: job.defines, supported: job.supported };
         for (const stage of ["vert", "frag", "comp"])
         {
             const source = job.stages[stage];

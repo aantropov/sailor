@@ -254,6 +254,8 @@ namespace Sailor
 		}
 
 #if defined(SAILOR_WEBGPU)
+		void UploadPanoramas();
+		FileId RegisterPackagedResource(std::string_view path, const TexturePtr& texture = {});
 		void LoadPackage(const YAML::Node& package, const Memory::ObjectAllocatorPtr& allocator,
 			const uint8_t* bytes, size_t byteCount);
 #endif

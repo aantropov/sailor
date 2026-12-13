@@ -5,7 +5,9 @@
 #include "FrameGraph/ClearNode.h"
 #include "FrameGraph/DepthPrepassNode.h"
 #include "FrameGraph/EnvironmentNode.h"
+#if !defined(SAILOR_WEBGPU)
 #include "FrameGraph/GlobalIlluminationResolveNode.h"
+#endif
 #include "FrameGraph/LightCullingNode.h"
 #include "FrameGraph/LinearizeDepthNode.h"
 #include "FrameGraph/PostProcessNode.h"
@@ -136,6 +138,10 @@ namespace
 
 	bool WarmCaptureShaders()
 	{
+#if defined(SAILOR_WEBGPU)
+		// Web builds load the cooked permutations before the first simulation tick.
+		return true;
+#else
 		auto compiler = App::GetSubmodule<ShaderCompiler>();
 		auto registry = App::GetSubmodule<AssetRegistry>();
 		const auto load = [&](std::string_view path, const TVector<std::string>& defines = {})
@@ -180,6 +186,7 @@ namespace
 		}
 		return load("Shaders/Blur.shader", { "VERTICAL", "EVSM" }) &&
 			load("Shaders/Blur.shader", { "HORIZONTAL", "EVSM" });
+#endif
 	}
 
 	bool IsPrepared(const LocalReflectionCaptureJob& job)
@@ -308,10 +315,12 @@ namespace
 		restore->SetRHIResource("src"_h, color);
 		restore->SetRHIResource("dst"_h, color);
 		graph->GetGraph().Add(restore);
+#if !defined(SAILOR_WEBGPU)
 		auto resolveGi = TRefPtr<GlobalIlluminationResolveNode>::Make();
 		resolveGi->SetRHIResource("depthSampler"_h, depth);
 		resolveGi->SetRHIResource("probeCellIndices"_h, probeCells);
 		graph->GetGraph().Add(resolveGi);
+#endif
 		for (const auto queue : { "Opaque", "Masked", "Transparent" })
 		{
 			const bool transparent = std::string_view(queue) == "Transparent";
@@ -592,12 +601,16 @@ bool LocalReflectionCaptureJob::Submit(RHISemaphorePtr& chainSemaphore)
 			const auto culling = node.DynamicCast<CaptureLightCullingNode>();
 			const auto restore = node.DynamicCast<CaptureRestoreNode>();
 			const auto transmission = node.DynamicCast<CaptureTransmissionNode>();
+#if !defined(SAILOR_WEBGPU)
 			const auto resolveGi = node.DynamicCast<GlobalIlluminationResolveNode>();
+#endif
 			const bool fullscreen = node.DynamicCast<PostProcessNode>() || node.DynamicCast<LinearizeDepthNode>();
 			if ((draw && !draw->WasRecorded(snapshot)) || (depth && !depth->WasRecorded(snapshot)) ||
 				(culling && !culling->WasRecorded(snapshot)) || (restore && !restore->WasRecorded(m_graph)) ||
 				(transmission && !transmission->m_bComplete) ||
+#if !defined(SAILOR_WEBGPU)
 				(resolveGi && !resolveGi->WasRecorded()) ||
+#endif
 				(fullscreen && node->GetDrawCallStats().m_numInstances != 1u))
 			{
 				m_bRetry = true;

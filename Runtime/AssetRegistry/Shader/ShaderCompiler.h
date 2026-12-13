@@ -116,6 +116,27 @@ namespace Sailor
 		TMap<std::string, float> m_defaultUniformsFloat;
 	};
 
+#if defined(SAILOR_WEBGPU)
+	// The browser consumes offline permutations and the same ShaderSet API as native nodes.
+	class ShaderCompiler final : public TSubmodule<ShaderCompiler>
+	{
+	public:
+		void LoadPackage(const nlohmann::json& programs, const Memory::ObjectAllocatorPtr& allocator);
+		ShaderSetPtr GetProgram(StringHash id) const;
+		TSharedPtr<ShaderAsset> LoadShaderAsset(const FileId& uid);
+		Tasks::TaskPtr<ShaderSetPtr> LoadShader(FileId uid, ShaderSetPtr& outShader, const TVector<std::string>& defines = {});
+		bool LoadShader_Immediate(FileId uid, ShaderSetPtr& shader, const TVector<std::string>& defines = {})
+		{
+			LoadShader(uid, shader, defines);
+			return shader && shader->IsReady();
+		}
+
+	private:
+		TMap<StringHash, ShaderSetPtr> m_programs;
+		TMap<FileId, TSharedPtr<ShaderAsset>> m_assets;
+		TMap<FileId, TVector<ShaderSetPtr>> m_variants;
+	};
+#else
 	class ShaderCompiler final : public TSubmodule<ShaderCompiler>, public IAssetInfoHandlerListener,
 		public IAssetRegistryContentListener, public IAssetFactory
 	{
@@ -339,5 +360,6 @@ namespace Sailor
 			RHI::ShaderByteCode& outByteCode,
 			bool bIsDebug);
 	};
+#endif
 #endif
 }

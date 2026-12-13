@@ -23,8 +23,8 @@ void IGraphicsDriver::UpdateMesh(RHI::RHIMeshPtr mesh, const void* pVertices, si
 		return;
 	}
 
-	const VkDeviceSize bufferSize = vertexBuffer;
-	const VkDeviceSize indexBufferSize = indexBuffer;
+	const size_t bufferSize = vertexBuffer;
+	const size_t indexBufferSize = indexBuffer;
 
 	RHI::RHICommandListPtr cmdList = CreateCommandList(false, RHI::ECommandListQueue::Transfer);
 	RHI::Renderer::GetDriver()->SetDebugName(cmdList, "UpdateMesh"_h);

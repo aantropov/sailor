@@ -21,7 +21,12 @@
 
 namespace Sailor
 {
-	class TextureImporter final : public TSubmodule<TextureImporter>, public IAssetInfoHandlerListener, public IUnloadableAssetFactory
+	class TextureImporter final : public TSubmodule<TextureImporter>
+#if defined(SAILOR_WEBGPU)
+		, public IAssetFactory
+#else
+		, public IAssetInfoHandlerListener, public IUnloadableAssetFactory
+#endif
 	{
 	public:
 		struct TextureSamplerSlotSnapshot
@@ -74,6 +79,16 @@ namespace Sailor
 			RHI::ETextureUsageBit::TextureTransferDst_Bit |
 			RHI::ETextureUsageBit::Sampled_Bit;
 
+#if defined(SAILOR_WEBGPU)
+		TextureImporter();
+		bool LoadAsset(FileId uid, TObjectPtr<Object>& out, bool bImmediate = true) override;
+		Tasks::TaskPtr<TexturePtr> LoadTexture(FileId uid, TexturePtr& outTexture);
+		static bool CaptureCpuDecodeRequest(const TextureAssetInfo& assetInfo, CpuDecodeRequest& outRequest);
+		RHI::RHIShaderBindingSetPtr GetTextureSamplersBindingSet() { return m_textureSamplersBindings; }
+
+	private:
+		RHI::RHIShaderBindingSetPtr m_textureSamplersBindings;
+#else
 		SAILOR_API TextureImporter(TextureAssetInfoHandler* infoHandler);
 		SAILOR_API virtual ~TextureImporter() override;
 
@@ -154,6 +169,7 @@ namespace Sailor
 			int32_t& width, int32_t& height, uint32_t& mipLevels);
 
 		friend class TextureImporterTestAccess;
+#endif
 	};
 
 	class Texture : public Object

@@ -23,6 +23,9 @@ namespace Sailor::Framegraph
 
 		TVector<RHI::RHIShaderBindingSetPtr> m_computeDownscaleBindings{};
 		TVector<RHI::RHIShaderBindingSetPtr> m_computeUpscaleBindings{};
+#if defined(SAILOR_WEBGPU)
+		RHI::RHIRenderTargetPtr m_upscaleSource;
+#endif
 		RHI::RHITexturePtr m_bloomTarget;
 		RHI::RHITexturePtr m_averageLuminance;
 		RHI::RHITexturePtr m_lensDirt;

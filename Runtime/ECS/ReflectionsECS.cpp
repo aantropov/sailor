@@ -103,14 +103,7 @@ void ReflectionsECS::Tick(float deltaTime)
 		{
 			if (configuration.m_reflectionMap && configuration.m_reflectionMap->IsReady())
 			{
-#if defined(SAILOR_WEBGPU)
-				if (configuration.m_reflectionMap->HasCpuData())
-				{
-					source = configuration.m_reflectionMap;
-				}
-#else
 				source = configuration.m_reflectionMap->GetRHI();
-#endif
 			}
 			if (!source)
 			{

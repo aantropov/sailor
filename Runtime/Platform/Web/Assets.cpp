@@ -7,6 +7,10 @@
 #include "AssetRegistry/Texture/TextureDecode.h"
 #include "AssetRegistry/Texture/TextureImporter.h"
 #include "Math/Math.h"
+#include "RHI/Material.h"
+#include "RHI/Renderer.h"
+#include <glm/gtc/packing.hpp>
+#include "Workspace/WorkspacePathEncoding.h"
 #include <cstring>
 #include <stdexcept>
 
@@ -187,6 +191,31 @@ void AssetRegistry::LoadPackage(const YAML::Node& package, const Memory::ObjectA
 
 AssetRegistry::AssetRegistry() = default;
 
+void AssetRegistry::UploadPanoramas()
+{
+	// Node validates scene deserialization without a device. Upload HDR data
+	// only once the player owns a queue, before ReflectionsECS starts ticking.
+	for (auto& asset : m_packagedAssets.GetValues())
+	{
+		auto texture = asset.DynamicCast<Texture>();
+		if (!texture || !texture->HasCpuData())
+		{
+			continue;
+		}
+		const auto& bytes = texture->GetDecodedData();
+		const auto* rgba = reinterpret_cast<const float*>(bytes.GetData());
+		TVector<uint16_t> half;
+		half.Resize(bytes.Num() / sizeof(float));
+		for (size_t i = 0; i < half.Num(); ++i)
+		{
+			half[i] = glm::packHalf1x16(rgba[i]);
+		}
+		texture->GetRHI() = RHI::Renderer::GetDriver()->CreateTexture(half.GetData(), half.Num() * sizeof(uint16_t),
+			{ texture->GetWidth(), texture->GetHeight(), 1 }, 1, RHI::ETextureType::Texture2D, RHI::EFormat::R16G16B16A16_SFLOAT);
+		texture->SetDecodedData({});
+	}
+}
+
 AssetRegistry::~AssetRegistry()
 {
 	for (auto* info : m_loadedAssetInfo.GetValues())
@@ -223,7 +252,6 @@ AssetInfoPtr AssetRegistry::GetAssetInfoPtr_Internal(std::string_view path) cons
 	return m_fileIds.Find(ContentPath(path), id) ? GetAssetInfoPtr_Internal(*id) : nullptr;
 }
 
-// The browser owns the compiled GPU pipelines. Components retain asset identities.
 bool Texture::IsReady() const { return m_width > 0 && m_height > 0; }
 bool Material::IsReady() const { return static_cast<bool>(GetFileId()); }
 Tasks::ITaskPtr Material::OnHotReload() { return Object::OnHotReload(); }
@@ -265,3 +293,68 @@ void AssetInfo::Deserialize(const YAML::Node& node) { DeserializeReflectedAssetI
 void AssetInfo::CopyMetadata(const AssetInfo& source) { CopyReflectedAssetInfo(*this, source); }
 bool AssetInfo::SaveMetaFile() { return false; }
 IAssetInfoHandler* AssetInfo::GetHandler() { return nullptr; }
+
+FileId AssetRegistry::RegisterPackagedResource(std::string_view path, const TexturePtr& texture)
+{
+	const auto key = ContentPath(path);
+	if (const auto& registered = GetOrLoadFile(key))
+	{
+		return registered;
+	}
+	const FileId uid = texture ? texture->GetFileId() : FileId(key);
+	AssetInfoPtr info = texture ? static_cast<AssetInfoPtr>(new TextureAssetInfo()) : new AssetInfo();
+	info->m_virtualAssetFilepath = key;
+	info->m_fileId = uid;
+	m_fileIds.Add(key, uid);
+	m_loadedAssetInfo.Add(uid, info);
+	if (texture)
+	{
+		m_packagedAssets.Add(uid, texture);
+	}
+	return uid;
+}
+
+std::string AssetRegistry::GetCacheFolder()
+{
+	return "/Cache/";
+}
+
+bool AssetRegistry::ResolveContentFile(std::string_view path, AssetReadLocation& location) const
+{
+	const auto relative = Workspace::PathFromUtf8(ContentPath(path));
+	if (relative.empty() || relative.is_absolute() || relative.lexically_normal() != relative || *relative.begin() == "..")
+	{
+		return false;
+	}
+	location.m_physicalPath = "/Content" / relative;
+	location.m_virtualPath = path;
+	return std::filesystem::is_regular_file(location.m_physicalPath);
+}
+
+bool AssetRegistry::ReadContentText(std::string_view path, std::string& text) const
+{
+	AssetReadLocation file;
+	return ResolveContentFile(path, file) && FileSystem::ReadText(file.m_physicalPath, text);
+}
+
+TextureImporter::TextureImporter() : m_textureSamplersBindings(RHI::RHIShaderBindingSetPtr::Make()) {}
+
+bool TextureImporter::LoadAsset(FileId uid, ObjectPtr& out, bool)
+{
+	out = App::GetSubmodule<AssetRegistry>()->LoadAssetFromFile<Texture>(uid);
+	return out.IsValid();
+}
+
+Tasks::TaskPtr<TexturePtr> TextureImporter::LoadTexture(FileId uid, TexturePtr& out)
+{
+	out = App::GetSubmodule<AssetRegistry>()->LoadAssetFromFile<Texture>(uid);
+	return Tasks::TaskPtr<TexturePtr>::Make(out);
+}
+
+bool TextureImporter::CaptureCpuDecodeRequest(const TextureAssetInfo& asset, CpuDecodeRequest& request)
+{
+	request.m_fileId = asset.GetFileId();
+	request.m_filepath = asset.GetVirtualAssetFilepath();
+	request.m_bGenerateMips = asset.ShouldGenerateMips();
+	return bool(request.m_fileId);
+}

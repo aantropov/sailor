@@ -88,12 +88,7 @@ glslFragment: |
 
   void main()
   {
-  #ifdef SAILOR_WEBGPU
-    // The browser shares half-resolution AO depth with the full-resolution blur.
-    vec2 aoPixelSize = rcp(vec2(frame.viewportSize));
-  #else
     vec2 aoPixelSize = rcp(textureSize(depthSampler, 0));
-  #endif
     
     #if defined(HORIZONTAL)
       aoPixelSize.y = 0;

@@ -2,14 +2,16 @@
 #include "Types.h"
 #include "Shader.h"
 #include "RHI/Texture.h"
-#include "GraphicsDriver/Vulkan/VulkanApi.h"
-#include "GraphicsDriver/Vulkan/VulkanPipeline.h"
 
 #include <limits>
 
+#if defined(SAILOR_BUILD_WITH_VULKAN)
+#include "GraphicsDriver/Vulkan/VulkanApi.h"
+#include "GraphicsDriver/Vulkan/VulkanPipeline.h"
+#endif
+
 using namespace Sailor;
 using namespace Sailor::RHI;
-using namespace Sailor::GraphicsDriver::Vulkan;
 
 namespace
 {
@@ -56,6 +58,8 @@ namespace
 	}
 }
 
+#if defined(SAILOR_BUILD_WITH_VULKAN)
+using namespace Sailor::GraphicsDriver::Vulkan;
 GraphicsDriver::Vulkan::VulkanGraphicsPipelinePtr RHIMaterial::Vulkan::GetOrAddPipeline(const TVector<VkFormat>& colorAttachments,
 	VkFormat depthStencilAttachment, VkSampleCountFlagBits samples)
 {
@@ -122,6 +126,8 @@ GraphicsDriver::Vulkan::VulkanGraphicsPipelinePtr RHIMaterial::Vulkan::GetOrAddP
 	m_pipelinesLock.Unlock();
 	return result;
 }
+
+#endif
 
 void RHIShaderBindingSet::RecalculateCompatibility()
 {

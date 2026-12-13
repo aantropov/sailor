@@ -39,9 +39,9 @@ namespace
 			return false;
 		}
 		const auto tag = material->GetRenderState().GetTag();
-		if (queueTagHash == HashString("OpaqueAndMasked"))
+		if (queueTagHash == size_t(HashString("OpaqueAndMasked")))
 		{
-			return tag == HashString("Opaque") || tag == HashString("Masked");
+			return tag == size_t(HashString("Opaque")) || tag == size_t(HashString("Masked"));
 		}
 		return tag == queueTagHash;
 	}
@@ -621,12 +621,12 @@ void RenderSceneNode::BuildStableArenas(const RHISceneViewSnapshot& sceneView,
 	for (const EMobilityType mobility : { EMobilityType::Static, EMobilityType::Stationary })
 	{
 		const size_t arenaPayloadIndex = TPackedDrawPacket<PerInstanceData>::ToSegmentIndex(mobility);
-		size_t payloadRevision = Fnv1aOffsetBasis;
+		size_t payloadRevision = size_t(Fnv1aOffsetBasis);
 		HashCombine(payloadRevision, arenaPayloadIndex, queueTagHash,
 			sceneView.m_submissionContext->GetMaterialRevision(), sceneView.GetMobilityRevision(mobility));
 		HashCombine(payloadRevision, sceneView.m_previousMotionFrame ?
 			sceneView.m_previousMotionFrame->m_mobilityRevisions[static_cast<size_t>(mobility)] : 0ull);
-		size_t arenaCacheSlot = Fnv1aOffsetBasis;
+		size_t arenaCacheSlot = size_t(Fnv1aOffsetBasis);
 		HashCombine(arenaCacheSlot, 0u, arenaPayloadIndex);
 		if (auto payload = m_pagedArenaCache.Find(arenaCacheSlot, payloadRevision, sceneView.m_frame, &sceneState))
 		{
@@ -1124,7 +1124,7 @@ void RenderSceneNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 	}
 	std::string_view gpuCullingSetting;
 	TryGetString("GPUCulling"_h, gpuCullingSetting);
-	const bool bGpuCullingRequested = gpuCullingSetting == "true";
+	const bool bGpuCullingRequested = gpuCullingSetting == "true" && driver->SupportsIndirectFirstInstance();
 	std::string_view occlusionCullingSetting;
 	TryGetString("OcclusionCulling"_h, occlusionCullingSetting);
 	const bool bOcclusionCullingRequested =

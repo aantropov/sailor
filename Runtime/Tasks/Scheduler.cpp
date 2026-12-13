@@ -335,7 +335,7 @@ Scheduler::Scheduler()
 Scheduler::~Scheduler()
 {
 	m_bIsTerminating = true;
-
+#if !defined(SAILOR_WEBGPU)
 	NotifyWorkerThread(EThreadType::Worker, true);
 	NotifyWorkerThread(EThreadType::Render, true);
 	NotifyWorkerThread(EThreadType::RHI, true);
@@ -359,6 +359,7 @@ Scheduler::~Scheduler()
 	}
 
 	m_workerThreads.Clear();
+#endif
 
 	// Pending tasks can return their sync blocks when the queues release them.
 	for (auto& queue : m_pSharedTaskQueue)
@@ -453,6 +454,17 @@ void Scheduler::Run(const ITaskPtr& pTask, bool bAutoRunChainedTasks)
 		RunChainedTasks(pTask);
 	}
 
+#if defined(SAILOR_WEBGPU)
+	// Browser builds have a single thread. Keep blocked continuations alive until their last prerequisite completes.
+	if (pTask->IsReadyToStart())
+	{
+		pTask->Execute();
+	}
+	else
+	{
+		m_pSharedTaskQueue[0].Add(pTask);
+	}
+#else
 	{
 		std::mutex* pOutQueueMutex;
 		TVector<ITaskPtr>* pOutQueue;
@@ -465,6 +477,7 @@ void Scheduler::Run(const ITaskPtr& pTask, bool bAutoRunChainedTasks)
 	}
 
 	NotifyWorkerThread(pTask->GetThreadType());
+#endif
 }
 
 void Scheduler::Run(const ITaskPtr& pTask, DWORD threadId, bool bAutoRunChainedTasks)
@@ -555,6 +568,16 @@ bool Scheduler::TryFetchNextAvailiableTask(ITaskPtr& pOutTask, EThreadType threa
 
 void Scheduler::NotifyTaskReady(const ITask& task)
 {
+#if defined(SAILOR_WEBGPU)
+	auto& pending = m_pSharedTaskQueue[0];
+	const auto index = pending.FindIf([&](const auto& item) { return item.GetRawPtr() == &task; });
+	if (index < pending.Num())
+	{
+		auto ready = std::move(pending[index]);
+		pending.RemoveAtSwap(index);
+		ready->Execute();
+	}
+#else
 	const DWORD threadId = task.m_threadAffinity.load();
 	if (threadId == static_cast<DWORD>(-1))
 	{
@@ -573,6 +596,7 @@ void Scheduler::NotifyTaskReady(const ITask& task)
 		}
 	}
 	// Main-thread work is drained explicitly and must not wake the task's nominal pool.
+#endif
 }
 
 void Scheduler::NotifyWorkerThread(EThreadType threadType, bool bNotifyAllThreads)

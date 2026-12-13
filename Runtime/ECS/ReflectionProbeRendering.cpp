@@ -5,6 +5,9 @@
 #include "RHI/Renderer.h"
 #include "RHI/Shader.h"
 #include "RHI/Texture.h"
+#if defined(SAILOR_WEBGPU)
+#include "GraphicsDriver/WebGPU/WebGPUGraphicsDriver.h"
+#endif
 
 #include <algorithm>
 
@@ -183,6 +186,9 @@ void ReflectionProbeRenderState::PublishSnapshot()
 		snapshot->m_textures[slot * 2u] = probe.m_specular;
 		snapshot->m_textures[slot * 2u + 1u] = probe.m_sheen;
 	}
+#if defined(SAILOR_WEBGPU)
+	static_cast<GraphicsDriver::WebGPU::WebGPUGraphicsDriver*>(Renderer::GetDriver().GetRawPtr())->PackReflections(*snapshot);
+#endif
 	m_snapshot = std::move(snapshot);
 }
 

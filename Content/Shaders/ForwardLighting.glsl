@@ -168,12 +168,10 @@ layout(set = 1, binding = 9) uniform sampler2D shadowMaps[MAX_SHADOW_MAP_SAMPLER
 layout(set = 2, binding = 2) uniform sampler2D g_transmissionFramebufferSampler;
 #endif
 
-#ifndef SAILOR_WEBGPU
 layout(std430, set = 1, binding = 11) readonly buffer ShadowAtlasTilesSSBO
 {
   uint instance[];
 } shadowAtlasTiles;
-#endif
 
 #if defined(SAILOR_TEXTURE_REMAP)
 layout(std430, set = 4, binding = 0) readonly buffer TextureSamplerRemapSSBO
@@ -338,6 +336,9 @@ float CalculateLocalLightShadow(
     return 1.0;
   }
 
+#ifdef SAILOR_WEBGPU
+  webLocalPage = int(DecodeShadowAtlasIndex(packedAtlasTile));
+#endif
   return CalculateLocalPcfShadow(
     shadowMaps[nonuniformEXT(shadowSamplerIndex)],
     lightsMatrices.instance[shadowMapIndex],

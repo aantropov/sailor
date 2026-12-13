@@ -19,6 +19,8 @@ namespace Sailor::RHI
 		{
 			Sailor::GraphicsDriver::Vulkan::VulkanCommandBufferPtr m_commandBuffer;
 		} m_vulkan;
+#elif defined(SAILOR_WEBGPU)
+		uint32_t m_recordedCommands = 0;
 #endif
 
 		bool IsTransferOnly() const { return m_queue == RHI::ECommandListQueue::Transfer; }

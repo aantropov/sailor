@@ -117,20 +117,22 @@ public sealed class WebGpuBuildTests : IDisposable
         using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(Output, "game.json")));
         var game = manifest.RootElement;
         Assert.Equal(2, game.GetProperty("objects").GetInt32());
-        Assert.False(game.GetProperty("cacheSkyEnvironmentMaps").GetBoolean());
-        Assert.Equal(JsonValueKind.Null, game.GetProperty("dither").ValueKind);
+        var world = ReadWorld();
+        Assert.False(((YamlMappingNode)world["graphics"]).Children.ContainsKey("cacheSkyEnvironmentMaps"));
         Assert.True(game.GetProperty("sky").GetProperty("srgb").GetBoolean());
         Assert.True(game.GetProperty("sky").GetProperty("mips").GetBoolean());
-        var passes = game.GetProperty("screenPasses");
-        Assert.Equal(1.5f, passes[0].GetProperty("uniforms").GetProperty("occlusionRadius")[0].GetSingle());
-        Assert.True(game.GetProperty("screenTextures").GetProperty("g_noiseSampler").GetProperty("nearest").GetBoolean());
-        Assert.Equal(5, passes[1].GetProperty("uniforms").GetProperty("radius")[0].GetInt32());
-        Assert.Equal("g_AO", passes[2].GetProperty("target").GetString());
-        Assert.False(game.GetProperty("bloom").GetProperty("dirt").GetProperty("mips").GetBoolean());
-        Assert.Equal(.35f, game.GetProperty("bloom").GetProperty("intensity").GetSingle());
-        Assert.Equal("AGX", game.GetProperty("exposure").GetProperty("tone").GetString());
+        var frame = ((YamlSequenceNode)world["renderers"]["default"]["frame"]).Children;
+        var passes = frame.Where(pass => pass["name"].ToString() == "PostProcess").ToArray();
+        var textures = game.GetProperty("graphSamplers").GetProperty("default");
+        Assert.True(textures.GetProperty("g_noiseSampler").GetProperty("nearest").GetBoolean());
+        Assert.False(textures.GetProperty("g_lensDirtSampler").GetProperty("mips").GetBoolean());
+        Assert.Equal("1.5", Parameter(passes[0], "float", "data.occlusionRadius").ToString());
+        Assert.Equal("5", Parameter(passes[1], "float", "data.radius").ToString());
+        Assert.Equal("g_AO", Parameter(passes[2], "renderTargets", "color").ToString());
+        var bloom = frame.Single(pass => pass["name"].ToString() == "Bloom");
+        Assert.Equal("0.35", Parameter(bloom, "vec4", "bloomIntensity")[0].ToString());
+        Assert.Equal("AGX", Parameter(passes[^1], "string", "defines").ToString());
         var draw = Assert.Single(game.GetProperty("draws").EnumerateArray());
-        Assert.Equal(1, Assert.Single(draw.GetProperty("objects").EnumerateArray()).GetInt32());
         Assert.Equal(36, draw.GetProperty("count").GetInt32());
         Assert.Equal(draw.GetProperty("indexOffset").GetInt64() + 36 * 4, new FileInfo(Path.Combine(Output, "geometry.bin")).Length);
         var material = Assert.Single(game.GetProperty("materials").EnumerateArray());
@@ -146,8 +148,11 @@ public sealed class WebGpuBuildTests : IDisposable
         var source = jobs.RootElement.GetProperty(material.GetProperty("program").GetString()!);
         Assert.Equal("Probe.shader TINT", source.GetProperty("name").GetString());
         Assert.Equal(new[] { "frag", "vert" }, source.GetProperty("stages").EnumerateObject().Select(s => s.Name).Order());
-        var box = ReadWorld()["prefabs"][1];
+        var box = world["prefabs"][1];
         var components = (YamlSequenceNode)box["components"];
+        var model = Guid.Parse(components[0]["overrideProperties"]["model"]["fileId"].ToString());
+        var variant = world["assets"][model.ToString()]["variants"][0];
+        Assert.Equal(draw.GetProperty("source").GetInt32().ToString(), variant["source"].ToString());
         Assert.Equal(new[] { "Sailor::MeshRendererComponent", "WebProbe::Spinner" },
             components.Children.Select(component => component["typename"].ToString()));
         Assert.Equal(new[] { "0", "1" }, ((YamlSequenceNode)box["gameObjects"][0]["components"]).Children.Select(i => i.ToString()));
@@ -222,23 +227,28 @@ public sealed class WebGpuBuildTests : IDisposable
         var game = manifest.RootElement;
         Assert.Equal(90, game.GetProperty("textureBudgetMiB").GetInt32());
         Assert.Equal(12, game.GetProperty("textureHysteresisMiB").GetInt32());
-        Assert.True(game.GetProperty("cacheSkyEnvironmentMaps").GetBoolean());
-        var pattern = game.GetProperty("dither");
+        var pattern = game.GetProperty("graphSamplers").GetProperty("default").GetProperty("g_ditherPatternSampler");
         Assert.False(pattern.GetProperty("srgb").GetBoolean());
         Assert.False(pattern.GetProperty("mips").GetBoolean());
         using var jobs = JsonDocument.Parse(File.ReadAllText(Jobs));
         Assert.Equal("Sky.shader CLOUDS DITHER", jobs.RootElement.GetProperty("skyDither").GetProperty("name").GetString());
         var world = ReadWorld();
         Assert.Equal("Low", world["quality"].ToString());
+        Assert.Equal("true", world["graphics"]["cacheSkyEnvironmentMaps"].ToString());
         Assert.Equal("2", world["graphics"]["shadowCascadeCount"].ToString());
         var files = ((YamlSequenceNode)world["files"]).Children;
         var packed = File.ReadAllBytes(Path.Combine(Output, "assets.bin"));
         var contents = files.ToDictionary(item => item["path"].ToString(), item =>
-            System.Text.Encoding.UTF8.GetString(packed, int.Parse(item["offset"].ToString()), int.Parse(item["size"].ToString())));
-        Assert.Equal(2, contents.Count);
-        Assert.Equal("level", contents["level.bin"]);
-        Assert.Equal("sample", contents["StreamingAssets/таблица.txt"]);
+            packed.AsSpan(int.Parse(item["offset"].ToString()), int.Parse(item["size"].ToString())).ToArray());
+        Assert.Equal(4, contents.Count);
+        Assert.Equal(File.ReadAllBytes(Path.Combine(engine, "StarsColor.yaml")), contents["StarsColor.yaml"]);
+        Assert.Equal(File.ReadAllBytes(Path.Combine(engine, "BSC5")), contents["BSC5"]);
+        Assert.Equal("level"u8.ToArray(), contents["level.bin"]);
+        Assert.Equal("sample"u8.ToArray(), contents["StreamingAssets/таблица.txt"]);
     }
+
+    static YamlNode Parameter(YamlNode pass, string group, string name) =>
+        ((YamlSequenceNode)pass[group]).Children.Cast<YamlMappingNode>().Single(item => item.Children.ContainsKey(name))[name];
 
     YamlNode ReadWorld()
     {
@@ -316,7 +326,11 @@ public sealed class WebGpuBuildTests : IDisposable
             renderTargets:
             - {name: Contact, format: R16G16_SFLOAT, width: RenderWidth/2, height: RenderHeight/2}
             - {name: Temp, format: R16G16_SFLOAT, width: RenderWidth/2, height: RenderHeight/2}
+            - {name: DepthBuffer, format: D32_SFLOAT}
+            - {name: LinearDepth, format: R32_SFLOAT}
             frame:
+            - name: LinearizeDepth
+              renderTargets: [{depthStencil: DepthBuffer}, {color: LinearDepth}]
             - name: PostProcess
               string: [{shader: Shaders/Blit.shader}]
               renderTargets: [{color: Contact}, {colorSampler: LinearDepth}]
@@ -331,12 +345,17 @@ public sealed class WebGpuBuildTests : IDisposable
             """);
         Export(engine);
         using var game = JsonDocument.Parse(File.ReadAllText(Path.Combine(Output, "game.json")));
-        Assert.Equal("Contact", game.RootElement.GetProperty("sceneDepth").GetString());
-        var passes = game.RootElement.GetProperty("screenPasses");
+        Assert.True(game.RootElement.GetProperty("sceneDepth").GetBoolean());
+        var renderer = ReadWorld()["renderers"]["default"];
+        var passes = ((YamlSequenceNode)renderer["frame"]).Children;
+        Assert.Equal(new[] { "LinearizeDepth", "PostProcess", "PostProcess", "PostProcess", "RenderScene" },
+            passes.Select(p => p["name"].ToString()));
         Assert.Equal(new[] { "Contact", "Temp", "Contact" },
-            passes.EnumerateArray().Select(pass => pass.GetProperty("target").GetString()));
-        Assert.Equal("rg16float", passes[0].GetProperty("format").GetString());
-        Assert.Equal(.5f, passes[0].GetProperty("scale").GetSingle());
+            passes.Skip(1).Take(3).Select(p => Parameter(p, "renderTargets", "color").ToString()));
+        Assert.Equal("Contact", Parameter(passes[^1], "renderTargets", "sceneDepth").ToString());
+        var target = renderer["renderTargets"][0];
+        Assert.Equal("R16G16_SFLOAT", target["format"].ToString());
+        Assert.Equal("RenderWidth/2", target["width"].ToString());
         using var jobs = JsonDocument.Parse(File.ReadAllText(Jobs));
         Assert.True(jobs.RootElement.TryGetProperty("linearize", out _));
         Assert.False(jobs.RootElement.TryGetProperty("ui", out _));
@@ -351,7 +370,13 @@ public sealed class WebGpuBuildTests : IDisposable
             - {name: Dirt, path: Textures/Bokeh__Lens_Dirt_9.jpg}
             renderTargets:
             - {name: Near, format: R16G16B16A16_SFLOAT, width: RenderWidth/2, height: RenderHeight/2}
+            - {name: DepthBuffer, format: D32_SFLOAT}
+            - {name: LinearDepth, format: R32_SFLOAT}
+            - {name: Main, format: R16G16B16A16_SFLOAT}
+            - {name: Output, format: R8G8B8A8_SRGB}
             frame:
+            - name: LinearizeDepth
+              renderTargets: [{depthStencil: DepthBuffer}, {color: LinearDepth}]
             - name: RenderScene
             - name: AtmosphericFog
               vec4: [{fog: [0.001, 0.05, 30, 100]}, {sceneSunScattering: [0.05, 0.1, 0.08, 0]}]
@@ -367,21 +392,21 @@ public sealed class WebGpuBuildTests : IDisposable
             """);
         Export(engine);
         using var game = JsonDocument.Parse(File.ReadAllText(Path.Combine(Output, "game.json")));
-        var root = game.RootElement;
-        Assert.Empty(root.GetProperty("screenPasses").EnumerateArray());
-        var pass = Assert.Single(root.GetProperty("postPasses").EnumerateArray());
-        Assert.Equal("Near", pass.GetProperty("target").GetString());
-        Assert.Equal(1.35f, pass.GetProperty("uniforms").GetProperty("lens")[0].GetSingle());
-        Assert.Equal(.1f, root.GetProperty("fog").GetProperty("sceneSun")[1].GetSingle());
-        var exposure = root.GetProperty("exposure");
-        Assert.Equal(.38f, exposure.GetProperty("uniforms").GetProperty("exposureCompensation")[0].GetSingle());
-        Assert.False(exposure.GetProperty("inputs").TryGetProperty("depthStencil", out _));
-        Assert.True(root.GetProperty("screenTextures").TryGetProperty("Dirt", out _));
+        var passes = ((YamlSequenceNode)ReadWorld()["renderers"]["default"]["frame"]).Children;
+        Assert.Equal("Near", Parameter(passes[3], "renderTargets", "color").ToString());
+        Assert.Equal("1.35", Parameter(passes[3], "vec4", "data.lens")[0].ToString());
+        Assert.Equal("0.1", Parameter(passes[2], "vec4", "sceneSunScattering")[1].ToString());
+        Assert.Equal("Film", passes[4]["tag"].ToString());
+        Assert.Equal("0.38", Parameter(passes[4], "vec4", "data.exposureCompensation")[0].ToString());
+        Assert.Equal("DepthBuffer", Parameter(passes[4], "renderTargets", "depthStencil").ToString());
+        Assert.Equal("Dirt", Parameter(passes[4], "renderTargets", "lensDirtSampler").ToString());
+        Assert.True(game.RootElement.GetProperty("graphSamplers").GetProperty("default").TryGetProperty("Dirt", out _));
         using var jobs = JsonDocument.Parse(File.ReadAllText(Jobs));
         Assert.True(jobs.RootElement.TryGetProperty("linearize", out _));
         Assert.True(jobs.RootElement.TryGetProperty("fog", out _));
         Assert.Equal("Tonemapping.shader FILM FILM_NEAR_DOF FILM_LENS_DIRT",
-            jobs.RootElement.GetProperty("tone").GetProperty("name").GetString());
+            jobs.RootElement.EnumerateObject().Select(entry => entry.Value.GetProperty("name").GetString())
+                .Single(name => name!.StartsWith("Tonemapping.shader", StringComparison.Ordinal)));
     }
 
     [Fact]
@@ -419,7 +444,7 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.Throws<InvalidDataException>(() => new WebGpuPreview(root));
         File.WriteAllText(Path.Combine(root, "index.html"), "game");
         File.WriteAllBytes(Path.Combine(root, "SailorWeb.wasm"), [0, 97, 115, 109]);
-        File.WriteAllText(Path.Combine(root, "Renderer.mjs"), "");
+        File.WriteAllText(Path.Combine(root, "Assets.mjs"), "");
         const string mesh = "cfccff90a045470799a34ad2fd8b0c87.mesh";
         const string cell = "cfccff90a045470799a34ad2fd8b0c87.cell";
         File.WriteAllText(Path.Combine(root, mesh), "mesh");
@@ -434,7 +459,7 @@ public sealed class WebGpuBuildTests : IDisposable
         using var wasm = await client.GetAsync("SailorWeb.wasm?cache=1");
         Assert.Equal("application/wasm", wasm.Content.Headers.ContentType?.MediaType);
         Assert.Equal(4, wasm.Content.Headers.ContentLength);
-        using var script = await client.SendAsync(new HttpRequestMessage(HttpMethod.Head, "Renderer.mjs"));
+        using var script = await client.SendAsync(new HttpRequestMessage(HttpMethod.Head, "Assets.mjs"));
         Assert.Equal("text/javascript", script.Content.Headers.ContentType?.MediaType);
         foreach (var resource in new[] { mesh, cell })
         {

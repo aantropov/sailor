@@ -186,13 +186,20 @@ void LightingECS::PrepareCSMPasses(const RHI::RHISceneViewPtr& sceneView,
 		retainedProjections);
 
 	const auto& projections = m_shadows.m_cascadeProjectionScratch;
+	#if defined(SAILOR_WEBGPU)
+	// Packaged material variants are immutable. Texture residency has no bearing on shadow visibility.
+	size_t resourceRevision = 0u;
+#else
 	size_t resourceRevision = Material::GetGlobalContentRevision();
+#endif
 	if (bPersistentView)
 	{
+#if !defined(SAILOR_WEBGPU)
 		if (const auto textures = App::GetSubmodule<TextureImporter>())
 		{
 			HashCombine(resourceRevision, textures->GetTextureSamplersSnapshot({}).m_descriptorRevision);
 		}
+#endif
 		HashCombine(resourceRevision, graphicsProfile.m_shadowBias, graphicsProfile.m_lodBias);
 	}
 	const size_t endSnapshot = snapshotIndex + numCascades;

@@ -1,183 +1,162 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createTextureStream } from "../../../Runtime/GraphicsDriver/WebGPU/Textures.mjs";
-import { visibility } from "../../../Runtime/GraphicsDriver/WebGPU/Shadows.mjs";
-import { environmentLighting } from "../../../Runtime/GraphicsDriver/WebGPU/Reflections.mjs";
+import { setImmediate } from "node:timers/promises";
+import { assets, withBytes } from "../../../Runtime/Platform/Web/Assets.mjs";
 
-function textures(budget, hysteresis = 0, wait) {
-    const files = ["road", "car"];
-    const scene = {
-        textureBudgetMiB: budget, textureHysteresisMiB: hysteresis, graphics: { lodBias: 0 },
-        materials: files.map(file => ({ textures: { albedo: { file, mips: true } } })),
-        meshes: files, terrainMaterials: [], draws: files.map((_, i) => ({ source: i, material: i })),
-        images: Object.fromEntries(files.map(file => [file, [512, 256, 128, 64].map(width =>
-            ({ file: file + width, width, height: width }))]))
-    };
-    const materials = files.map(() => ({ resources: {} }));
-    const requests = [], live = new Set();
-    const stream = createTextureStream(scene, materials, async ({ file }) => {
-        requests.push(file);
-        await wait?.(file);
-        live.add(file);
-        return { createView: () => file, destroy: () => live.delete(file) };
-    }, 0);
-    let now = performance.now();
-    return { ...stream, requests, live, view: i => materials[i].resources.albedo,
-        async tick(road, car, dt = 125) {
-            stream.update([{ material: 0, pixels: road }, { material: 1, pixels: car }], now += dt);
-            await new Promise(resolve => setImmediate(resolve));
-        }
+function wasm() {
+    const memory = new WebAssembly.Memory({ initial: 1 });
+    return {
+        get HEAPU8() { return new Uint8Array(memory.buffer); },
+        _malloc() {
+            // Every borrowed JS view into the old memory becomes detached.
+            memory.grow(1);
+            return 1024;
+        },
+        freed: [],
+        _free(pointer) { this.freed.push(pointer); }
     };
 }
 
-test("A pending mip reserves its bytes and keeps the previous bound view usable", async () => {
-    const hold = Promise.withResolvers();
-    const t = textures(2, 0, file => file === "road512" && hold.promise);
-    await t.prepare(0);
-    await t.prepare(1);
-    for (let i = 0; i < 3; ++i)
-    {
-        await t.tick(512, 0);
-    }
-    assert.deepEqual(t.requests.slice(0, 5), ["road64", "car64", "road128", "road256", "road512"]);
-    assert.equal(t.view(0), "road256");
-    for (let i = 0; i < 4; ++i)
-    {
-        await t.tick(0, 512);
-    }
-    assert.equal(t.view(1), "car256");
-    assert.ok(!t.requests.includes("car512"));
-    hold.resolve();
-    await t.tick(0, 512);
-    assert.equal(t.view(0), "road512");
-    t.release(0);
-    await t.tick(0, 512, 2000);
-    assert.deepEqual([...t.live], ["car512"]);
-    await t.prepare(0);
-    assert.equal(t.view(0), "road64");
+test("The upload borrows a subrange after WASM memory growth and frees it on failure", () => {
+    const game = wasm();
+    const range = new Uint8Array([0, 10, 20, 30]).subarray(1, 3);
+    assert.throws(() => withBytes(game, range, (address, size) => {
+        assert.deepEqual([...game.HEAPU8.subarray(address, address + size)], [10, 20]);
+        throw new Error("rejected");
+    }), /rejected/);
+    assert.deepEqual(game.freed, [1024]);
+    game._malloc = () => 0;
+    assert.throws(() => withBytes(game, range, assert.fail), /Insufficient memory/);
+    assert.equal(withBytes(game, new ArrayBuffer(0), (ptr, size) => ptr + size), 0);
+    assert.deepEqual(game.freed, [1024]);
 });
 
-test("Texture pressure trims to the low watermark and never drops a held preview", async () => {
-    const t = textures(2, 1);
-    await t.prepare(0);
-    await t.prepare(1);
-    for (let i = 0; i < 6; ++i)
-    {
-        await t.tick(512, 512);
+function stream(count, maxConcurrentLoads = count) {
+    const game = wasm();
+    const requests = [], published = [];
+    const chunks = Array.from({ length: count }, (_, index) => [null,
+        { file: "near" + index, sources: [2 * index, 2 * index + 1] },
+        { file: "far" + index, sources: [2 * index] }]);
+    function set(index, distance, detail) {
+        const view = new DataView(game.HEAPU8.buffer, 8 + index * 8);
+        view.setFloat32(0, distance, true);
+        view.setUint32(4, detail, true);
     }
-    assert.deepEqual(t.live, new Set(["road256", "car256"]));
-    const requests = t.requests.length;
-    await t.tick(512, 512);
-    assert.equal(t.requests.length, requests);
+    game._SailorChunkRequests = () => 8;
+    game._SailorRequestMesh = () => 1;
+    game._SailorPublishChunk = (world, index, detail, ptr, size) => {
+        published.push([index, detail, ...game.HEAPU8.subarray(ptr, ptr + size)]);
+        return true;
+    };
+    const { publish } = assets(game, { streams: [{ chunks, maxConcurrentLoads, maxPublicationsPerFrame: 1 }] },
+        (file, signal) => {
+            const { promise, resolve, reject } = Promise.withResolvers();
+            requests.push({ file, signal, reject, finish: value => resolve(new Response(Uint8Array.of(value))) });
+            return promise;
+        }, assert.fail);
+    return { game, requests, set, published, publish };
+}
 
-    const tight = textures(1, 1);
-    await tight.prepare(0);
-    await tight.tick(512, 0);
-    assert.equal(tight.view(0), "road64");
-    const unlimited = textures(0);
-    await unlimited.prepare(1);
-    assert.equal(unlimited.view(1), "car512");
+test("Chunk reads prioritize the nearest request and obey both publication budgets across heap growth", async () => {
+    const { set, requests, publish, published } = stream(3, 2);
+    set(0, 100, 1);
+    set(1, 50, 1);
+    set(2, 20, 2);
+    publish();
+    assert.deepEqual(requests.map(r => r.file), ["far2", "near1"]);
+    requests[1].finish(45);
+    requests[0].finish(30);
+    await setImmediate();
+    publish();
+    assert.deepEqual(published, [[2, 2, 30]]);
+    assert.equal(requests[2].file, "near0");
+    requests[2].finish(60);
+    await setImmediate();
+    publish();
+    assert.deepEqual(published, [[2, 2, 30], [1, 1, 45]]);
+    publish();
+    assert.deepEqual(published[2], [0, 1, 60]);
+    assert.deepEqual(publish(), { loaded: 3, total: 3, pending: false });
 });
 
-test("Sky updates accumulate across midnight, with a separate threshold for the sun", () => {
-    const sky = new Float32Array(31);
-    const update = environmentLighting(false, []);
-    let captures = 0;
-    function set(degrees, minute) {
-        sky[0] = Math.sin(degrees * Math.PI / 180);
-        sky[1] = -Math.cos(degrees * Math.PI / 180);
-        update(null, sky, minute, () => ++captures);
-        return captures;
-    }
-    assert.equal(set(0, 1435), 1);
-    sky[15] = .7; // Cloud coverage alone does not change irradiance.
-    assert.equal(set(3, 24), 1);
-    assert.equal(set(3, 25), 2);
-    assert.equal(set(7, 26), 2);
-    assert.equal(set(8, 26), 3);
-    sky[8] = 1;
-    assert.equal(set(8, 26), 4);
-    sky[29] = .01;
-    assert.equal(set(8, 26), 5);
+test("A late response cannot replace the new detail and a replacement waits for all mesh dependencies", async () => {
+    const { game, set, requests, publish, published } = stream(1);
+    set(0, 1, 1);
+    publish();
+    set(0, 80, 2);
+    publish();
+    assert.equal(requests[0].signal.aborted, true);
+    requests[1].finish(20);
+    requests[0].finish(10);
+    await setImmediate();
+    publish();
+    assert.deepEqual(published, [[0, 2, 20]]);
+    set(0, 1, 1);
+    publish();
+    requests[2].finish(50);
+    await setImmediate();
+    game._SailorRequestMesh = id => id === 0 ? 1 : 0;
+    publish();
+    assert.equal(published.length, 1);
+    game._SailorRequestMesh = () => 1;
+    publish();
+    set(0, 1500, 0);
+    publish();
+    assert.deepEqual(published, [[0, 2, 20], [0, 1, 50], [0, 0]]);
+    assert.equal(game.freed.length, 2);
 });
 
-test("Enabling the environment cache restores the previous filtered result", () => {
-    const update = environmentLighting(true, []);
-    let captures = 0;
-    const sky = new Float32Array(31);
-    sky[1] = -1;
-    for (const intensity of [1, 2, 1, 3, 4, 5, 1, 2])
-    {
-        sky[4] = intensity;
-        update(null, sky, -1, () => ++captures);
-    }
-    assert.equal(captures, 6);
+test("A failed chunk fetch is reported and retried with a delay", async t => {
+    t.mock.method(console, "warn", () => {});
+    let now = 0;
+    t.mock.method(performance, "now", () => now);
+    const { set, requests, publish, published } = stream(1);
+    set(0, 1, 1);
+    publish();
+    const failure = new Error("offline");
+    requests[0].reject(failure);
+    await setImmediate();
+    assert.equal(publish().error, failure);
+    assert.equal(requests.length, 1);
+    now = 2100;
+    publish();
+    requests[1].finish(2);
+    await setImmediate();
+    publish();
+    assert.deepEqual(published, [[0, 1, 2]]);
+    assert.equal(publish().error, undefined);
 });
 
-test("Reusing a static cascade leaves moving skinned casters active", () => {
-    const cull = visibility();
-    const identity = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
-    const frame = new Float32Array(58);
-    frame.set(identity);
-    frame.set(identity, 16);
-    frame.set([.01, 100], 54);
-    const model = new Float32Array(identity);
-    const view = { models: model, frame, height: 720, sources: new Uint32Array(1), lods: new Uint8Array(3),
-        shadowMatrices: new Float32Array([...identity, ...identity]), shadowSizes: new Uint32Array([1024,512]) };
-    const fixed = { page: { commands: new Map() }, objects: [0], moving: false, castsShadow: true, bounds: [0,0,.5,.2] };
-    const draws = [fixed, { ...fixed, moving: true, skinOffset: 0, indexOffset: 24 }];
-    assert.deepEqual([...cull(view, draws, model, true)], [3,3]);
-    assert.deepEqual([...cull(view, draws, model, false)], [2,2]);
-    fixed.page.commands.set("shadow0", "directional");
-    const single = { ...view, shadowSizes: view.shadowSizes.subarray(0, 1),
-        shadowMatrices: view.shadowMatrices.subarray(0, 16), lods: view.lods.subarray(0, 2) };
-    assert.deepEqual([...cull(single, draws, model, false)], [2]);
-    assert.deepEqual([...cull(view, draws, model, false)], [2,3]);
-    assert.equal(fixed.page.commands.get("shadow0"), "directional");
-    view.shadowMatrices[12] = .1;
-    assert.deepEqual([...cull(view, draws, model, false)], [3,2]);
-    view.shadowMatrices[12] = 2;
-    assert.deepEqual([...cull(view, draws, model, false)], [3,2]);
-    assert.deepEqual([...cull(view, draws, model, false)], [0,2]);
-
-    fixed.page.commands.set("shadow1", "previous spot light");
-    const off = { ...view, shadowSizes: new Uint32Array(), shadowMatrices: new Float32Array() };
-    assert.deepEqual([...cull(off, draws, model, false)], []);
-    assert.equal(fixed.page.commands.has("shadow1"), false);
-    assert.equal(fixed.casters.length, 0);
-    assert.deepEqual([...cull(view, draws, model, false)], [3,3]);
-    assert.deepEqual([...fixed.casters], [0,1]);
+test("The decoder closes the bitmap even if the engine rejects the upload", async t => {
+    const game = wasm();
+    const bitmap = { width: 4, height: 8, close: t.mock.fn() };
+    globalThis.createImageBitmap = async () => bitmap;
+    t.after(() => delete globalThis.createImageBitmap);
+    const errors = [];
+    const files = assets(game, { streams: [] }, async () => new Response(), e => errors.push(e.message), 512);
+    game._SailorImageReady = (id, w, h) => {
+        assert.equal(game.decodedImage, bitmap);
+        assert.deepEqual([id, w, h], [1, 4, 8]);
+        return false;
+    };
+    game.requestImage(1, "color.png");
+    await assert.rejects(files.ready(), /color.png/);
+    assert.deepEqual(errors, ["Failed to upload color.png"]);
+    assert.equal(game.decodedImage, null);
+    assert.equal(bitmap.close.mock.callCount(), 1);
 });
 
-test("Camera LOD and a streamed instance offset do not invalidate fixed light projections", () => {
-    const cull = visibility();
-    const identity = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
-    const frame = new Float32Array(58);
-    frame.set(identity);
-    frame.set(identity, 16);
-    frame.set([.01, 100], 54);
-    const view = { frame, height: 720, models: identity, sources: new Uint32Array(1),
-        shadowMatrices: identity, shadowSizes: new Uint32Array([512]), lods: new Uint8Array([0,1]) };
-    const geometry = {};
-    const batch = index => ({ geometry, objects: [index], page: { commands: new Map() }, moving: false,
-        castsShadow: true, bounds: [0,0,0,1], lods: [{},{}] });
-    const old = new Float32Array(96);
-    old.set(identity);
-    let draw = batch(0);
-    assert.deepEqual([...cull(view, [draw], old, true)], [3]);
-    assert.equal(draw.visible[0], 1);
-    assert.equal(draw.shadows[0][0], 2);
-    view.lods[0] = 1;
-    assert.deepEqual([...cull(view, [draw], old, false)], [0]);
-    assert.equal(draw.visible[0], 2);
-    view.models = new Float32Array([...identity, ...identity]);
-    view.sources = new Uint32Array(2);
-    view.lods = new Uint8Array([0,1,0,1]);
-    draw = batch(1);
-    assert.deepEqual([...cull(view, [draw], old, true)], [2]);
-    old.set(identity, 48);
-    view.lods[3] = 0;
-    assert.deepEqual([...cull(view, [draw], old, false)], [1]);
-    assert.equal(draw.shadows[0][0], 1);
-    assert.deepEqual([...cull(view, [], old, true)], [3]);
+test("Image failure is recoverable only when the engine accepts the resident mip", async t => {
+    t.mock.method(console, "warn", () => {});
+    const game = wasm();
+    const errors = [];
+    const files = assets(game, { streams: [] }, async () => { throw new Error("offline"); },
+        e => errors.push(e.message), 512);
+    game._SailorImageReady = (id, width, height) => id === 1 && width === 0 && height === 0;
+    game.requestImage(1, "high.png");
+    await files.ready();
+    assert.deepEqual(errors, []);
+    game.requestImage(2, "preview.png");
+    await assert.rejects(files.ready(), /offline/);
+    assert.deepEqual(errors, ["offline"]);
 });

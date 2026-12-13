@@ -20,7 +20,6 @@
 using namespace Sailor;
 using namespace Sailor::Tasks;
 
-#if !defined(SAILOR_WEBGPU)
 namespace
 {
 	constexpr uint8_t StaticSpatialChange = 1u << 0u;
@@ -41,6 +40,7 @@ namespace
 		return DynamicSpatialChange;
 	}
 
+#if !defined(SAILOR_WEBGPU)
 	uint64_t CalculateMaterialRenderMetadataSignature(
 		const TVector<MaterialPtr>& materials)
 	{
@@ -126,9 +126,8 @@ namespace
 		return true;
 	}
 
-}
-
 #endif
+}
 
 uint32_t StaticMeshRendererData::ResolveLod(
 	float screenCoverage,
@@ -208,11 +207,12 @@ void StaticMeshRendererData::NormalizeLodSettings(
 		std::greater<float>());
 }
 
-#if !defined(SAILOR_WEBGPU)
 void StaticMeshRendererECS::BeginPlay()
 {
 	m_rhiScene = RHI::RHIScenePtr::Make();
+#if !defined(SAILOR_WEBGPU)
 	m_lastMaterialContentRevision = Material::GetGlobalContentRevision();
+#endif
 	m_giMaterialRevision = 0;
 	PublishSceneVersion();
 }
@@ -379,8 +379,6 @@ void StaticMeshRendererECS::PublishSceneVersion(uint8_t spatialChangeMask)
 	m_bHasPendingSceneChanges = false;
 }
 
-#endif
-
 void StaticMeshRendererECS::MarkDirty(GameObjectPtr owner)
 {
 	if (!owner)
@@ -402,13 +400,85 @@ void StaticMeshRendererECS::MarkDirty(GameObjectPtr owner)
 }
 
 #if defined(SAILOR_WEBGPU)
-// The browser consumes the component data after World::Tick, without RHI proxies.
-void StaticMeshRendererECS::BeginPlay() {}
+// Packaged meshes are resolved after the world tick, once their streamed
+// resources are resident. Publish them through the same scene and octrees.
 void StaticMeshRendererECS::Tick(float) {}
 void StaticMeshRendererECS::OnComponentUnregistered(size_t, StaticMeshRendererData&) {}
-void StaticMeshRendererECS::EndPlay()
+
+void StaticMeshRendererECS::SetPackagedInstance(size_t slot, const RHI::RHISceneInstanceRecord* record)
 {
-	ECS::TSystem<StaticMeshRendererECS, StaticMeshRendererData>::EndPlay();
+	using namespace RHI;
+	const RenderInstanceHandle* handle = nullptr;
+	m_renderInstanceHandles.Find(slot, handle);
+	if (!handle && !record)
+	{
+		return;
+	}
+
+	bool shadowsChanged = false;
+	if (handle)
+	{
+		RHISceneInstanceRecord old;
+		if (!m_rhiScene->ResolveCurrent(*handle, old))
+		{
+			throw std::runtime_error("Stale packaged render instance.");
+		}
+		shadowsChanged = old.CastsShadow() && !old.UsesShadowOverlay();
+		if (record && record->m_producerKey == old.m_producerKey)
+		{
+			SceneChangeMask changes = 0u;
+			if (record->m_topology != old.m_topology)
+			{
+				changes |= ToMask(ESceneChangeBit::MeshOrLodTopology) | ToMask(ESceneChangeBit::Material);
+			}
+			if (record->m_mobility != old.m_mobility)
+			{
+				changes |= ToMask(ESceneChangeBit::Mobility);
+			}
+			if (record->m_worldMatrix != old.m_worldMatrix)
+			{
+				changes |= ToMask(ESceneChangeBit::Transform);
+			}
+			if (record->m_renderFlags != old.m_renderFlags)
+			{
+				changes |= ToMask(ESceneChangeBit::ShadowState);
+			}
+			if (record->m_skeletonOffset != old.m_skeletonOffset)
+			{
+				changes |= ToMask(ESceneChangeBit::SkeletonOffset);
+			}
+			if (record->m_reflectionProbeIndex != old.m_reflectionProbeIndex)
+			{
+				changes |= ToMask(ESceneChangeBit::ReflectionProbe);
+			}
+			if (!changes)
+			{
+				return;
+			}
+			m_rhiScene->UpdateInstance(*handle, *record, changes | ToMask(ESceneChangeBit::Bounds));
+		}
+		else
+		{
+			m_rhiScene->RemoveInstance(*handle);
+			m_renderInstanceHandles.Remove(slot);
+			handle = nullptr;
+		}
+		m_pendingSpatialChangeMask |= GetSpatialChangeMask(old.m_mobility);
+	}
+	if (!handle && record)
+	{
+		m_renderInstanceHandles[slot] = m_rhiScene->AddInstance(*record);
+	}
+	if (record)
+	{
+		m_pendingSpatialChangeMask |= GetSpatialChangeMask(record->m_mobility);
+		shadowsChanged |= record->CastsShadow() && !record->UsesShadowOverlay();
+	}
+	if (shadowsChanged)
+	{
+		++m_shadowCastersRevision;
+	}
+	m_bHasPendingSceneChanges = true;
 }
 #else
 uint64_t StaticMeshRendererECS::GetGlobalIlluminationGeometryRevision() const noexcept
@@ -1058,6 +1128,8 @@ void StaticMeshRendererECS::Tick(float deltaTime)
 	}
 }
 
+#endif
+
 void StaticMeshRendererECS::CopySceneView(RHI::RHISceneViewPtr& outProxies)
 {
 	SAILOR_PROFILE_FUNCTION();
@@ -1087,4 +1159,3 @@ void StaticMeshRendererECS::EndPlay()
 	m_pendingSpatialChangeMask = 0u;
 	m_bHasPendingSceneChanges = false;
 }
-#endif

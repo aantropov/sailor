@@ -1,20 +1,19 @@
 #include "Shader.h"
 #include "Types.h"
-#include "GraphicsDriver/Vulkan/VulkanApi.h"
-#include "GraphicsDriver/Vulkan/VulkanGraphicsDriver.h"
 #include "Memory/WeakPtr.hpp"
 
 using namespace Sailor;
 using namespace Sailor::RHI;
-using namespace Sailor::GraphicsDriver::Vulkan;
 
 bool RHIShaderBinding::IsBind() const
 {
 #if defined(SAILOR_BUILD_WITH_VULKAN)
 	return m_textureBinding.Num() > 0 || (bool)(m_vulkan.m_valueBinding);
-#endif
-
+#elif defined(SAILOR_WEBGPU)
+	return !m_textureBinding.IsEmpty() || m_buffer;
+#else
 	return false;
+#endif
 }
 
 size_t RHIShaderBinding::GetCompatibilityHash() const
@@ -29,6 +28,7 @@ size_t RHIShaderBinding::GetCompatibilityHash() const
 			HashCombine(hash, binding);
 		}
 	}
+#if defined(SAILOR_BUILD_WITH_VULKAN)
 	else if (m_vulkan.m_valueBinding)
 	{
 		const auto allocation = *m_vulkan.m_valueBinding->Get();
@@ -41,6 +41,12 @@ size_t RHIShaderBinding::GetCompatibilityHash() const
 			HashCombine(hash, allocation.m_size);
 		}
 	}
+#elif defined(SAILOR_WEBGPU)
+	else
+	{
+		HashCombine(hash, m_buffer);
+	}
+#endif
 
 	return hash;
 }
@@ -55,6 +61,7 @@ bool RHIShaderBinding::IsCompatibleWith(const RHIShaderBinding& rhs) const
 	{
 		return true;
 	}
+#if defined(SAILOR_BUILD_WITH_VULKAN)
 	if (!m_vulkan.m_valueBinding || !rhs.m_vulkan.m_valueBinding)
 	{
 		return m_vulkan.m_valueBinding == rhs.m_vulkan.m_valueBinding;
@@ -66,6 +73,11 @@ bool RHIShaderBinding::IsCompatibleWith(const RHIShaderBinding& rhs) const
 	const size_t rhsOffset = storage && !rhs.m_vulkan.m_bBindSsboWithOffset ? 0u : rhsAllocation.m_offset;
 	return lhsAllocation.m_buffer == rhsAllocation.m_buffer && lhsOffset == rhsOffset &&
 		(storage || lhsAllocation.m_size == rhsAllocation.m_size);
+#elif defined(SAILOR_WEBGPU)
+	return m_buffer == rhs.m_buffer;
+#else
+	return false;
+#endif
 }
 
 bool RHIShaderBinding::FindVariableInUniformBuffer(StringHash variable, ShaderLayoutBindingMember& outVariable) const

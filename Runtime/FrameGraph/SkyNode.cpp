@@ -278,6 +278,10 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 
 	if (!m_pCloudsMapTexture)
 	{
+		m_pCloudsMapTexture = frameGraph->GetSampler("CloudsMap"_h);
+	}
+	if (!m_pCloudsMapTexture)
+	{
 		if (!m_clouds)
 		{
 			if (auto info = App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr("Textures/CloudsMap.png"))
@@ -292,6 +296,10 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 	auto prepareNoise = [&](auto& task, RHITexturePtr& texture,
 		uint32_t resolution, StringHash name, TVector<uint8_t> (*generate)())
 	{
+		if (!texture)
+		{
+			texture = frameGraph->GetSampler(name);
+		}
 		if (texture)
 		{
 			return;

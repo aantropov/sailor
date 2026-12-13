@@ -8,7 +8,7 @@
 
 namespace Sailor::Web
 {
-	// The player reads this data on the same thread before the next NewFrame.
+	// The graph consumes this draw data on the same thread before the next NewFrame.
 	class Overlay
 	{
 		struct Draw
@@ -28,7 +28,6 @@ namespace Sailor::Web
 			uint32_t drawCount;
 		};
 		static_assert(sizeof(ImDrawVert) == 20 && sizeof(ImDrawIdx) == 2);
-		static_assert(sizeof(Frame) == 9 * sizeof(uint32_t) && sizeof(Draw) == 7 * sizeof(uint32_t));
 
 		void Initialize()
 		{

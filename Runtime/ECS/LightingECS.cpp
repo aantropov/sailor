@@ -165,6 +165,7 @@ void LightingECS::BeginPlay()
 {
 #if !defined(SAILOR_WEBGPU)
 	m_localReflection = TSharedPtr<LocalReflectionCaptureState>::Make();
+#endif
 	m_shadows.m_mapsMb = 0.0f;
 	m_shadows.m_csmMapsMb = 0.0f;
 	m_shadows.m_localAllocationRevision = 0ull;
@@ -187,7 +188,6 @@ void LightingECS::BeginPlay()
 	}
 
 	PublishShadowMapBindings();
-#endif
 }
 
 void LightingECS::PublishShadowMapBindings()

@@ -1,10 +1,9 @@
 #include "Buffer.h"
 #include "Types.h"
-#include "GraphicsDriver/Vulkan/VulkanBufferMemory.h"
 
 using namespace Sailor;
 using namespace Sailor::RHI;
-using namespace Sailor::GraphicsDriver::Vulkan;
+
 
 void* RHIBuffer::GetPointer()
 {
@@ -18,6 +17,8 @@ const void* RHIBuffer::GetPointer() const
 
 	auto memoryPointer = **m_vulkan.m_buffer->Get();
 	return static_cast<const uint8_t*>(memoryPointer.m_deviceMemory->GetPointer()) + memoryPointer.m_offset;
+#elif defined(SAILOR_WEBGPU)
+	return m_hostData.GetData();
 #else
 	return nullptr;
 #endif
@@ -27,6 +28,8 @@ size_t RHIBuffer::GetSize() const
 {
 #if defined(SAILOR_BUILD_WITH_VULKAN)
 	return m_vulkan.m_buffer ? m_vulkan.m_buffer->Get().m_size : 0;
+#elif defined(SAILOR_WEBGPU)
+	return m_size;
 #endif
 	return 0;
 }
@@ -48,6 +51,8 @@ size_t RHIBuffer::GetCompatibilityHashCode() const
 	{
 		return m_vulkan.m_buffer->Get().m_ptr.m_buffer.GetHash();
 	}
+#elif defined(SAILOR_WEBGPU)
+	return reinterpret_cast<uintptr_t>(m_buffer.Get());
 #endif
 
 	return 0;

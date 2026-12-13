@@ -480,19 +480,35 @@ float LuminanceCzm(vec3 rgb)
 }
 
 #ifdef SAILOR_WEBGPU
-// The browser packs cascades and local faces into one 2D atlas. Keep the PCF
-// kernel in cascade-local texels, including its receiver-plane correction.
-layout(std430, set = 1, binding = 11) readonly buffer ShadowAtlasTilesSSBO
-{
-  uint instance[];
-} shadowAtlasTiles;
-ivec3 webShadowRegion;
-layout(set = 1, binding = 26) uniform sampler2D webMovingShadows;
-layout(set = 1, binding = 27) uniform sampler2D webShadowMoments;
+// WebGPU uses separate views of the native cascades. The local shadow tiles
+// keep the engine's atlas and page indices.
+layout(set = 1, binding = 26) uniform sampler2D webCascade1;
+layout(set = 1, binding = 27) uniform sampler2D webCascade2;
+layout(set = 1, binding = 28) uniform sampler2D webCascade3;
+layout(set = 1, binding = 29) uniform sampler2DArray webLocalShadows;
+int webCascade;
+int webLocalPage;
 
-float WebShadowDepth(sampler2D fixedMap, ivec2 texel)
+float WebShadowDepth(sampler2D first, ivec2 texel)
 {
-  return max(texelFetch(fixedMap, texel, 0).r, texelFetch(webMovingShadows, texel, 0).r);
+  switch (webCascade)
+  {
+    case 1: return texelFetch(webCascade1, texel, 0).r;
+    case 2: return texelFetch(webCascade2, texel, 0).r;
+    case 3: return texelFetch(webCascade3, texel, 0).r;
+  }
+  return texelFetch(first, texel, 0).r;
+}
+
+ivec2 WebCascadeSize(sampler2D first)
+{
+  switch (webCascade)
+  {
+    case 1: return textureSize(webCascade1, 0);
+    case 2: return textureSize(webCascade2, 0);
+    case 3: return textureSize(webCascade3, 0);
+  }
+  return textureSize(first, 0);
 }
 #endif
 
@@ -514,7 +530,7 @@ float SampleDirectionalShadowDepth(
   const float depthAtTexel = receiverDepth +
     dot(receiverDepthGradient, texelCenterUv - receiverUv);
 #ifdef SAILOR_WEBGPU
-  const float shadowDepth = WebShadowDepth(shadowMap, webShadowRegion.xy + texel);
+  const float shadowDepth = WebShadowDepth(shadowMap, texel);
 #else
   const float shadowDepth = texelFetch(shadowMap, texel, 0).r;
 #endif
@@ -557,7 +573,7 @@ float ManualPCF(
 {
    float shadow = 0.0;
 #ifdef SAILOR_WEBGPU
-   const ivec2 mapSize = ivec2(webShadowRegion.z);
+   const ivec2 mapSize = WebCascadeSize(shadowMap);
 #else
    const ivec2 mapSize = textureSize(shadowMap, 0);
 #endif
@@ -658,14 +674,18 @@ float SampleLocalShadowReceiverPlane(
   float receiverDepth,
   vec2 receiverDepthGradient)
 {
+#ifdef SAILOR_WEBGPU
+  const ivec2 mapSize = textureSize(webLocalShadows, 0).xy;
+#else
   const ivec2 mapSize = textureSize(shadowMap, 0);
+#endif
   const ivec2 texel = clamp(ivec2(floor(sampleUv * vec2(mapSize))),
     ivec2(0), mapSize - ivec2(1));
   const vec2 texelCenterUv = (vec2(texel) + 0.5f) / vec2(mapSize);
   const float depthAtTexel = receiverDepth +
     dot(receiverDepthGradient, texelCenterUv - receiverUv);
 #ifdef SAILOR_WEBGPU
-  const float shadowDepth = WebShadowDepth(shadowMap, texel);
+  const float shadowDepth = texelFetch(webLocalShadows, ivec3(texel, webLocalPage), 0).r;
 #else
   const float shadowDepth = texelFetch(shadowMap, texel, 0).r;
 #endif
@@ -697,7 +717,11 @@ float CalculateLocalPcfShadow(
     return 1.0f;
   }
 
+#ifdef SAILOR_WEBGPU
+  const vec2 atlasTexelSize = 1.0f / textureSize(webLocalShadows, 0).xy;
+#else
   const vec2 atlasTexelSize = 1.0f / textureSize(shadowMap, 0);
+#endif
   const vec2 tileMin = atlasRect.xy + atlasTexelSize * 0.5f;
   const vec2 tileMax = atlasRect.xy + atlasRect.zw - atlasTexelSize * 0.5f;
   const vec2 atlasUv = clamp(
@@ -917,12 +941,12 @@ float ShadowCalculation_Evsm(sampler2D shadowMap, vec4 fragPosLightSpace, int ca
 #ifdef SAILOR_WEBGPU
   // rgba32float filtering is optional in WebGPU. Interpolate the blurred
   // moments explicitly so the full exponent range works on every adapter.
-  ivec2 size = textureSize(webShadowMoments, 0);
+  ivec2 size = textureSize(shadowMap, 0);
   vec2 xy = clamp(projCoords.xy * vec2(size) - 0.5, vec2(0), vec2(size - 1));
   ivec2 a = ivec2(xy), b = min(a + 1, size - 1);
   vec2 f = fract(xy);
-  vec4 shadow = mix(mix(texelFetch(webShadowMoments, a, 0), texelFetch(webShadowMoments, ivec2(b.x, a.y), 0), f.x),
-    mix(texelFetch(webShadowMoments, ivec2(a.x, b.y), 0), texelFetch(webShadowMoments, b, 0), f.x), f.y);
+  vec4 shadow = mix(mix(texelFetch(shadowMap, a, 0), texelFetch(shadowMap, ivec2(b.x, a.y), 0), f.x),
+    mix(texelFetch(shadowMap, ivec2(a.x, b.y), 0), texelFetch(shadowMap, b, 0), f.x), f.y);
 #else
   vec4 shadow = textureLod(shadowMap, projCoords.xy, 0.0f);
 #endif
@@ -1003,8 +1027,7 @@ float CalculateDirectionalShadow(
   }
 
 #ifdef SAILOR_WEBGPU
-  webShadowRegion = ivec3(DecodeShadowAtlasRect(shadowAtlasTiles.instance[cascadeLayer]).xyz *
-    float(textureSize(shadowMap, 0).x));
+  webCascade = cascadeLayer;
 #endif
   return ShadowCalculation_Pcf(
     shadowMap,

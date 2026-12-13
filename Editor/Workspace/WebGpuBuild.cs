@@ -8,8 +8,7 @@ namespace SailorEditor.Workspace;
 internal static class WebGpuBuild
 {
     const string Toolchain = "cmake/Modules/Platform/Emscripten.cmake";
-    internal static readonly string[] PlayerFiles = ["index.html", "Player.mjs", "Renderer.mjs", "Shadows.mjs",
-        "Targets.mjs", "Streaming.mjs", "Textures.mjs", "Reflections.mjs"];
+    internal static readonly string[] PlayerFiles = ["index.html", "Player.mjs", "Assets.mjs"];
 
     public static bool HasSources(string? engine) =>
         !string.IsNullOrWhiteSpace(engine) && File.Exists(Path.Combine(engine, "CMake", "SailorWeb.cmake"));
@@ -172,8 +171,7 @@ internal static class WebGpuBuild
         }
         foreach (var file in PlayerFiles)
         {
-            var directory = file is "index.html" or "Player.mjs" ? "Platform/Web" : "GraphicsDriver/WebGPU";
-            File.Copy(Path.Combine(engine, "Runtime", directory, file), Path.Combine(staging, file));
+            File.Copy(Path.Combine(engine, "Runtime", "Platform", "Web", file), Path.Combine(staging, file));
         }
         // Only the wasm target libraries are shipped. The shader tools stay on the host.
         using (var notices = File.CreateText(Path.Combine(staging, "ThirdPartyLicenses.txt")))
@@ -189,10 +187,17 @@ internal static class WebGpuBuild
                 notices.WriteLine(Path.GetFileName(package));
                 notices.WriteLine(File.ReadAllText(license));
             }
-            var emscriptenLicense = Path.Combine(EmscriptenRoot(toolchain), "LICENSE");
-            if (File.Exists(emscriptenLicense))
+            var emscripten = EmscriptenRoot(toolchain);
+            var cacheRoot = Environment.GetEnvironmentVariable("EM_CACHE") ?? Path.Combine(emscripten, "cache");
+            var ports = Environment.GetEnvironmentVariable("EM_PORTS") ?? Path.Combine(cacheRoot, "ports");
+            var dawn = Path.Combine(ports, "emdawnwebgpu", "emdawnwebgpu_pkg");
+            foreach (var directory in new[] { emscripten, Path.Combine(dawn, "webgpu", "src"), Path.Combine(dawn, "webgpu_cpp") })
             {
-                notices.WriteLine(File.ReadAllText(emscriptenLicense));
+                var license = Path.Combine(directory, "LICENSE");
+                if (File.Exists(license))
+                {
+                    notices.WriteLine(File.ReadAllText(license));
+                }
             }
         }
         report("Preparing WebGPU geometry, materials and audio");

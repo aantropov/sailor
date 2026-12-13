@@ -1,9 +1,7 @@
 #include "ECS/AnimationECS.h"
 #include "Engine/GameObject.h"
-#if !defined(SAILOR_WEBGPU)
 #include "RHI/Renderer.h"
 #include "RHI/Shader.h"
-#endif
 #include "AssetRegistry/Animation/AnimationImporter.h"
 #include "AssetRegistry/Animation/AnimationPose.h"
 #include "Components/MeshRendererComponent.h"
@@ -94,11 +92,9 @@ namespace
 
 void AnimationECS::BeginPlay()
 {
-#if !defined(SAILOR_WEBGPU)
 	auto& driver = RHI::Renderer::GetDriver();
 	m_bonesBinding = driver->CreateShaderBindings();
 	m_bonesBuffer.Clear();
-#endif
 }
 
 void AnimationECS::EndPlay()
@@ -546,7 +542,6 @@ void AnimationECS::Tick(float deltaTime)
 		m_cpuBoneMatrices.Resize(m_nextBoneOffset);
 		bBoneDataChanged = true;
 	}
-#if !defined(SAILOR_WEBGPU)
 	if (bBoneDataChanged || !m_publishedBoneMatrices)
 	{
 		m_publishedBoneMatrices = AcquireBoneSnapshot(
@@ -554,7 +549,6 @@ void AnimationECS::Tick(float deltaTime)
 			m_cpuBoneMatrices);
 		++m_animationRevision;
 	}
-#endif
 }
 
 void AnimationECS::FillAnimationData(RHI::RHISceneViewPtr& sceneView)
