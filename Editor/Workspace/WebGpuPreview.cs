@@ -107,13 +107,15 @@ internal sealed class WebGpuPreview : IDisposable
     static string? ContentType(string name) => name switch
     {
         "index.html" => "text/html; charset=utf-8",
-        "Player.mjs" or "SailorWeb.mjs" or "Renderer.mjs" => "text/javascript",
+        "SailorWeb.mjs" => "text/javascript",
+        _ when WebGpuBuild.PlayerFiles.Contains(name) => "text/javascript",
         "SailorWeb.wasm" => "application/wasm",
         "game.json" or "shaders.json" => "application/json",
         "scene.world" or "ThirdPartyLicenses.txt" => "text/plain; charset=utf-8",
-        "geometry.bin" or "Clouds.bin" => "application/octet-stream",
+        "geometry.bin" or "assets.bin" or "Clouds.bin" => "application/octet-stream",
         _ when name.Length > 33 && Guid.TryParseExact(name[..32], "N", out _) => name[32..] switch
         {
+            ".cell" or ".mesh" => "application/octet-stream",
             ".png" => "image/png",
             ".jpg" or ".jpeg" => "image/jpeg",
             ".webp" => "image/webp",

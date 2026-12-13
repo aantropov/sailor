@@ -240,6 +240,9 @@ namespace Sailor
 		template<typename T>
 		TObjectPtr<T> LoadAssetFromFile(const FileId& id, bool bImmediate = true)
 		{
+#if defined(SAILOR_WEBGPU)
+			return LoadAsset(nullptr, id, bImmediate).DynamicCast<T>();
+#else
 			TObjectPtr<Object> out;
 			if (const auto& info = GetAssetInfoPtr(id))
 			{
@@ -247,8 +250,13 @@ namespace Sailor
 			}
 
 			return out.DynamicCast<T>();
+#endif
 		}
 
+#if defined(SAILOR_WEBGPU)
+		void LoadPackage(const YAML::Node& package, const Memory::ObjectAllocatorPtr& allocator,
+			const uint8_t* bytes, size_t byteCount);
+#endif
 	protected:
 
 #if defined(SAILOR_FILE_IO_TEST_HOOKS)
@@ -290,6 +298,9 @@ namespace Sailor
 		Workspace::WorkspaceContext m_workspaceContext;
 		TMap<FileId, AssetInfoPtr> m_loadedAssetInfo;
 		TMap<std::string, FileId> m_fileIds;
+#if defined(SAILOR_WEBGPU)
+		TMap<FileId, TObjectPtr<Object>> m_packagedAssets;
+#else
 		TMap<std::string, FileId> m_physicalFileIds;
 		TMap<std::string, class IAssetInfoHandler*> m_assetInfoHandlers;
 		TVector<AssetMountDescriptor> m_contentMounts;
@@ -325,6 +336,7 @@ namespace Sailor
 
 		AssetCache m_assetCache;
 
+#endif
 	private:
 
 		template<typename TFilepath>

@@ -1,4 +1,5 @@
 #include "Components/Component.h"
+#include "Components/MeshRendererComponent.h"
 #include "ECS/TransformECS.h"
 #include "Engine/GameObject.h"
 #include "Workspace/WorkspaceTypeRegistration.h"
@@ -8,6 +9,43 @@
 namespace WebProbe
 {
 	using namespace Sailor;
+
+	class Streaming final : public Component
+	{
+		SAILOR_WORKSPACE_REFLECTABLE(Streaming)
+
+	public:
+		void Tick(float) override
+		{
+			const auto& input = GetWorld()->GetInput();
+			constexpr float distances[] = { 0, 11, 13, 24, 34 };
+			for (uint32_t i = 0; i < 5; ++i)
+			{
+				if (input.IsKeyDown('1' + i))
+				{
+					GetOwner()->GetTransformComponent().SetPosition(glm::vec3(distances[i], 0, 3));
+				}
+			}
+			if (!m_spawned && input.IsKeyDown('N'))
+			{
+				m_spawned = GetWorld()->Instantiate("Runtime mesh");
+				m_spawned->GetTransformComponent().SetPosition(glm::vec3(34, 0, 0));
+				m_spawned->AddComponent<MeshRendererComponent>()->LoadModel("Content/Runtime.gltf");
+			}
+			if (m_spawned && input.IsKeyDown('M'))
+			{
+				m_spawned->GetComponent<MeshRendererComponent>()->LoadModel("Content/full.gltf");
+			}
+			if (m_spawned && input.IsKeyDown('X'))
+			{
+				GetWorld()->Destroy(m_spawned);
+				m_spawned = nullptr;
+			}
+		}
+
+	private:
+		GameObjectPtr m_spawned;
+	};
 
 	class Spinner final : public Component
 	{
@@ -46,6 +84,7 @@ namespace WebProbe
 }
 
 REFL_AUTO(type(WebProbe::Spinner, bases<Sailor::Component>))
+REFL_AUTO(type(WebProbe::Streaming, bases<Sailor::Component>))
 
 extern "C" SAILOR_WORKSPACE_MODULE_EXPORT const Sailor::Workspace::WorkspaceModuleApiV1*
 SAILOR_WORKSPACE_CALL SailorGetWorkspaceModuleApiV1() noexcept
@@ -56,7 +95,7 @@ SAILOR_WORKSPACE_CALL SailorGetWorkspaceModuleApiV1() noexcept
 	{
 		sizeof(WorkspaceModuleApiV1), WorkspaceModuleApiVersion, name, sizeof(name) - 1,
 		GetWorkspaceModuleAbiTagV1(), GetWorkspaceModuleAbiTagV1Length(),
-		&RegisterWorkspaceTypesV1<TWorkspaceTypeList<WebProbe::Spinner>>
+		&RegisterWorkspaceTypesV1<TWorkspaceTypeList<WebProbe::Spinner, WebProbe::Streaming>>
 	};
 	return &api;
 }

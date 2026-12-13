@@ -17,6 +17,12 @@ namespace Sailor
 	class StaticMeshRendererData final : public ECS::TComponent
 	{
 	public:
+#if defined(SAILOR_WEBGPU)
+		uint32_t m_webSource = UINT32_MAX;
+		uint32_t m_webObject = UINT32_MAX;
+		Math::AABB m_webBounds;
+		uint32_t m_webLods = 0;
+#endif
 		static constexpr uint32_t InvalidSkeletonOffset = (std::numeric_limits<uint32_t>::max)();
 
 		SAILOR_API __forceinline TVector<MaterialPtr>& GetMaterials() { return m_materials; }
@@ -72,6 +78,9 @@ namespace Sailor
 	class StaticMeshRendererECS : public ECS::TSystem<StaticMeshRendererECS, StaticMeshRendererData>
 	{
 	public:
+#if defined(SAILOR_WEBGPU)
+		const auto& GetMeshes() const { return m_components; }
+#endif
 
 		SAILOR_API virtual void BeginPlay() override;
 		SAILOR_API virtual void EndPlay() override;

@@ -728,11 +728,14 @@ bool Utils::TryGetComponentInstanceId(
 
 ObjectPtr IReflectable::ResolveAssetDependency(const FileId& fileId, bool bImmediate)
 {
+	auto asset = App::GetSubmodule<AssetRegistry>()->LoadAssetFromFile<Object>(fileId, bImmediate);
 #if defined(SAILOR_WEBGPU)
-	throw std::runtime_error("The browser package cannot resolve a native asset reference " + fileId.ToString());
-#else
-	return App::GetSubmodule<AssetRegistry>()->LoadAssetFromFile<Object>(fileId, bImmediate);
+	if (fileId && !asset)
+	{
+		throw std::runtime_error("Missing browser asset " + fileId.ToString());
+	}
 #endif
+	return asset;
 }
 
 ObjectPtr IReflectable::ResolveExternalDependency(const InstanceId& componentInstanceId, const TMap<InstanceId, ObjectPtr>& resolveContext)

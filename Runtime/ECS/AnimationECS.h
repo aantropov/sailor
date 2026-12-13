@@ -56,7 +56,11 @@ namespace Sailor
 		AnimationControllerInstance m_controllerInstance;
 		TVector<TObjectPtr<Animation>> m_controllerAnimations;
 		TVector<uint64_t> m_controllerAnimationRevisions;
+#if defined(SAILOR_WEBGPU)
+		TVector<TObjectPtr<Animation>> m_pendingControllerAnimations;
+#else
 		TVector<Tasks::TaskPtr<TObjectPtr<Animation>>> m_pendingControllerAnimations;
+#endif
 		bool m_bIsControllerRefreshPending = false;
 		uint64_t m_animationRevision = 0;
 		uint64_t m_controllerRevision = 0;
@@ -82,6 +86,9 @@ namespace Sailor
 		void SetController(size_t componentIndex, const AnimationControllerPtr& controller);
 		void SetAnimationSet(size_t componentIndex, const AnimationSetPtr& animationSet);
 		void InvalidateGpuLayout();
+#if defined(SAILOR_WEBGPU)
+		const TVector<glm::mat4>& GetBoneMatrices() const { return m_cpuBoneMatrices; }
+#endif
 
 		static bool TryAllocateBoneRange(uint32_t numBones, uint32_t& nextBoneOffset, uint32_t& outGpuOffset);
 

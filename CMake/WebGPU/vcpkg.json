@@ -6,8 +6,10 @@
     "imgui",
     "joltphysics",
     "magic-enum",
+    "meshoptimizer",
     "nlohmann-json",
     "refl-cpp",
+    "stb",
     { "name": "naga-wasm", "host": true },
     { "name": "shaderc", "host": true },
     "yaml-cpp"

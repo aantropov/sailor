@@ -47,7 +47,9 @@ AssetInfoPtr ModelAssetInfoHandler::CreateAssetInfo() const
 	return new ModelAssetInfo();
 }
 
+#if !defined(SAILOR_WEBGPU)
 IAssetFactory* ModelAssetInfoHandler::GetFactory()
 {
 	return App::GetSubmodule<ModelImporter>();
 }
+#endif

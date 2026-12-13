@@ -119,6 +119,11 @@ void Model::Flush()
 	}
 	m_bGpuReady.store(false, std::memory_order_release);
 
+#if defined(SAILOR_WEBGPU)
+	// The browser owns vertex and index buffers. Flush follows package validation.
+	m_bIsReady = true;
+	m_bGpuReady = true;
+#else
 	if (m_meshes.Num() == 0)
 	{
 		m_bIsReady.store(false, std::memory_order_release);
@@ -137,6 +142,7 @@ void Model::Flush()
 	// Flush publishes a structurally complete model. GPU uploads are asynchronous,
 	// so IsReady() also checks every RHIMesh until its upload fence is finished.
 	m_bIsReady.store(true, std::memory_order_release);
+#endif
 }
 
 bool Model::BuildBLASData(const TVector<RenderInstance>& blasInstances, BLASData& outData) const
@@ -419,6 +425,9 @@ void Model::ProceedCpuMeshes(bool bShouldGenerateBLAS, bool bShouldKeepCpuBuffer
 
 bool Model::IsReady() const
 {
+#if defined(SAILOR_WEBGPU)
+	return m_bGpuReady;
+#else
 	if (!IsStructurallyReady())
 	{
 		return false;
@@ -442,6 +451,7 @@ bool Model::IsReady() const
 
 	m_bGpuReady.store(true, std::memory_order_release);
 	return true;
+#endif
 }
 
 bool Model::IsStructurallyReady() const

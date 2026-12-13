@@ -1,6 +1,8 @@
 #include "ECS/StaticMeshRendererECS.h"
 #include "ECS/TransformECS.h"
+#if !defined(SAILOR_WEBGPU)
 #include "ECS/ReflectionsECS.h"
+#endif
 #include "Engine/GameObject.h"
 #include "AssetRegistry/Model/ModelImporter.h"
 #include "AssetRegistry/Material/MaterialImporter.h"
@@ -18,6 +20,7 @@
 using namespace Sailor;
 using namespace Sailor::Tasks;
 
+#if !defined(SAILOR_WEBGPU)
 namespace
 {
 	constexpr uint8_t StaticSpatialChange = 1u << 0u;
@@ -125,6 +128,8 @@ namespace
 
 }
 
+#endif
+
 uint32_t StaticMeshRendererData::ResolveLod(
 	float screenCoverage,
 	uint32_t numAvailableLods) const
@@ -203,6 +208,7 @@ void StaticMeshRendererData::NormalizeLodSettings(
 		std::greater<float>());
 }
 
+#if !defined(SAILOR_WEBGPU)
 void StaticMeshRendererECS::BeginPlay()
 {
 	m_rhiScene = RHI::RHIScenePtr::Make();
@@ -373,6 +379,8 @@ void StaticMeshRendererECS::PublishSceneVersion(uint8_t spatialChangeMask)
 	m_bHasPendingSceneChanges = false;
 }
 
+#endif
+
 void StaticMeshRendererECS::MarkDirty(GameObjectPtr owner)
 {
 	if (!owner)
@@ -393,6 +401,16 @@ void StaticMeshRendererECS::MarkDirty(GameObjectPtr owner)
 	}
 }
 
+#if defined(SAILOR_WEBGPU)
+// The browser consumes the component data after World::Tick, without RHI proxies.
+void StaticMeshRendererECS::BeginPlay() {}
+void StaticMeshRendererECS::Tick(float) {}
+void StaticMeshRendererECS::OnComponentUnregistered(size_t, StaticMeshRendererData&) {}
+void StaticMeshRendererECS::EndPlay()
+{
+	ECS::TSystem<StaticMeshRendererECS, StaticMeshRendererData>::EndPlay();
+}
+#else
 uint64_t StaticMeshRendererECS::GetGlobalIlluminationGeometryRevision() const noexcept
 {
 	if (!m_publishedSceneVersion ||
@@ -1069,3 +1087,4 @@ void StaticMeshRendererECS::EndPlay()
 	m_pendingSpatialChangeMask = 0u;
 	m_bHasPendingSceneChanges = false;
 }
+#endif

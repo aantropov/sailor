@@ -164,6 +164,19 @@ namespace Sailor
 		{
 			return m_boundsSphere;
 		}
+#if defined(SAILOR_WEBGPU)
+		struct WebVariant
+		{
+			uint32_t source;
+			int32_t mesh;
+			TVector<FileId> overrides;
+			Math::AABB bounds;
+			uint32_t lods = 0;
+		};
+		TVector<WebVariant> m_webVariants;
+		const WebVariant* GetWebVariant(int32_t mesh, const TVector<FileId>& overrides) const;
+		friend class AssetRegistry;
+#endif
 		SAILOR_API const TVector<glm::mat4>& GetInverseBind() const
 		{
 			return m_inverseBind;
@@ -219,6 +232,13 @@ namespace Sailor
 		friend class ModelImporter;
 	};
 
+#if defined(SAILOR_WEBGPU)
+	class ModelImporter final : public TSubmodule<ModelImporter>
+	{
+	public:
+		bool LoadModel_Immediate(FileId uid, ModelPtr& outModel);
+	};
+#else
 	class ModelImporter final : public TSubmodule<ModelImporter>, public IAssetInfoHandlerListener, public IUnloadableAssetFactory
 	{
 	  public:
@@ -313,4 +333,5 @@ namespace Sailor
 
 		friend class ModelImporterTestAccess;
 	};
+#endif
 }

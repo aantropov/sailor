@@ -33,6 +33,13 @@ namespace Sailor
 
 	using AnimationPtr = TObjectPtr<Animation>;
 
+#if defined(SAILOR_WEBGPU)
+	class AnimationImporter final : public TSubmodule<AnimationImporter>
+	{
+	public:
+		bool LoadAnimation_Immediate(FileId uid, AnimationPtr& outAnimation);
+	};
+#else
 	class AnimationImporter final : public TSubmodule<AnimationImporter>, public IAssetInfoHandlerListener, public IAssetFactory
 	{
 	public:
@@ -60,4 +67,5 @@ namespace Sailor
 
 		friend class AnimationImporterTestAccess;
 	};
+#endif
 }

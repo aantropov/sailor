@@ -1,6 +1,11 @@
 #pragma once
 
+#if defined(SAILOR_WEBGPU)
+#include "AssetRegistry/Texture/TextureImporter.h"
+#include "FrameGraph/LocalReflection.h"
+#else
 #include "ECS/LightingReflection.h"
+#endif
 #include "RHI/Reflections.h"
 
 namespace Sailor
@@ -12,6 +17,84 @@ namespace Sailor
 		uint64_t m_publishedGeneration = 0u;
 		uint64_t m_capturesSubmitted = 0u;
 	};
+
+#if defined(SAILOR_WEBGPU)
+	using ReflectionProbeSource = TexturePtr;
+
+	// JS consumes this table synchronously after Tick and acknowledges each
+	// submitted capture. A recycled slot starts with a different generation.
+	class ReflectionProbeRenderState final
+	{
+	public:
+		struct Probe
+		{
+			glm::vec4 sphere{};
+			uint32_t resolution = 0;
+			uint32_t generation = 0;
+			uint32_t requested = 0;
+			uint32_t published = 0;
+			uint32_t submitted = 0;
+			const uint8_t* pixels = nullptr;
+			int32_t width = 0;
+			int32_t height = 0;
+		};
+		static_assert(sizeof(Probe) == 12 * sizeof(uint32_t));
+
+		void Upsert(uint32_t slot, uint64_t generation, const Framegraph::LocalReflectionCaptureRequest& request,
+			const TexturePtr& source)
+		{
+			auto& probe = m_probes[slot];
+			if (probe.generation != generation)
+			{
+				probe = {};
+				probe.generation = static_cast<uint32_t>(generation);
+			}
+			probe.sphere = request.m_parameters.m_positionBlend;
+			probe.sphere.w *= 10.0f;
+			probe.resolution = request.m_faceSize;
+			probe.pixels = source ? source->GetDecodedData().GetData() : nullptr;
+			probe.width = source ? source->GetWidth() : 0;
+			probe.height = source ? source->GetHeight() : 0;
+			if (source)
+			{
+				++probe.requested;
+			}
+		}
+
+		void Request(uint32_t slot, uint64_t generation)
+		{
+			if (slot < m_probes.size() && generation && m_probes[slot].generation == generation && !m_probes[slot].pixels)
+			{
+				++m_probes[slot].requested;
+			}
+		}
+
+		void Remove(uint32_t slot, uint64_t generation)
+		{
+			if (slot < m_probes.size() && m_probes[slot].generation == generation)
+			{
+				m_probes[slot] = {};
+			}
+		}
+
+		ReflectionProbeRenderStatus GetStatus(uint32_t slot) const
+		{
+			if (slot >= m_probes.size())
+			{
+				return {};
+			}
+			const auto& probe = m_probes[slot];
+			return { probe.generation, probe.requested, probe.published, probe.submitted };
+		}
+
+		Probe* GetProbes() { return m_probes.data(); }
+		void Reset() { m_probes.fill({}); }
+
+	private:
+		std::array<Probe, RHI::MaxReflectionProbes> m_probes{};
+	};
+#else
+	using ReflectionProbeSource = RHI::RHITexturePtr;
 
 	// Retained by submissions; this state never retains its owning World or ECS.
 	class ReflectionProbeRenderState final
@@ -78,4 +161,5 @@ namespace Sailor
 		uint64_t m_generation = 0u;
 		uint64_t m_revision = 0u;
 	};
+#endif
 }

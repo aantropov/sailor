@@ -2,6 +2,7 @@
 find_package(glm CONFIG REQUIRED)
 find_package(imgui CONFIG REQUIRED)
 find_package(magic_enum CONFIG REQUIRED)
+find_package(meshoptimizer CONFIG REQUIRED)
 find_package(yaml-cpp CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(Jolt CONFIG REQUIRED)
@@ -11,12 +12,21 @@ include(CMake/WorkspaceInterface.cmake)
 set(SAILOR_WEB_SOURCE "" CACHE PATH "Workspace source directory")
 set(SAILOR_WEB_OUTPUT "${CMAKE_BINARY_DIR}/web" CACHE PATH "Browser runtime output")
 add_library(SailorWebRuntime STATIC
+  Runtime/AssetRegistry/Animation/AnimationController.cpp
+  Runtime/AssetRegistry/Animation/AnimationPose.cpp
+  Runtime/AssetRegistry/Landscape/LandscapeVegetationAsset.cpp
+  Runtime/AssetRegistry/Model/Model.cpp
+  Runtime/AssetRegistry/Model/ModelAssetInfo.cpp
   Runtime/AssetRegistry/FileId.cpp
   Runtime/AssetRegistry/Prefab/PrefabImporter.cpp
   Runtime/AssetRegistry/Prefab/PrefabInstance.cpp
   Runtime/Components/Component.cpp
+  Runtime/Components/AnimatorComponent.cpp
+  Runtime/Components/MeshRendererComponent.cpp
   Runtime/Components/CameraComponent.cpp
+  Runtime/Components/LandscapeComponent.cpp
   Runtime/Components/LightComponent.cpp
+  Runtime/Components/ReflectionProbeComponent.cpp
   Runtime/Components/SkyComponent.cpp
   Runtime/Components/CollisionShapeComponent.cpp
   Runtime/Components/RigidBodyComponent.cpp
@@ -36,10 +46,18 @@ add_library(SailorWebRuntime STATIC
   Runtime/Engine/WorldPrefab.cpp
   Runtime/Engine/WorldPrefabLinks.cpp
   Runtime/ECS/ECS.cpp
+  Runtime/ECS/AnimationECS.cpp
+  Runtime/ECS/ReflectionsECS.cpp
+  Runtime/ECS/StaticMeshRendererECS.cpp
   Runtime/ECS/TransformECS.cpp
   Runtime/ECS/CameraECS.cpp
+  Runtime/ECS/LandscapeECS.cpp
   Runtime/ECS/LightingECS.cpp
   Runtime/ECS/PhysicsECS.cpp
+  Runtime/Landscape/LandscapeData.cpp
+  Runtime/Landscape/LandscapeGeometry.cpp
+  Runtime/Landscape/LandscapeStreaming.cpp
+  Runtime/Landscape/LandscapeVegetation.cpp
   Runtime/Math/Bounds.cpp
   Runtime/Math/Math.cpp
   Runtime/Math/Noise.cpp
@@ -50,8 +68,16 @@ add_library(SailorWebRuntime STATIC
   Runtime/Physics/PhysicsTypes.cpp
   Runtime/Physics/PhysicsWorld.cpp
   Runtime/Raytracing/SkyEnvironmentGenerator.cpp
+  Runtime/RHI/ScreenCoverage.cpp
   Runtime/Platform/Win32/Input.cpp
+  Runtime/Platform/Web/Assets.cpp
+  Runtime/Platform/Web/FileSystem.cpp
+  Runtime/Platform/Web/Landscape.cpp
+  Runtime/Platform/Web/WorldStreaming.cpp
+  Runtime/WorldStreaming/WorldChunkManifest.cpp
   Runtime/Settings/GraphicsSettings.cpp
+  Runtime/Settings/GraphicsSettingsYaml.cpp
+  Runtime/GlobalIllumination/RuntimeGIProbesSettings.cpp
   Runtime/Workspace/WorkspacePathEncoding.cpp
 )
 target_compile_features(SailorWebRuntime PUBLIC cxx_std_20)
@@ -76,8 +102,17 @@ add_custom_command(OUTPUT Clouds.bin
   DEPENDS SailorWebClouds VERBATIM)
 add_custom_target(SailorCloudVolumes DEPENDS Clouds.bin)
 
+# Run the same simplifier as the desktop importer during packaging. Keep
+# meshoptimizer and the temporary index arrays out of the browser player.
+add_executable(SailorWebLods Tools/SailorBuild/WebGPU/ModelLods.cpp)
+target_link_libraries(SailorWebLods PRIVATE meshoptimizer::meshoptimizer)
+target_compile_options(SailorWebLods PRIVATE -O3)
+target_link_options(SailorWebLods PRIVATE --no-entry -O3 -sMODULARIZE -sEXPORT_ES6 -sENVIRONMENT=node
+  -sALLOW_MEMORY_GROWTH "-sEXPORTED_FUNCTIONS=_malloc,_free" "-sEXPORTED_RUNTIME_METHODS=HEAPU8")
+set_target_properties(SailorWebLods PROPERTIES SUFFIX ".mjs")
+
 add_executable(SailorWeb Runtime/Platform/Web/App.cpp)
-add_dependencies(SailorWeb SailorCloudVolumes)
+add_dependencies(SailorWeb SailorCloudVolumes SailorWebLods)
 if(SAILOR_WEB_SOURCE)
   file(GLOB_RECURSE workspace_sources CONFIGURE_DEPENDS "${SAILOR_WEB_SOURCE}/*.cpp")
   if(NOT workspace_sources)

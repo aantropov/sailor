@@ -161,6 +161,12 @@ namespace Sailor
 	public:
 
 		SAILOR_API Texture(FileId uid) : Object(uid) {}
+#if defined(SAILOR_WEBGPU)
+		SAILOR_API Texture(FileId uid, uint32_t index, int32_t width, int32_t height)
+			: Object(uid), m_webIndex(index), m_width(width), m_height(height) {}
+		uint32_t m_webIndex = UINT32_MAX;
+		friend class AssetRegistry;
+#endif
 
 		SAILOR_API virtual bool IsReady() const override;
 

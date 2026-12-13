@@ -83,6 +83,12 @@ bool CameraECS::TryGetActiveCamera(Math::Transform& outCameraTransform, CameraDa
 			continue;
 		}
 
+#if defined(SAILOR_WEBGPU)
+		if (data.GetRenderTarget())
+		{
+			continue;
+		}
+#endif
 		if (data.GetEditorRole())
 		{
 			pBest = &data;

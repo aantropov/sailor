@@ -141,7 +141,12 @@ void CameraComponent::EditorTick(float deltaTime)
 void CameraComponent::UpdateProjectionMatrix()
 {
 	float aspect = CalculateAspect();
-#if !defined(SAILOR_WEBGPU)
+#if defined(SAILOR_WEBGPU)
+	if (m_renderTarget && m_renderTarget->GetHeight() > 0)
+	{
+		aspect = float(m_renderTarget->GetWidth()) / float(m_renderTarget->GetHeight());
+	}
+#else
 	CaptureRenderTarget();
 	auto resolved = GetData().GetResolvedRenderTarget();
 	if (resolved)

@@ -98,12 +98,19 @@ void ReflectionsECS::Tick(float deltaTime)
 		request.m_nearPlane = 0.01f;
 		request.m_farPlane = (std::max)(1000.0f, radius * 2.0f);
 
-		RHI::RHITexturePtr source;
+		ReflectionProbeSource source;
 		if (configuration.m_updateMode == EReflectionProbeUpdateMode::Static)
 		{
 			if (configuration.m_reflectionMap && configuration.m_reflectionMap->IsReady())
 			{
+#if defined(SAILOR_WEBGPU)
+				if (configuration.m_reflectionMap->HasCpuData())
+				{
+					source = configuration.m_reflectionMap;
+				}
+#else
 				source = configuration.m_reflectionMap->GetRHI();
+#endif
 			}
 			if (!source)
 			{

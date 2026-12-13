@@ -253,6 +253,7 @@ bool LandscapeVegetationAssetData::Validate(std::string& outDiagnostic) const
 	return true;
 }
 
+#if !defined(SAILOR_WEBGPU)
 bool LandscapeVegetationAssetData::Save(
 	const std::filesystem::path& filepath,
 	std::string& outDiagnostic) const
@@ -365,6 +366,17 @@ bool LandscapeVegetationAssetData::Load(
 	if (!stream || stream.gcount() != static_cast<std::streamsize>(bytes.Num()))
 	{
 		return Fail("Cannot read the complete landscape vegetation file.", outDiagnostic);
+	}
+	return LoadBytes(bytes, outDiagnostic);
+}
+#endif
+
+bool LandscapeVegetationAssetData::LoadBytes(const TVector<uint8_t>& bytes, std::string& outDiagnostic)
+{
+	const uint64_t fileSize = bytes.Num();
+	if (fileSize < LandscapeVegetationHeaderSize)
+	{
+		return Fail("Landscape vegetation file size is invalid.", outDiagnostic);
 	}
 	for (size_t index = 0u; index < Magic.size(); ++index)
 	{
@@ -528,6 +540,7 @@ bool LandscapeVegetationAssetData::Load(
 	return true;
 }
 
+#if !defined(SAILOR_WEBGPU)
 YAML::Node LandscapeVegetationAssetInfo::Serialize() const
 {
 	return SerializeReflectedAssetInfo(*this);
@@ -560,3 +573,4 @@ AssetInfoPtr LandscapeVegetationAssetInfoHandler::CreateAssetInfo() const
 {
 	return new LandscapeVegetationAssetInfo();
 }
+#endif

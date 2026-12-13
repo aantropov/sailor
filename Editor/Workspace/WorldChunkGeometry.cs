@@ -11,7 +11,9 @@ internal static class WorldChunkGeometry
 {
     [StructLayout(LayoutKind.Sequential)]
     internal readonly record struct Vertex(Vector3 Position, Vector3 Normal, Vector2 Uv, Vector4 Color);
-    internal sealed record Surface(string Material, Vertex[] Vertices, uint[] Indices);
+    [StructLayout(LayoutKind.Sequential)]
+    internal readonly record struct Influences(ushort X, ushort Y, ushort Z, ushort W, Vector4 Weights);
+    internal sealed record Surface(string Material, Vertex[] Vertices, uint[] Indices, Influences[]? Skin = null);
 
     internal static JsonDocument OpenGltf(string path, out List<ReadOnlyMemory<byte>> buffers)
     {
@@ -74,21 +76,17 @@ internal static class WorldChunkGeometry
     }
 
     internal static IReadOnlyList<Surface> Read(string path, Matrix4x4 world, IReadOnlyList<string> materials,
-        int meshIndex, bool flipUv, CancellationToken cancellationToken)
+        int meshIndex, bool flipUv, CancellationToken cancellationToken, Action<Gltf>? prepareAnimation = null)
     {
         using var document = OpenGltf(path, out var buffers);
         var root = document.RootElement;
-        if (Items(root, "skins").Length != 0 || Items(root, "animations").Length != 0)
+        if (prepareAnimation == null && (Items(root, "skins").Length != 0 || Items(root, "animations").Length != 0))
         {
             throw new InvalidDataException("Animated or skinned model remains resident.");
         }
 
-        foreach (var buffer in Items(root, "buffers").Skip(buffers.Count))
-        {
-            buffers.Add(ReadGltfUri(Path.GetDirectoryName(path)!, buffer.GetProperty("uri").GetString()));
-        }
-        var accessors = Items(root, "accessors");
-        var views = Items(root, "bufferViews");
+        var gltf = new Gltf(path, root, buffers);
+        prepareAnimation?.Invoke(gltf);
         var meshes = Items(root, "meshes");
         var nodes = Items(root, "nodes");
         var scenes = Items(root, "scenes");
@@ -127,7 +125,8 @@ internal static class WorldChunkGeometry
                 var normalMatrix = Matrix4x4.Transpose(inverse);
                 foreach (var primitive in Items(meshes[mesh], "primitives"))
                 {
-                    surfaces.Add(ReadPrimitive(primitive, matrix, normalMatrix));
+                    int skin = Integer(node, "skin", -1);
+                    surfaces.Add(ReadPrimitive(primitive, matrix, normalMatrix, skin));
                 }
             }
             foreach (var child in Items(node, "children"))
@@ -137,7 +136,7 @@ internal static class WorldChunkGeometry
             visiting.Remove(index);
         }
 
-        Surface ReadPrimitive(JsonElement primitive, Matrix4x4 matrix, Matrix4x4 normalMatrix)
+        Surface ReadPrimitive(JsonElement primitive, Matrix4x4 matrix, Matrix4x4 normalMatrix, int skin)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (Integer(primitive, "mode", 4) != 4 || Items(primitive, "targets").Length != 0 ||
@@ -146,23 +145,46 @@ internal static class WorldChunkGeometry
                 throw new InvalidDataException("Unsupported glTF primitive remains resident.");
             }
             var attributes = primitive.GetProperty("attributes");
-            if (attributes.TryGetProperty("JOINTS_0", out _) || attributes.TryGetProperty("WEIGHTS_0", out _))
-            {
-                throw new InvalidDataException("Skinned glTF primitive remains resident.");
-            }
             int material = Integer(primitive, "material", 0);
             if (material < 0 || material >= materials.Count || !Guid.TryParse(materials[material], out _))
             {
                 throw new InvalidDataException("Primitive is missing a valid material asset mapping.");
             }
 
-            var positions = GetAccessor(attributes.GetProperty("POSITION").GetInt32(), 3);
+            var positions = gltf.GetAccessor(attributes.GetProperty("POSITION").GetInt32(), 3);
+            Influences[]? influences = null;
+            if (skin >= 0 || attributes.TryGetProperty("JOINTS_0", out _) || attributes.TryGetProperty("WEIGHTS_0", out _))
+            {
+                if (prepareAnimation == null || skin < 0 || Attribute("JOINTS_0", 4) is not { } ids ||
+                    Attribute("WEIGHTS_0", 4) is not { } weights || ids.Normalized || ids.Type is not (5121 or 5123))
+                {
+                    throw new InvalidDataException("Invalid or non-static skinned glTF primitive.");
+                }
+                // glTF skinning replaces the mesh node transform. The skin matrices
+                // already include the joints' ancestors, including the armature.
+                matrix = world;
+                normalMatrix = Matrix4x4.Identity;
+                var bones = root.GetProperty("skins")[skin].GetProperty("joints").GetArrayLength();
+                influences = new Influences[positions.Count];
+                for (int i = 0; i < positions.Count; ++i)
+                {
+                    var w = new Vector4(weights.Vector(i), weights.Value(i, 3));
+                    float sum = Vector4.Dot(w, Vector4.One);
+                    if (!float.IsFinite(sum) || sum <= 0 || Vector4.Min(w, Vector4.Zero) != Vector4.Zero)
+                    {
+                        throw new InvalidDataException("Invalid skin weights.");
+                    }
+                    ushort Joint(int j) => ids.Value(i, j) < bones ? checked((ushort)ids.Value(i, j)) :
+                        throw new InvalidDataException("Joint outside the glTF skin.");
+                    influences[i] = new(Joint(0), Joint(1), Joint(2), Joint(3), w / sum);
+                }
+            }
             var normals = Attribute("NORMAL", 3);
             var uv = Attribute("TEXCOORD_0", 2);
             var color = Attribute("COLOR_0", 3, 4);
             var vertices = new Vertex[positions.Count];
             var indices = primitive.TryGetProperty("indices", out var indexAccessor)
-                ? ReadIndices(GetAccessor(indexAccessor.GetInt32(), 1))
+                ? ReadIndices(gltf.GetAccessor(indexAccessor.GetInt32(), 1))
                 : Enumerable.Range(0, vertices.Length).Select(index => (uint)index).ToArray();
             if (indices.Length == 0 || indices.Length % 3 != 0 || indices.Any(index => index >= vertices.Length))
             {
@@ -216,7 +238,7 @@ internal static class WorldChunkGeometry
             {
                 throw new InvalidDataException("Nonfinite glTF vertex attribute.");
             }
-            return new(materials[material], vertices, indices);
+            return new(materials[material], vertices, indices, influences);
 
             Accessor? Attribute(string key, params int[] widths)
             {
@@ -224,7 +246,7 @@ internal static class WorldChunkGeometry
                 {
                     return null;
                 }
-                var accessor = GetAccessor(accessorIndex.GetInt32(), widths);
+                var accessor = gltf.GetAccessor(accessorIndex.GetInt32(), widths);
                 if (accessor.Count != positions.Count)
                 {
                     throw new InvalidDataException("glTF attribute counts differ.");
@@ -233,7 +255,27 @@ internal static class WorldChunkGeometry
             }
         }
 
-        Accessor GetAccessor(int index, params int[] widths)
+    }
+
+    internal sealed class Gltf
+    {
+        internal JsonElement Root { get; }
+        readonly JsonElement[] accessors, views;
+        readonly List<ReadOnlyMemory<byte>> buffers;
+
+        internal Gltf(string path, JsonElement root, List<ReadOnlyMemory<byte>> data)
+        {
+            Root = root;
+            buffers = data;
+            foreach (var buffer in Items(root, "buffers").Skip(buffers.Count))
+            {
+                buffers.Add(ReadGltfUri(Path.GetDirectoryName(path)!, buffer.GetProperty("uri").GetString()));
+            }
+            accessors = Items(root, "accessors");
+            views = Items(root, "bufferViews");
+        }
+
+        internal Accessor GetAccessor(int index, params int[] widths)
         {
             var accessor = accessors[index];
             if (accessor.TryGetProperty("sparse", out _) || !accessor.TryGetProperty("bufferView", out var viewIndex))
@@ -248,7 +290,7 @@ internal static class WorldChunkGeometry
             int type = accessor.GetProperty("componentType").GetInt32();
             int size = type switch { 5120 or 5121 => 1, 5122 or 5123 => 2, 5125 or 5126 => 4,
                 _ => throw new InvalidDataException("Unsupported accessor component type.") };
-            int width = accessor.GetProperty("type").GetString() switch { "SCALAR" => 1, "VEC2" => 2, "VEC3" => 3, "VEC4" => 4, _ => 0 };
+            int width = accessor.GetProperty("type").GetString() switch { "SCALAR" => 1, "VEC2" => 2, "VEC3" => 3, "VEC4" => 4, "MAT4" => 16, _ => 0 };
             int count = accessor.GetProperty("count").GetInt32();
             int stride = Integer(view, "byteStride", size * width);
             int viewOffset = Integer(view, "byteOffset", 0);
@@ -413,7 +455,7 @@ internal static class WorldChunkGeometry
         return false;
     }
 
-    static Matrix4x4 NodeTransform(JsonElement node)
+    internal static Matrix4x4 NodeTransform(JsonElement node)
     {
         float[] Read(string name, float[] fallback) =>
             node.TryGetProperty(name, out var value) ? value.EnumerateArray().Select(x => x.GetSingle()).ToArray() : fallback;
@@ -437,7 +479,7 @@ internal static class WorldChunkGeometry
             Matrix4x4.CreateFromQuaternion(Quaternion.Normalize(quaternion)) * Matrix4x4.CreateTranslation(p[0], p[1], p[2]);
     }
 
-    readonly record struct Accessor(ReadOnlyMemory<byte> Bytes, int Type, int Width, int Count, int Size, int Stride, bool Normalized)
+    internal readonly record struct Accessor(ReadOnlyMemory<byte> Bytes, int Type, int Width, int Count, int Size, int Stride, bool Normalized)
     {
         internal uint Index(int i)
         {

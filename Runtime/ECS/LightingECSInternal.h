@@ -8,6 +8,8 @@ namespace Sailor::LightingECSInternal
 		TVector<TSharedPtr<TVector<LightingECS::LightShaderData>>>& pool,
 		const TVector<LightingECS::LightShaderData>& source);
 
+	Math::Sphere LocalLightInfluence(const LightData& light, const glm::vec3& position, const glm::vec3& direction);
+
 	void ResolveShadowCasterUpdatePolicy(const TVector<RHI::RHIVisibleShadowCaster>& casters,
 		bool& outContainsDynamicCasters,
 		bool& outContainsAnimatedCasters,

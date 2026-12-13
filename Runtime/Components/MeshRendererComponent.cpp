@@ -54,6 +54,9 @@ void MeshRendererComponent::SetMeshIndex(int32_t meshIndex)
 	if (m_handle != ECS::InvalidIndex)
 	{
 		GetData().SetMeshIndex(meshIndex);
+#if defined(SAILOR_WEBGPU)
+		RebuildMaterials();
+#endif
 	}
 }
 
@@ -108,6 +111,17 @@ void MeshRendererComponent::SetScreenCoverageThresholds(
 
 void MeshRendererComponent::RebuildMaterials()
 {
+#if defined(SAILOR_WEBGPU)
+	const auto& model = GetModel();
+	const auto* variant = model ? model->GetWebVariant(m_meshIndex, m_overrideMaterials) : nullptr;
+	auto& data = GetData();
+	data.m_webSource = variant ? variant->source : UINT32_MAX;
+	data.m_webLods = variant ? variant->lods : 0;
+	if (variant)
+	{
+		data.m_webBounds = variant->bounds;
+	}
+#else
 	auto& materials = GetMaterials();
 	materials.Clear();
 
@@ -156,6 +170,7 @@ void MeshRendererComponent::RebuildMaterials()
 		}
 	}
 
+#endif
 	GetData().MarkDirty();
 }
 

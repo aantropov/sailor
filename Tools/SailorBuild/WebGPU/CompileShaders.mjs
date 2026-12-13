@@ -11,7 +11,7 @@ function glsl(glslc, source, stage, options) {
 
 // WebGPU stage IO consists of scalar/vector locations. Split Sailor interface
 // blocks (including tangent matrices) while preserving the GLSL function body.
-function flattenInterfaces(source, stage) {
+function flattenInterfaces(source, stage, coverage) {
     if (stage === "comp")
     {
         return source;
@@ -48,6 +48,14 @@ function flattenInterfaces(source, stage) {
         }
         return lines.join("\n");
     });
+    if (coverage)
+    {
+        // Retain the material's actual discard logic. Privatizing its color
+        // outputs lets glslc eliminate everything unrelated to coverage.
+        source = source.replace(/\blayout\s*\(\s*location\s*=\s*\d+\s*\)\s*out\s+/g, "");
+        source += "\nlayout(location=0) out float sailorDepth;\n";
+        after.push("sailorDepth = gl_FragCoord.z;");
+    }
     // Naga converts Vulkan viewport coordinates. Sailor already uses an upright projection.
     if (stage === "vert")
     {
@@ -154,11 +162,11 @@ function lowerBindings(source, slots) {
         declarations += "layout(set=3,binding=" + slots.get(field) + ") uniform sampler2D sailor_" + field + ";\n";
         declarations += "layout(set=3,binding=" + (32 + slots.get(field)) + ") uniform sampler sailorSampler_" + field + ";\n";
     }
-    // A single directional shadow map and the distant environment are active in this renderer.
-    source = source.replace(/\b(shadowMaps|reflectionTextures)\s*\[[^\]]*\]/g, "$1").replace(/\bnonuniformEXT\b/g, "");
+    // All light projections use a common tile atlas in WebGPU.
+    source = source.replace(/\bshadowMaps\s*\[[^\]]*\]/g, "shadowMaps").replace(/\bnonuniformEXT\b/g, "");
     source = source.replace(/^(?:#[^\n]*\n|\s)+/, prefix => prefix + declarations);
     const textures = new Map();
-    source = source.replace(/\b(sampler(?:2D|3D|Cube))\s+(\w+)/g, (_, type, name) => {
+    source = source.replace(/\b(sampler(?:2D|3D|Cube|CubeArray))\s+(\w+)/g, (_, type, name) => {
         textures.set(name, type);
         return type.replace("sampler", "texture") + " " + name;
     });
@@ -329,10 +337,10 @@ function reflect(binary, stage, { name, varyings }) {
     return { words: words.subarray(0, end), bindings, textures, samplers };
 }
 
-function compile(glslc, naga, source, stage, layout, limits) {
+function compile(glslc, naga, source, stage, layout, limits, coverage = false) {
     const { slots } = layout;
     const preprocessed = glsl(glslc, source, stage, ["-E"]).toString();
-    const lowered = lowerMath(lowerBindings(flattenInterfaces(preprocessed, stage), slots));
+    const lowered = lowerMath(lowerBindings(flattenInterfaces(preprocessed, stage, coverage), slots));
     const translate = optimization => {
         const { words, ...reflection } = reflect(glsl(glslc, lowered, stage, ["-g", optimization]), stage, layout);
         return { wgsl: naga.translate({ from: "spirv", to: "wgsl", source: words }), ...reflection };
@@ -390,6 +398,10 @@ export async function compileShaders(tools, jobs, report = console.log) {
             try
             {
                 program[stage] = compile(glslc, naga, source, stage, layout, requiredLimits);
+                if (stage === "frag" && job.depth)
+                {
+                    program.depth = compile(glslc, naga, source, stage, layout, requiredLimits, true);
+                }
             }
             catch (error)
             {

@@ -28,8 +28,8 @@
 #define STBI_MSC_SECURE_CRT
 #define STBI_WINDOWS_UTF8
 #define STB_IMAGE_WRITE_IMPLEMENTATION
-#include <stb_image.h>
 #endif
+#include "AssetRegistry/Texture/TextureDecode.h"
 
 using namespace Sailor;
 
@@ -813,41 +813,9 @@ bool TextureImporter::ImportTexture(const CpuDecodeRequest& request, ByteCode& d
 
 	const auto* bytes = rawBuffer.GetData();
 	const int size = static_cast<int>(rawBuffer.Num());
-	int channels = 0;
-	if (request.m_bDecodeAsFloat && stbi_is_16_bit_from_memory(bytes, size) &&
-		stbi_info_from_memory(bytes, size, &width, &height, &channels) && channels == STBI_grey)
+	if (!DecodeTextureBytes(bytes, size, request.m_bDecodeAsFloat, decodedData, width, height))
 	{
-		// A linear height field must keep the low byte. stb's LDR-to-float
-		// conversion otherwise reads eight bits and applies a color gamma.
-		auto* samples = stbi_load_16_from_memory(bytes, size, &width, &height, &channels, STBI_grey);
-		if (!samples)
-		{
-			return false;
-		}
-		const size_t pixelCount = static_cast<size_t>(width) * height;
-		decodedData.Resize(pixelCount * 4u * sizeof(float));
-		for (size_t index = 0; index < pixelCount; ++index)
-		{
-			const float value = static_cast<float>(samples[index]) / 65535.0f;
-			const float rgba[] = { value, value, value, 1.0f };
-			memcpy(decodedData.GetData() + index * sizeof(rgba), rgba, sizeof(rgba));
-		}
-		stbi_image_free(samples);
-	}
-	else
-	{
-		void* pixels = request.m_bDecodeAsFloat ?
-			static_cast<void*>(stbi_loadf_from_memory(bytes, size, &width, &height, &channels, STBI_rgb_alpha)) :
-			static_cast<void*>(stbi_load_from_memory(bytes, size, &width, &height, &channels, STBI_rgb_alpha));
-		if (!pixels)
-		{
-			return false;
-		}
-		const size_t bytesPerPixel = 4u * (request.m_bDecodeAsFloat ? sizeof(float) : sizeof(stbi_uc));
-		const size_t byteCount = static_cast<size_t>(width) * height * bytesPerPixel;
-		decodedData.Resize(byteCount);
-		memcpy(decodedData.GetData(), pixels, byteCount);
-		stbi_image_free(pixels);
+		return false;
 	}
 	mipLevels = request.m_bGenerateMips ? static_cast<uint32_t>(std::floor(std::log2(std::max(width, height)))) + 1 : 1;
 	return true;
