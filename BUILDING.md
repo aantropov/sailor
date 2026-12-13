@@ -144,7 +144,7 @@ by the build are required on the destination machine.
 In **Build → Build Game…**, choose **WebGPU**, pick a startup scene with a game
 camera and select **Build & Run**. This source build target packages a Sailor
 world, C++ gameplay and translated shaders for a browser. See the
-[WebGPU guide](Docs/WebGPU.md) for the Emscripten setup, CLI, hosting and
+[WebGPU guide](Tools/SailorBuild/WebGPU/README.md) for the Emscripten setup, CLI, hosting and
 supported runtime features.
 
 ## Desktop game builds

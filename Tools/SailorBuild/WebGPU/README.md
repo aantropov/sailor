@@ -6,7 +6,7 @@ renders the scene with WebGPU. The editor and the command line use the same expo
 
 ## Set up the build machine
 
-1. Follow the [source build prerequisites](../BUILDING.md#build-from-source),
+1. Follow the [source build prerequisites](../../../BUILDING.md#build-from-source),
    including `python update_deps.py` from the checkout. Ensure CMake, Ninja and
    the .NET 10 SDK are available.
 2. [Install and activate emsdk](https://emscripten.org/docs/getting_started/downloads.html).
@@ -33,7 +33,7 @@ opens a loopback preview. **Stop Preview** or closing the build window stops the
 server. **Save Settings** stores WebGPU options alongside the desktop targets
 in `BuildSettings.json`.
 
-To try the included [shader probe](../Tests/Fixtures/WebGPU/Content/Probe.shader)
+To try the included [shader probe](../../../Tests/Fixtures/WebGPU/Content/Probe.shader)
 from the engine root, use a fresh output path.
 
 ```sh
@@ -45,7 +45,7 @@ dotnet run --project Tools/SailorBuild -c Release -- \
 
 In the example, click **Spin** to rotate the cube, change **Speed** and click
 **Pause**. Edit **Label** to change the window title. The controls run in the
-[project's C++ component](../Tests/Fixtures/WebGPU/Source/WorkspaceModule.cpp).
+[project's C++ component](../../../Tests/Fixtures/WebGPU/Source/WorkspaceModule.cpp).
 
 For your own project, replace the workspace and scene. The scene path is
 relative to the project's content directory. Omit `--startup-scene` to reuse
