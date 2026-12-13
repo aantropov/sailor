@@ -64,7 +64,7 @@ async function generateLods(manifest) {
 function checkBindings(program, resources, material = false) {
     for (const { group, slot, fields, name } of program.vert.bindings.concat(program.frag.bindings))
     {
-        if (resources.has(name))
+        if (resources.has(name.replace(/^sailorSampler_/, "")))
         {
             continue;
         }

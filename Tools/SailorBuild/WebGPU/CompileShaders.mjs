@@ -128,7 +128,7 @@ function lowerMaterialTextures(source, bind) {
 
 // The portable binding model has no unbounded descriptor arrays. A draw group
 // uses one material. Map its named sampler fields to stable slots in group 3.
-function lowerBindings(source, slots) {
+function lowerBindings(source, slots, inputs) {
     let declarations = "#extension GL_EXT_samplerless_texture_functions : enable\n";
     source = source.replace(/\bsampler2DMS\b/g, "texture2DMS");
     source = source.replace(/layout\s*\(\s*(?:std430\s*,\s*)?push_constant\s*\)/g, "layout(set=0, binding=30, std140)");
@@ -161,11 +161,31 @@ function lowerBindings(source, slots) {
     // WebGPU selects the remaining cascades and local pages explicitly in Lighting.glsl.
     source = source.replace(/\bshadowMaps\s*\[[^\]]*\]/g, "shadowMaps").replace(/\bnonuniformEXT\b/g, "");
     source = source.replace(/^(?:#[^\n]*\n|\s)+/, prefix => prefix + declarations);
+    // The renderer owns the filtering and clamping of graph inputs. Keep a
+    // separate sampler in the input's set, including calls through GLSL helpers.
     const textures = new Map();
-    source = source.replace(/\b(sampler(?:2D|2DArray|3D|Cube|CubeArray))\s+(\w+)/g, (_, type, name) => {
-        textures.set(name, type);
-        return type.replace("sampler", "texture") + " " + name;
+    const declaration = /\b(?:layout\s*\(([^)]*)\)\s*)?(uniform\s+)?(sampler(?:2D|2DArray|3D|Cube|CubeArray))\s+(\w+)/g;
+    source = source.replace(declaration, (text, layout, uniform, type, name) => {
+        const parameter = inputs?.length && !uniform;
+        const input = layout && inputs?.includes(name);
+        const sampler = name.startsWith("sailor_") ? "sailorSampler_" + name.slice(7) :
+            parameter || input ? "sailorSampler_" + name :
+            /^(cloudsNoise|cloudsMap|g_noise|g_dither|noiseSampler)/.test(name) ? "sailorRepeat" : "sailorLinear";
+        textures.set(name, { type, sampler });
+        const texture = text.replace(type, type.replace("sampler", "texture"));
+        if (input)
+        {
+            const slot = layout.replace(/\bbinding\s*=\s*(\d+)/, (_, index) => "binding=" + (32 + Number(index)));
+            return "layout(" + slot + ") uniform sampler " + sampler + ";\n" + texture;
+        }
+        return parameter ? texture + ", sampler " + sampler : texture;
     });
+    if (inputs?.length)
+    {
+        // Pass both handles through user functions. Builtins are lowered below.
+        source = source.replace(/(?:(\w+)\s*\(|,)\s*(\w+)(?=\s*[,)])/g, (arg, call, name) =>
+            textures.has(name) && !/^(?:texture|texelFetch)/.test(call) ? arg + ", " + textures.get(name).sampler : arg);
+    }
     // Size, level queries and texelFetch lower to samplerless WGSL operations.
     // A sampler here would produce an unused layout entry in SPIR-V reflection.
     source = source.replace(/\b(texture(?!Size|QueryLevels|Samples)\w*\s*\(\s*)(\w+)(\s*[,)])/g, (original, prefix, name, suffix) => {
@@ -173,9 +193,8 @@ function lowerBindings(source, slots) {
         {
             return original;
         }
-        const sampler = name.startsWith("sailor_") ? "sailorSampler_" + name.slice(7) :
-            /^(cloudsNoise|cloudsMap|g_noise|g_dither|noiseSampler)/.test(name) ? "sailorRepeat" : "sailorLinear";
-        return prefix + textures.get(name) + "(" + name + ", " + sampler + ")" + suffix;
+        const { type, sampler } = textures.get(name);
+        return prefix + type + "(" + name + ", " + sampler + ")" + suffix;
     });
     let samplers = "";
     for (const [name, slot] of [["sailorLinear", 31], ["sailorRepeat", 29]])
@@ -377,9 +396,8 @@ function reflect(binary, stage, { name, varyings }) {
 }
 
 function compile(glslc, naga, source, stage, layout, limits, coverage = false) {
-    const { slots } = layout;
     const preprocessed = glsl(glslc, source, stage, ["-E"]).toString();
-    const lowered = lowerMath(lowerBindings(flattenInterfaces(preprocessed, stage, coverage), slots));
+    const lowered = lowerMath(lowerBindings(flattenInterfaces(preprocessed, stage, coverage), layout.slots, layout.inputs));
     const translate = optimization => {
         const { words, ...reflection } = reflect(glsl(glslc, lowered, stage, ["-g", optimization]), stage, layout);
         return { wgsl: naga.translate({ from: "spirv", to: "wgsl", source: words }), ...reflection };
@@ -401,7 +419,7 @@ function compile(glslc, naga, source, stage, layout, limits, coverage = false) {
     }
     // The material index is constant for a whole WebGPU draw. WGSL cannot
     // infer this from a flat varying when a texture is sampled conditionally.
-    const diagnostic = stage === "frag" && slots.size ? "diagnostic(off, derivative_uniformity);\n" : "";
+    const diagnostic = stage === "frag" && layout.slots.size ? "diagnostic(off, derivative_uniformity);\n" : "";
     // Safari 26 parses long integer parts before the f suffix. Use exponents
     // for large decimals and an exact hexadecimal literal for FLT_MAX.
     const code = diagnostic + result.wgsl.replace(/(?<![\w.])(\d{19,})f\b/g, (_, digits) =>
@@ -427,7 +445,7 @@ export async function compileShaders(tools, jobs, report = console.log) {
     const requiredLimits = { maxSampledTexturesPerShaderStage: 0, maxSamplersPerShaderStage: 0 };
     for (const [id, job] of Object.entries(jobs))
     {
-        const layout = { name: job.name, slots: new Map(), varyings: new Map() };
+        const layout = { name: job.name, inputs: job.inputs, slots: new Map(), varyings: new Map() };
         const program = { name: job.name, asset: job.asset, defines: job.defines, supported: job.supported };
         for (const stage of ["vert", "frag", "comp"])
         {

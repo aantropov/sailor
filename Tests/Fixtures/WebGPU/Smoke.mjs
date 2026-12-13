@@ -443,7 +443,21 @@ async function verifyShaderCatalog(page) {
             jobs[id] = { name: id, stages };
         }
     }
+    const inputs = ["sceneDepthSampler", "surfaceSampler", "colorSampler", "reflectionSampler", "fallbackSampler"];
+    for (const job of Object.values(jobs).filter(job => job.name.startsWith("SSLR.shader")))
+    {
+        job.inputs = inputs;
+    }
     const compiled = await compileShaders(tools, jobs, () => {});
+    // The color sampler travels through the trace helper, while surface is read directly.
+    const trace = compiled.programs["SSLR.shader"].frag.bindings;
+    for (const name of ["colorSampler", "surfaceSampler"])
+    {
+        const binding = trace.find(resource => resource.name === name);
+        assert.ok(binding && trace.some(s => s.kind === "sampler" && s.name === "sailorSampler_" + name &&
+            s.group === binding.group && s.slot === binding.slot + 32), name);
+    }
+    assert.ok(!trace.some(s => s.name === "sailorLinear"));
     const count = await page.evaluate(async ({ programs, requiredLimits }) => {
         const adapter = await navigator.gpu.requestAdapter();
         const device = await adapter.requestDevice({ requiredLimits });

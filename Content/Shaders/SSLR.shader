@@ -39,6 +39,14 @@ glslFragment: |
   layout(set=1, binding=1) uniform sampler2D sceneDepthSampler;
   layout(set=1, binding=3) uniform sampler2D surfaceSampler;
 
+  // Trace and reconstruction may straddle four depth texels. Snap once to a
+  // common owner so the normal, view ray and neighbor plane use the same pixel.
+  vec2 ReceiverUv(vec2 sampleUv)
+  {
+    vec2 extent = vec2(textureSize(surfaceSampler, 0));
+    return (floor(sampleUv * extent + 0.001) + 0.5) / extent;
+  }
+
   vec3 ViewRayAt(vec2 pixelUv)
   {
     vec2 projectionUv = FramebufferUvToSceneProjectionUv(pixelUv);
@@ -66,10 +74,10 @@ glslFragment: |
     float plane;
   };
 
-  Receiver GetReceiver(vec4 surface, float depth)
+  Receiver GetReceiver(vec2 receiverUv, vec4 surface, float depth)
   {
     vec3 normal = DecodeSslrNormal(surface.xy);
-    return Receiver(surface, normal, depth, dot(normal, ViewRayAt(uv)) * depth);
+    return Receiver(surface, normal, depth, dot(normal, ViewRayAt(receiverUv)) * depth);
   }
 
   float SurfaceWeight(Receiver center, vec2 tapUv)
@@ -101,7 +109,7 @@ glslFragment: |
 
   vec2 TapUv(ivec2 pixel, ivec2 extent)
   {
-    return (vec2(pixel) + 0.5) / vec2(extent);
+    return ReceiverUv((vec2(pixel) + 0.5) / vec2(extent));
   }
   #endif
 
@@ -113,18 +121,19 @@ glslFragment: |
   {
     vec4 color = textureLod(colorSampler, uv, 0.0);
     outColor = color;
-    vec4 surface = textureLod(surfaceSampler, uv, 0.0);
+    vec2 receiverUv = ReceiverUv(uv);
+    vec4 surface = textureLod(surfaceSampler, receiverUv, 0.0);
     float roughnessFade = 1.0 - smoothstep(data.roughness.x, data.roughness.y, surface.z);
     if (surface.a <= 0.0 || roughnessFade <= 0.0)
     {
       return;
     }
-    float depth = textureLod(sceneDepthSampler, uv, 0.0).r;
+    float depth = textureLod(sceneDepthSampler, receiverUv, 0.0).r;
     if (!IsSceneDepth(depth))
     {
       return;
     }
-    Receiver center = GetReceiver(surface, depth);
+    Receiver center = GetReceiver(receiverUv, surface, depth);
 
     // Joint bilateral upsampling. The filtered buffer stores color multiplied
     // by confidence, so zero-confidence taps cannot pull color toward black.
@@ -163,27 +172,31 @@ glslFragment: |
   void main()
   {
     outColor = vec4(0.0);
-    vec4 surface = textureLod(surfaceSampler, uv, 0.0);
+    vec2 receiverUv = ReceiverUv(uv);
+    vec4 surface = textureLod(surfaceSampler, receiverUv, 0.0);
     if (surface.a <= 0.0 || surface.z >= data.roughness.y)
     {
       return;
     }
-    float depth = textureLod(sceneDepthSampler, uv, 0.0).r;
+    float depth = textureLod(sceneDepthSampler, receiverUv, 0.0).r;
     if (!IsSceneDepth(depth))
     {
       return;
     }
-    Receiver center = GetReceiver(surface, depth);
+    Receiver center = GetReceiver(receiverUv, surface, depth);
     ivec2 extent = textureSize(reflectionSampler, 0);
     ivec2 pixel = clamp(ivec2(uv * vec2(extent)), ivec2(0), extent - 1);
     vec4 centerHit = texelFetch(reflectionSampler, pixel, 0);
     float glossBlur = smoothstep(0.08, data.roughness.y, surface.z);
-    float neighborWeight = max(1.0 - centerHit.a, mix(0.28, 0.8, glossBlur));
+    // Keep the kernel independent of the center hit. A lost ray must not
+    // suddenly increase the weight of every neighboring reflection.
+    float neighborWeight = mix(0.60, 1.0, glossBlur);
     const ivec2 offsets[12] = ivec2[](
       ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1),
       ivec2(-1, -1), ivec2(1, -1), ivec2(-1, 1), ivec2(1, 1),
       ivec2(-2, 0), ivec2(2, 0), ivec2(0, -2), ivec2(0, 2));
-    int tapCount = glossBlur > 0.35 ? 12 : 8;
+    float wide = smoothstep(0.17, 0.83, glossBlur);
+    int tapCount = wide > 0.0 ? 12 : 8;
     float neighborTotal = 0.0;
     float neighborConfidence = 0.0;
     vec3 neighborRadiance = vec3(0.0);
@@ -195,7 +208,8 @@ glslFragment: |
       {
         continue;
       }
-      float spatialWeight = i < 4 ? 0.52 : i < 8 ? 0.28 : 0.16 * glossBlur;
+      float spatialWeight = i < 4 ? mix(0.63, 0.89, wide) :
+        i < 8 ? mix(0.4, 0.74, wide) : 0.56 * wide;
       float weight = spatialWeight * SurfaceWeight(center, TapUv(tap, extent));
       vec4 hit = texelFetch(reflectionSampler, tap, 0);
       neighborTotal += weight;
@@ -225,19 +239,20 @@ glslFragment: |
   void main()
   {
     outColor = vec4(0.0);
-    vec4 surface = textureLod(surfaceSampler, uv, 0.0);
+    vec2 receiverUv = ReceiverUv(uv);
+    vec4 surface = textureLod(surfaceSampler, receiverUv, 0.0);
     float roughness = surface.z;
     if (data.quality.y <= 0.0 || surface.a <= 0.0 || roughness >= data.trace.w)
     {
       return;
     }
 
-    float depth = textureLod(sceneDepthSampler, uv, 0.0).r;
+    float depth = textureLod(sceneDepthSampler, receiverUv, 0.0).r;
     if (!IsSceneDepth(depth) || depth >= data.quality.z)
     {
       return;
     }
-    vec3 position = ViewRayAt(uv) * depth;
+    vec3 position = ViewRayAt(receiverUv) * depth;
     vec3 normal = DecodeSslrNormal(surface.xy);
     vec3 incident = normalize(position);
     if (dot(normal, -incident) <= 0.0)

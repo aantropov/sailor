@@ -1086,27 +1086,19 @@ float InterpolateSslrDepth(sampler2D sceneDepth, vec2 uv, float depth, float far
     ivec2 offset = ivec2(i & 1, i >> 1);
     depths[i] = texelFetch(sceneDepth, clamp(base + offset, ivec2(0), extent - 1), 0).r;
   }
-  float closest = min(min(depths.x, depths.y), min(depths.z, depths.w));
-  float farthest = max(max(depths.x, depths.y), max(depths.z, depths.w));
-  confidence = 0.0;
-  if (closest <= 0.0 || farthest >= farPlane * 0.999)
-  {
-    return depth;
-  }
-
-  // Reciprocal depth is affine across a projected plane. This test lets a
-  // steep, continuous plane interpolate while rejecting a mixed silhouette.
-  vec4 reciprocal = 1.0 / depths;
-  float planarError = abs(reciprocal.x + reciprocal.w - reciprocal.y - reciprocal.z) * closest * closest;
-  float planarWeight = 1.0 - smoothstep(0.002 + closest * 0.001,
-    0.012 + closest * 0.003, planarError);
-  float spanWeight = 1.0 - smoothstep(0.04 + closest * 0.025,
-    0.09 + closest * 0.075, farthest - closest);
-  confidence = planarWeight * spanWeight;
-  vec2 blend = fract(position);
-  float planeDepth = 1.0 / mix(mix(reciprocal.x, reciprocal.y, blend.x),
-    mix(reciprocal.z, reciprocal.w, blend.x), blend.y);
-  return mix(depth, planeDepth, confidence);
+  // A single sky or foreground sample used to invalidate the whole footprint.
+  // Only interpolate reciprocal depth on the receiving surface. Fade at its
+  // silhouette using both bilinear coverage and the number of compatible taps.
+  vec2 t = fract(position);
+  vec4 weights = vec4((1.0 - t.y) * vec2(1.0 - t.x, t.x), t.y * vec2(1.0 - t.x, t.x));
+  float tolerance = 0.01 + depth * 0.008;
+  vec4 support = 1.0 - smoothstep(vec4(tolerance), vec4(3.0 * tolerance), abs(depths - depth));
+  support *= vec4(greaterThan(depths, vec4(0.0))) * vec4(lessThan(depths, vec4(farPlane * 0.999)));
+  vec4 coverage = weights * support;
+  float total = dot(coverage, vec4(1.0));
+  float neighbors = dot(support, vec4(0.25));
+  confidence = smoothstep(0.25, 1.0, total) * neighbors;
+  return total > 0.0 ? total / dot(coverage, 1.0 / max(depths, vec4(1e-5))) : depth;
 }
 #endif
 
@@ -1123,7 +1115,9 @@ bool SampleSslrDepth(sampler2D sceneDepth, vec4 clip, float viewDepth, float far
   {
     return false;
   }
-  float surfaceDepth = textureLod(sceneDepth, uv, 0.0).r;
+  // A filtered coarse step can create a false crossing between unrelated surfaces.
+  ivec2 size = textureSize(sceneDepth, 0);
+  float surfaceDepth = texelFetch(sceneDepth, min(ivec2(uv * vec2(size)), size - 1), 0).r;
   #ifdef SSLR_CONTINUOUS_DEPTH
   if (refine)
   {
