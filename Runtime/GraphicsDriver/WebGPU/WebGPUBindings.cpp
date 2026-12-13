@@ -339,5 +339,6 @@ void WebGPUGraphicsDriver::PushConstants(RHICommandListPtr cmd, RHIMaterialPtr m
 	UpdateBuffer(cmd, slot, ptr, size, 0);
 	auto& list = List(cmd);
 	list.constants = slot;
+	list.changedSources |= 1u;
 	list.dirty = true;
 }

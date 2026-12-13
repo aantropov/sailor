@@ -74,6 +74,12 @@ namespace
 			auto& group = pipeline.groups[i];
 			for (const auto& binding : bindings[i])
 			{
+				// Reflection maps several RHI sets into one WebGPU group.
+				if (binding.m_set >= MaxSourceSets)
+				{
+					throw std::runtime_error("Invalid WebGPU source descriptor set.");
+				}
+				pipeline.sources.at(i) |= 1u << binding.m_set;
 				const auto slot = group.FindIf([&](const auto& value) { return value.m_binding == binding.m_binding; });
 				if (slot >= group.Num())
 				{
@@ -272,15 +278,20 @@ void PipelineCache::Bind(Commands& cmd, wgpu::ComputePassEncoder* compute)
 	const auto& pipeline = *cmd.pipeline;
 	for (uint32_t set = 0; set < pipeline.groups.Num(); ++set)
 	{
+		if (!compute && cmd.activeGroups[set] && !(pipeline.sources[set] & cmd.changedSources))
+		{
+			continue;
+		}
 		const auto& group = pipeline.groups[set];
 		const auto& layout = pipeline.layouts[set];
+		bool mapped = false;
 		uint64_t key = 14695981039346656037ull;
 		Append(key, layout.Get());
-		std::array<wgpu::BindGroupEntry, 64> entries;
-		size_t count = 0;
-		for (const auto& resource : group)
+		TVector<wgpu::BindGroupEntry, Memory::TInlineAllocator<2048>> entries(group.Num());
+		for (size_t i = 0; i < group.Num(); ++i)
 		{
-			auto& entry = entries.at(count++);
+			const auto& resource = group[i];
+			auto& entry = entries[i];
 			entry.binding = resource.m_binding;
 			const auto missing = [&]()
 			{
@@ -327,6 +338,7 @@ void PipelineCache::Bind(Commands& cmd, wgpu::ComputePassEncoder* compute)
 				}
 				if (!buffer->m_hostData.IsEmpty())
 				{
+					mapped = true;
 					queue.WriteBuffer(buffer->m_buffer, 0, buffer->m_hostData.GetData(), buffer->m_hostData.Num());
 				}
 				entry.buffer = buffer->m_buffer;
@@ -350,11 +362,11 @@ void PipelineCache::Bind(Commands& cmd, wgpu::ComputePassEncoder* compute)
 		{
 			wgpu::BindGroupDescriptor desc;
 			desc.layout = layout;
-			desc.entryCount = count;
-			desc.entries = entries.data();
+			desc.entryCount = entries.Num();
+			desc.entries = entries.GetData();
 			cached.group = device.CreateBindGroup(&desc);
 			// Retain handles used by the key until the bind group expires.
-			for (size_t i = 0; i < count; ++i)
+			for (size_t i = 0; i < entries.Num(); ++i)
 			{
 				if (entries[i].buffer)
 				{
@@ -373,10 +385,12 @@ void PipelineCache::Bind(Commands& cmd, wgpu::ComputePassEncoder* compute)
 		}
 		else if (cmd.activeGroups.at(set) != cached.group.Get())
 		{
-			cmd.activeGroups[set] = cached.group.Get();
+			// A mapped buffer may change without a descriptor update.
+			cmd.activeGroups[set] = mapped ? nullptr : cached.group.Get();
 			Render(cmd, [&](auto& pass) { pass.SetBindGroup(set, cached.group); });
 		}
 	}
+	cmd.changedSources = 0;
 	cmd.dirty = false;
 }
 
@@ -467,7 +481,25 @@ void WebGPUGraphicsDriver::BindIndexBuffer(RHICommandListPtr cmd, RHIBufferPtr i
 bool WebGPUGraphicsDriver::BindShaderBindings(RHICommandListPtr cmd, RHIMaterialPtr material, const TVector<RHIShaderBindingSetPtr>& bindings)
 {
 	auto& list = List(cmd);
-	list.bindings = bindings;
+	if (bindings.Num() > MaxSourceSets)
+	{
+		throw std::runtime_error("Too many WebGPU source descriptor sets.");
+	}
+	if (list.bindings.Num() != bindings.Num())
+	{
+		list.changedSources = ~0u;
+		list.bindings.Resize(bindings.Num());
+	}
+	for (uint32_t i = 0; i < bindings.Num(); ++i)
+	{
+		const auto revision = bindings[i] ? bindings[i]->GetDescriptorRevision() : 0;
+		if (list.bindings[i] != bindings[i] || list.revisions[i] != revision)
+		{
+			list.changedSources |= 1u << i;
+			list.bindings[i] = bindings[i];
+			list.revisions[i] = revision;
+		}
+	}
 	list.dirty = true;
 	return true;
 }

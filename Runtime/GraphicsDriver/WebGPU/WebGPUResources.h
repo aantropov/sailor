@@ -20,6 +20,8 @@ namespace Sailor::GraphicsDriver::WebGPU
 		StringHash m_name;
 	};
 
+	inline constexpr uint32_t MaxSourceSets = 8;
+
 	struct Pipeline
 	{
 		wgpu::RenderPipeline graphics;
@@ -27,6 +29,7 @@ namespace Sailor::GraphicsDriver::WebGPU
 		TRefPtr<Shader> vertex, fragment;
 		TVector<wgpu::BindGroupLayout> layouts;
 		TVector<TVector<ShaderLayoutBinding>> groups;
+		std::array<uint32_t, 4> sources{};
 	};
 
 	struct Commands final : RHICommandList
@@ -50,6 +53,8 @@ namespace Sailor::GraphicsDriver::WebGPU
 		TSharedPtr<Pipeline> pipeline;
 		WGPURenderPipeline activePipeline = nullptr;
 		std::array<WGPUBindGroup, 4> activeGroups{};
+		std::array<uint64_t, MaxSourceSets> revisions{};
+		uint32_t changedSources = 0;
 		RHIMaterialPtr material;
 		TVector<RHIShaderBindingSetPtr> bindings;
 		RHIBufferPtr constants, vertices, indices;
