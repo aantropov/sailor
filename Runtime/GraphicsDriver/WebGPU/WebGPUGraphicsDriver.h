@@ -43,6 +43,7 @@ namespace Sailor::GraphicsDriver::WebGPU
 		bool StartGpuTracking() override { return false; }
 		GpuStats FinishGpuTracking() override { return {}; }
 		bool SupportsIndirectFirstInstance() const override { return m_bIndirectFirstInstance; }
+		bool PrefersDirectDraws() const override { return true; }
 		bool SupportsGpuFrameTimeQueries() const override { return false; }
 		bool BeginGpuFrameTimeQuery(uint64_t generation) override { return false; }
 		uint32_t BeginGpuFrameTimeRange(RHICommandListPtr commandList) override { return InvalidGpuFrameTimeRange; }

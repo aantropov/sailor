@@ -72,6 +72,7 @@ namespace Sailor::RHI
 		SAILOR_API virtual bool StartGpuTracking() = 0;
 		SAILOR_API virtual RHI::GpuStats FinishGpuTracking() = 0;
 		SAILOR_API virtual bool SupportsIndirectFirstInstance() const = 0;
+		SAILOR_API virtual bool PrefersDirectDraws() const { return false; }
 		SAILOR_API virtual bool SupportsGpuFrameTimeQueries() const = 0;
 		SAILOR_API virtual bool BeginGpuFrameTimeQuery(uint64_t generation) = 0;
 		SAILOR_API virtual uint32_t BeginGpuFrameTimeRange(

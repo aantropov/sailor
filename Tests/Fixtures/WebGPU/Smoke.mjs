@@ -548,7 +548,19 @@ function observeGpu(channel) {
             const requiredFeatures = (options.requiredFeatures ?? []).filter(name => name !== "indirect-first-instance");
             return request.call(this, { ...options, requiredFeatures });
         };
-        observe(GPURenderPassEncoder, "drawIndexedIndirect", () => window.usedIndirect = true);
+    }
+    observe(GPURenderPassEncoder, "drawIndexedIndirect", () => window.usedIndirect = true);
+    if (channel === "animation")
+    {
+        observe(GPUDevice, "createCommandEncoder", device => {
+            window.canDrawIndirect = device.features.has("indirect-first-instance");
+        });
+        observe(GPURenderPassEncoder, "drawIndexed", pass => {
+            if (pass.label.startsWith("DepthPrepass QueueTag:Opaque"))
+            {
+                window.directDepth = true;
+            }
+        });
     }
     if (channel === "mips")
     {
@@ -799,6 +811,14 @@ async function verify(browser, directory, channel) {
                 window.samples.depth, window.samples.opaque]);
             // The shared shadow table reserves five directional slots even with four active cascades.
             assert.deepEqual(result, [0, 24, 0, 4, true, true, 4, 4]);
+            // Opaque depth has CPU arguments. Only GPU-culled draws need an indirect buffer.
+            const { directDepth, indirect, supported, culling } = await page.evaluate(() => ({
+                directDepth: window.directDepth, indirect: Boolean(window.usedIndirect), supported: window.canDrawIndirect,
+                culling: [...window.pipelines].some(name => name.startsWith("ComputeMeshCulling.shader"))
+            }));
+            assert.equal(directDepth, true);
+            assert.equal(culling, supported);
+            assert.equal(indirect, supported);
             const particlePasses = await page.evaluate(() => [...window.pipelines].filter(name => name.includes("Particle")));
             assert.deepEqual(particlePasses.sort(), ["ComputeParticles.shader", "Particle.shader", "Particle.shader SHADOW_CASTER"]);
             const slots = await page.evaluate(() => window.shadowSlots);

@@ -301,6 +301,15 @@ namespace Sailor::RHI
 			packet.m_metrics.m_indexUploadBytes += instanceIndexBytes;
 		}
 
+		// Some backends validate every indirect call separately. If no compute pass
+		// writes the arguments the packet already has everything for direct draws.
+		if (!bCullInstances && driver->PrefersDirectDraws())
+		{
+			indirectCommandBuffer.Clear();
+			packet.m_uploadedIndirectBuffer.Clear();
+			return;
+		}
+
 		const size_t indirectBufferSize = sizeof(DrawIndexedIndirectData) * packet.m_indirectCommands.Num();
 		bool bIndirectBufferChanged = false;
 		if (!indirectCommandBuffer || indirectCommandBuffer->GetSize() < indirectBufferSize)
@@ -392,15 +401,20 @@ namespace Sailor::RHI
 			{
 				commands->BindVertexBuffer(graphicsCmdList, batch.m_mesh->m_vertexBuffer, 0u);
 				commands->BindIndexBuffer(graphicsCmdList, batch.m_mesh->m_indexBuffer, 0u);
-				commands->DrawIndexedIndirect(
-					graphicsCmdList,
-					indirectCommandBuffer,
-					sizeof(DrawIndexedIndirectData) * runBegin,
-					runEnd - runBegin,
-					sizeof(DrawIndexedIndirectData));
+				if (indirectCommandBuffer)
+				{
+					commands->DrawIndexedIndirect(graphicsCmdList, indirectCommandBuffer,
+						sizeof(DrawIndexedIndirectData) * runBegin, runEnd - runBegin, sizeof(DrawIndexedIndirectData));
+				}
 				++stats.m_numBatches;
 				for (uint32_t groupIndex = runBegin; groupIndex < runEnd; ++groupIndex)
 				{
+					if (!indirectCommandBuffer)
+					{
+						const auto& draw = packet.m_indirectCommands[groupIndex];
+						commands->DrawIndexed(graphicsCmdList, draw.m_indexCount, draw.m_instanceCount,
+							draw.m_firstIndex, draw.m_vertexOffset, draw.m_firstInstance);
+					}
 					stats.m_numInstances += groups[groupIndex].m_numInstances;
 				}
 			}

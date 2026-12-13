@@ -179,9 +179,11 @@ field, an alias or a conditional choice between two fields.
 ### Supported passes and limits
 
 - Depth, opaque, masked, transparent and viewmodel draws use the engine's
-  draw packets. Adapters with `indirect-first-instance` can run GPU mesh
-  culling. Other adapters submit the CPU-selected instances with direct
-  indexed draws. A project MSAA setting above 1 selects four samples.
+  draw packets. Passes with CPU-selected instances issue direct indexed
+  draws and skip the indirect buffer upload. On devices with
+  `indirect-first-instance`, GPU mesh culling writes the arguments for
+  indirect draws. Other devices use the CPU selection for those passes.
+  A project MSAA setting above 1 selects four samples.
   The reverse-Z depth resolve keeps the nearest covered sample.
 - Lighting includes tiled culling, up to four directional cascades, PCF,
   near-cascade EVSM, contact shadows and paged point and spot shadows.
