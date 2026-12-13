@@ -96,14 +96,27 @@ Tasks::TaskPtr<RHI::RHIMeshPtr, SkyNode::StarsMeshData> SkyNode::CreateStarsMesh
 	return task;
 }
 
-void SkyNode::SetSkyParams(const SkyParameters& skyParams)
+void SkyNode::SetSkyParams(const SkyParameters& skyParams, int32_t solarMinute)
 {
-	const SkyEnvironmentKey previousEnvironment = m_skyParams.GetEnvironmentKey();
-	m_skyParams = skyParams;
-	if (!(previousEnvironment == m_skyParams.GetEnvironmentKey()))
+	// Compare against the last capture, so small steps accumulate and crossing
+	// midnight does not trigger a refresh. Radiance changes always invalidate IBL.
+	const bool capturing = m_environmentCaptureStep <= EnvCubemapFaceCount;
+	const auto anchor = (m_bEnvironmentReady || capturing ? m_capturedEnvironmentParams : m_skyParams).GetEnvironmentKey();
+	const auto next = skyParams.GetEnvironmentKey();
+	solarMinute = solarMinute >= 0 ? solarMinute % 1440 : -1;
+	if (m_capturedSolarMinute < 0 || solarMinute < 0)
+	{
+		m_capturedSolarMinute = solarMinute;
+	}
+	const int minutes = std::abs(solarMinute - m_capturedSolarMinute);
+	const bool sunMoved = anchor.m_bUsesLightDirection && anchor.m_lightDirection != next.m_lightDirection &&
+		glm::dot(anchor.m_lightDirection, next.m_lightDirection) <= glm::cos(glm::radians(5.0f)) + 1e-7f;
+	if (!anchor.HasSameRadiance(next) || sunMoved || (std::min)(minutes, 1440 - minutes) >= 30)
 	{
 		MarkDirty();
 	}
+	m_solarMinute = solarMinute;
+	m_skyParams = skyParams;
 }
 
 void SkyNode::ResetSkyParams()
@@ -822,6 +835,7 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 	if (m_bIsDirty && (m_environmentCaptureStep > EnvCubemapFaceCount || bRestartStaleCapture))
 	{
 		m_capturedEnvironmentParams = m_skyParams;
+		m_capturedSolarMinute = m_solarMinute;
 		m_environmentCaptureStep = 0;
 		m_bIsDirty = false;
 		m_pEnvironmentCapture.Clear();

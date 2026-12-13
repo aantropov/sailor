@@ -127,6 +127,7 @@ namespace Sailor::Settings
 		float m_cloudsResolutionMultiplier = 0.5f;
 		bool m_bCloudsDithering = false;
 		uint32_t m_skyResolution = 256u;
+		bool m_bCacheSkyEnvironmentMaps = false;
 		uint32_t m_vegetationInstanceBudget = 8192u;
 		int32_t m_lodBias = 0;
 		bool m_bEnableGlobalIllumination = true;

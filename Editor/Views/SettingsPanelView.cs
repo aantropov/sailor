@@ -558,7 +558,7 @@ public sealed class SettingsPanelView : ContentView
 
         var search = _searchBar.Text.Trim();
         return FormatQuality(quality).Contains(search, StringComparison.OrdinalIgnoreCase) ||
-            "resolution msaa shadow cascades soft clouds sky lod bias graphics quality preset"
+            "resolution msaa shadow cascades soft clouds sky cache environment maps time of day lod bias graphics quality preset"
                 .Contains(search, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -948,6 +948,7 @@ public sealed class SettingsPanelView : ContentView
         readonly Entry _cloudsResolutionMultiplier;
         readonly Switch _cloudsDithering;
         readonly Entry _skyResolution;
+        readonly CheckBox _cacheSkyEnvironmentMaps;
         readonly Entry _vegetationInstanceBudget;
         readonly Entry _lodBias;
         readonly Switch _enableGlobalIllumination;
@@ -1016,6 +1017,13 @@ public sealed class SettingsPanelView : ContentView
             };
             _cloudsDithering.Toggled += (_, _) => _changed();
             _skyResolution = CreateEntry(draft.SkyResolution);
+            _cacheSkyEnvironmentMaps = new CheckBox
+            {
+                IsChecked = draft.CacheSkyEnvironmentMaps,
+                HorizontalOptions = LayoutOptions.End,
+                HeightRequest = 30
+            };
+            _cacheSkyEnvironmentMaps.CheckedChanged += (_, _) => _changed();
             _vegetationInstanceBudget = CreateEntry(
                 draft.VegetationInstanceBudget);
             _lodBias = CreateEntry(draft.LodBias);
@@ -1085,6 +1093,7 @@ public sealed class SettingsPanelView : ContentView
                 _cloudsResolutionMultiplier.Text ?? string.Empty,
                 _cloudsDithering.IsToggled,
                 _skyResolution.Text ?? string.Empty,
+                _cacheSkyEnvironmentMaps.IsChecked,
                 _vegetationInstanceBudget.Text ?? string.Empty,
                 _lodBias.Text ?? string.Empty,
                 _enableGlobalIllumination.IsToggled,
@@ -1150,6 +1159,8 @@ public sealed class SettingsPanelView : ContentView
                     CreatePresetField("Clouds Resolution Multiplier", "0.0625–2.0", _cloudsResolutionMultiplier),
                     CreatePresetField("Clouds Dithering", "Render interleaved cloud samples", _cloudsDithering),
                     CreatePresetField("Sky Resolution", "Power of two, 32–8192", _skyResolution),
+                    CreatePresetField("Cache Environment Maps",
+                        "Keep up to four filtered sky maps for reuse when the time of day changes.", _cacheSkyEnvironmentMaps),
                     CreatePresetField("Vegetation Instance Budget", "Global active grass instances, 0–1048576", _vegetationInstanceBudget),
                     CreatePresetField("LOD Bias", "Signed index shift, -8 (finer) to +8 (coarser)", _lodBias),
                     CreatePresetField(

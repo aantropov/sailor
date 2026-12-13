@@ -47,6 +47,7 @@ struct Renderer::FrameSubmission
 		Settings::EGraphicsQuality m_quality = Settings::EGraphicsQuality::Low;
 		Settings::GraphicsQualityProfile m_qualityProfile;
 		SkyParameters m_skyParameters;
+		int32_t m_solarMinute = -1;
 		bool m_bWantsPresent = false;
 		bool m_bUsesNativeOutput = false;
 	};
@@ -747,12 +748,17 @@ void Renderer::UpdateSkyParameters(WorldPtr world, RHIFrameGraphPtr graph)
 	}
 	const auto sky = world->GetECS<LightingECS>()->GetSky();
 	const SkyParameters parameters = sky ? sky->GetSkyParameters() : SkyParameters{};
-	if (node == m_skyNode && parameters == m_publishedSkyParams) return;
+	const int32_t solarMinute = sky ? sky->GetSolarMinute() : -1;
+	if (node == m_skyNode && parameters == m_publishedSkyParams && solarMinute == m_publishedSolarMinute)
+	{
+		return;
+	}
 	m_skyNode = node;
 	m_publishedSkyParams = parameters;
-	auto update = Tasks::CreateTask("Update sky parameters"_h, [node, parameters]() mutable
+	m_publishedSolarMinute = solarMinute;
+	auto update = Tasks::CreateTask("Update sky parameters"_h, [node, parameters, solarMinute]() mutable
 		{
-			node->SetSkyParams(parameters);
+			node->SetSkyParams(parameters, solarMinute);
 		}, EThreadType::Render);
 	// The previous frame may still be waiting for RHI preparation.
 	if (m_previousRenderFrame) update->Join(m_previousRenderFrame);
@@ -846,6 +852,7 @@ bool Renderer::PushFrame(const Sailor::FrameState& frame)
 		{
 			const auto sky = lightingEcs->GetSky();
 			pass.m_skyParameters = sky ? sky->GetSkyParameters() : SkyParameters{};
+			pass.m_solarMinute = sky ? sky->GetSolarMinute() : -1;
 		}
 
 		// Determine presentation intent
@@ -967,7 +974,7 @@ bool Renderer::PushFrame(const Sailor::FrameState& frame)
 					// Update Sky node from copied params
 					if (auto skyNode = pass.m_frameGraph->GetGraphNode("Sky"_h).DynamicCast<Framegraph::SkyNode>())
 					{
-						skyNode->SetSkyParams(pass.m_skyParameters);
+						skyNode->SetSkyParams(pass.m_skyParameters, pass.m_solarMinute);
 					}
 
 					// Bind BackBuffer if needed

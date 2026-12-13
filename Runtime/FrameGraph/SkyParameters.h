@@ -9,18 +9,23 @@ namespace Sailor
 {
 	struct SkyEnvironmentKey
 	{
-		glm::ivec3 m_lightDirection{};
+		glm::vec3 m_lightDirection{};
 		glm::vec3 m_sunIlluminance{};
 		glm::vec3 m_groundRadiance{};
 		float m_nightSkyLuminance{};
 		bool m_bUsesLightDirection{};
 
-		bool operator==(const SkyEnvironmentKey& rhs) const
+		bool HasSameRadiance(const SkyEnvironmentKey& rhs) const
 		{
 			return m_sunIlluminance == rhs.m_sunIlluminance &&
 				m_groundRadiance == rhs.m_groundRadiance &&
 				m_nightSkyLuminance == rhs.m_nightSkyLuminance &&
-				m_bUsesLightDirection == rhs.m_bUsesLightDirection &&
+				m_bUsesLightDirection == rhs.m_bUsesLightDirection;
+		}
+
+		bool operator==(const SkyEnvironmentKey& rhs) const
+		{
+			return HasSameRadiance(rhs) &&
 				(!m_bUsesLightDirection || m_lightDirection == rhs.m_lightDirection);
 		}
 
@@ -109,8 +114,7 @@ namespace Sailor
 				glm::dot(Math::vec4_Down, m_lightDirection) > -0.85f;
 			if (key.m_bUsesLightDirection)
 			{
-				key.m_lightDirection =
-					glm::ivec3(m_lightDirection * 10.0f);
+				key.m_lightDirection = glm::vec3(m_lightDirection);
 			}
 
 			return key;

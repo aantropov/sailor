@@ -30,7 +30,7 @@ namespace
 				p.m_fpsCap, p.m_msaaSamples, p.m_shadowQuality,
 				p.m_shadowBias, p.m_shadowDistance, p.m_distantShadowDistance, p.m_shadowCascadeCount, p.m_shadowCascadeResolutions,
 				p.m_bSupportSoftShadows, p.m_cloudsResolutionMultiplier, p.m_bCloudsDithering,
-				p.m_skyResolution, p.m_vegetationInstanceBudget, p.m_lodBias, p.m_bEnableGlobalIllumination,
+				p.m_skyResolution, p.m_bCacheSkyEnvironmentMaps, p.m_vegetationInstanceBudget, p.m_lodBias, p.m_bEnableGlobalIllumination,
 				p.m_maxGiProbeStatesPerSnapshot, p.m_runtimeGIProbes);
 		};
 		Require(values(actual) == values(expected), "every profile value, including RuntimeGI, must be preserved");
@@ -306,6 +306,7 @@ graphics:
 			Case{ "shadowCascadeResolutions", "[1024]" },
 			Case{ "cloudsResolutionMultiplier", "0.01" },
 			Case{ "skyResolution", "127" },
+			Case{ "cacheSkyEnvironmentMaps", "maybe" },
 			Case{ "lodBias", "9" },
 			Case{ "lodBias", "2147483648" },
 			Case{ "vegetationInstanceBudget", "1048577" },
@@ -348,7 +349,11 @@ graphics:
 		auto signedValue = ProjectDocument();
 		signedValue["graphics"]["presets"]["High"]["lodBias"] = "+2";
 		signedValue["graphics"]["presets"]["High"]["vegetationInstanceBudget"] = 0;
+		signedValue["graphics"]["presets"]["High"]["cacheSkyEnvironmentMaps"] = true;
 		const auto accepted = ParseProjectGraphicsSettings(YAML::Dump(signedValue));
+		Require(accepted.m_settings.GetProfile(EGraphicsQuality::High).m_bCacheSkyEnvironmentMaps &&
+			!accepted.m_settings.GetProfile(EGraphicsQuality::VeryLow).m_bCacheSkyEnvironmentMaps,
+			"sky environment history must be opt-in for each quality level");
 		Require(accepted.IsLoaded() && accepted.m_settings.GetProfile(EGraphicsQuality::High).m_lodBias == 2 &&
 			accepted.m_settings.GetProfile(EGraphicsQuality::High).m_vegetationInstanceBudget == 0,
 			"signed plus and a zero optional vegetation budget must remain legal");

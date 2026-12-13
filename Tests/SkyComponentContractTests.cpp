@@ -156,6 +156,13 @@ namespace
 
 		bool IsEnvironmentDirty() const { return m_bIsDirty; }
 		void ClearEnvironmentDirty() { m_bIsDirty = false; }
+		void CompleteCapture()
+		{
+			m_capturedEnvironmentParams = m_readyEnvironmentParams = m_skyParams;
+			m_capturedSolarMinute = m_solarMinute;
+			m_bEnvironmentReady = true;
+			m_bIsDirty = false;
+		}
 
 		void SetCloudTextures(RHI::RHITexturePtr map, RHI::RHITexturePtr low, RHI::RHITexturePtr high)
 		{
@@ -919,21 +926,10 @@ namespace
 			"sun illuminance should invalidate the physical sky environment");
 
 		lhs.m_sunIlluminance = rhs.m_sunIlluminance = glm::vec4(120000.0f, 120000.0f, 120000.0f, 0.0f);
-		lhs.m_lightDirection =
-			glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
-		rhs.m_lightDirection =
-			glm::vec4(1.01f, 0.01f, 0.0f, 0.0f);
-		Require(
-			lhs.GetEnvironmentKey() == rhs.GetEnvironmentKey() &&
-				lhs.GetEnvironmentKey().GetHash() ==
-					rhs.GetEnvironmentKey().GetHash(),
-			"directions in one quantized bucket should share an environment key");
-
-		rhs.m_lightDirection =
-			glm::vec4(1.1f, 0.0f, 0.0f, 0.0f);
-		Require(
-			!(lhs.GetEnvironmentKey() == rhs.GetEnvironmentKey()),
-			"crossing a direction bucket should invalidate the environment key");
+		lhs.m_lightDirection = ExpectedLightDirection(15.0f);
+		rhs.m_lightDirection = ExpectedLightDirection(15.5f);
+		Require(!(lhs.GetEnvironmentKey() == rhs.GetEnvironmentKey()),
+			"completed captures must distinguish directions even within the movement threshold");
 
 		lhs.m_lightDirection = Math::vec4_Up;
 		rhs.m_lightDirection =
@@ -1298,6 +1294,47 @@ namespace
 		world.Clear();
 	}
 
+	void TestSkyCaptureHysteresis()
+	{
+		SkyNodeProbe node;
+		SkyComponent sky;
+		auto update = [&](float angle, int minute)
+			{
+				sky.SetSunPosition(angle, 180.0f, minute);
+				node.SetSkyParams(sky.GetSkyParameters(), sky.GetSolarMinute());
+				Require(node.GetSkyParams() == sky.GetSkyParameters(), "the visible sun must always track the current time");
+			};
+		update(15.0f, 1430);
+		node.CompleteCapture();
+		update(16.0f, 1439);
+		update(17.0f, 0);
+		update(19.9f, 19);
+		Require(!node.IsEnvironmentDirty(), "midnight and small movements must not force a new capture");
+		update(19.9f, 20);
+		Require(node.IsEnvironmentDirty(), "30 solar minutes from the capture must refresh the environment");
+		node.CompleteCapture();
+		update(19.9f, 1430);
+		Require(node.IsEnvironmentDirty(), "clock scrubbing backwards must use the shorter wrapped interval");
+		node.CompleteCapture();
+		update(18.0f, 1430);
+		update(15.0f, 1430);
+		Require(!node.IsEnvironmentDirty(), "sub-threshold steps must retain the captured environment");
+		update(14.9f, 1430);
+		Require(node.IsEnvironmentDirty(), "five degrees of cumulative sun motion must refresh the environment");
+		node.CompleteCapture();
+		sky.SetGroundAlbedo(glm::vec3(0.3f));
+		update(14.9f, 1430);
+		Require(node.IsEnvironmentDirty(), "authored ground changes must bypass the angular threshold");
+		node.CompleteCapture();
+		update(15.0f, 1431);
+		Require(node.IsEnvironmentDirty(), "derived ground radiance must still update immediately");
+		node.CompleteCapture();
+		sky.SetSunAzimuth(240.0f);
+		node.SetSkyParams(sky.GetSkyParameters());
+		Require(sky.GetSolarMinute() < 0 && node.IsEnvironmentDirty(),
+			"manual sun changes must work without an authored clock");
+	}
+
 	void TestSkyNodeRenderState()
 	{
 		SkyNodeProbe node;
@@ -1610,6 +1647,7 @@ int main()
 		{ "TransientBakeEnvironmentUsesClearSkyParameters", TestTransientBakeEnvironmentUsesClearSkyParameters },
 		{ "GroundEnvironmentUsesTheSameSkyAndSun", TestGroundEnvironmentUsesTheSameSkyAndSun },
 		{ "SkyNodeRenderState", TestSkyNodeRenderState },
+		{ "SkyCaptureHysteresis", TestSkyCaptureHysteresis },
 		{ "SelectedSkyControlsLinkedSun", TestSelectedSkyControlsLinkedSun },
 		{ "CloudsDimOnlyTheLinkedDirectLight", TestCloudsDimOnlyTheLinkedDirectLight },
 		{ "StarCatalogueEpochs", TestStarCatalogueEpochs },

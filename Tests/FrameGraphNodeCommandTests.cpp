@@ -3569,6 +3569,16 @@ frame:
 						"failed first filtering must not publish sky parameters without their environment maps");
 				}
 				process(false, true);
+				const auto uncached = maps();
+				Require(uncached[1] && environment->NumCachedEnvironments() == 0,
+					"the default camera must publish sky lighting without keeping a time-of-day history");
+				auto enabled = graph->GetCameraQualityProfile();
+				enabled.m_bCacheSkyEnvironmentMaps = true;
+				graph->SetCameraQuality(graph->GetCameraQuality(), enabled);
+				environment->MarkDirty();
+				process(false, true);
+				Require(maps()[1] != uncached[1] && environment->NumCachedEnvironments() == 1,
+					"enabling history must filter and retain the first sky bundle");
 			});
 			std::array<RHITexturePtr, 4> retained;
 			TVector<glm::vec3> originalPixels;
@@ -3646,6 +3656,12 @@ frame:
 				for (const auto& map : retained) Require(map.NumRefs() == 1, "evicted maps must be owned only by the explicit retained consumer");
 				Require(ReadEnvironmentSamples(retained) == originalPixels, "eviction must not invalidate the retained consumer's images");
 				const auto beforeJump = maps();
+				auto disabled = graph->GetCameraQualityProfile();
+				disabled.m_bCacheSkyEnvironmentMaps = false;
+				graph->SetCameraQuality(graph->GetCameraQuality(), disabled);
+				process(false, true);
+				Require(environment->NumCachedEnvironments() == 0 && beforeJump == maps(),
+					"turning history off must release old maps without dropping the active environment");
 				SkyParameters previousSky;
 				Require(sky->GetEnvironmentSkyParams(previousSky), "sun jump needs a completed previous sky");
 				auto jumpedSky = sky->GetSkyParams();
@@ -3672,7 +3688,8 @@ frame:
 				process(true, true);
 				SkyParameters capturedAfterJump, filteredAfterJump;
 				Require(sky->GetEnvironmentSkyParams(capturedAfterJump) && capturedAfterJump == jumpedSky &&
-					environment->GetEnvironmentSkyParams(filteredAfterJump) && filteredAfterJump == jumpedSky && maps() != beforeJump,
+					environment->GetEnvironmentSkyParams(filteredAfterJump) && filteredAfterJump == jumpedSky && maps() != beforeJump &&
+					environment->NumCachedEnvironments() == 0,
 					"the immediate capture must retry the refused face and publish all six faces on the next successful frame");
 				ReadEnvironmentSamples(maps());
 				const auto beforeFallback = maps();

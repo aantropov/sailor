@@ -947,6 +947,7 @@ static class GraphicsSettingsEquality
                 right.CloudsResolutionMultiplier) &&
             left.CloudsDithering == right.CloudsDithering &&
             left.SkyResolution == right.SkyResolution &&
+            left.CacheSkyEnvironmentMaps == right.CacheSkyEnvironmentMaps &&
             left.VegetationInstanceBudget == right.VegetationInstanceBudget &&
             left.LodBias == right.LodBias &&
             left.EnableGlobalIllumination == right.EnableGlobalIllumination &&

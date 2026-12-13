@@ -103,6 +103,7 @@ public sealed record GraphicsQualityPresetSettings
     public double CloudsResolutionMultiplier { get; init; }
     public bool CloudsDithering { get; init; }
     public int SkyResolution { get; init; }
+    public bool CacheSkyEnvironmentMaps { get; init; }
     public int VegetationInstanceBudget { get; init; }
     public int LodBias { get; init; }
     public bool EnableGlobalIllumination { get; init; } = true;
@@ -964,6 +965,8 @@ public static class GraphicsSettingsYamlCodec
             CloudsResolutionMultiplier = ReadDouble(preset, "cloudsResolutionMultiplier", $"{path}.cloudsResolutionMultiplier", issues),
             CloudsDithering = ReadBool(preset, "cloudsDithering", $"{path}.cloudsDithering", issues),
             SkyResolution = ReadInt(preset, "skyResolution", $"{path}.skyResolution", issues),
+            CacheSkyEnvironmentMaps = preset.Children.ContainsKey("cacheSkyEnvironmentMaps") &&
+                ReadBool(preset, "cacheSkyEnvironmentMaps", $"{path}.cacheSkyEnvironmentMaps", issues),
             VegetationInstanceBudget = ReadOptionalInt(
                 preset,
                 "vegetationInstanceBudget",
@@ -1066,6 +1069,7 @@ public static class GraphicsSettingsYamlCodec
         SetScalar(preset, "cloudsResolutionMultiplier", settings.CloudsResolutionMultiplier);
         SetScalar(preset, "cloudsDithering", settings.CloudsDithering);
         SetScalar(preset, "skyResolution", settings.SkyResolution);
+        SetScalar(preset, "cacheSkyEnvironmentMaps", settings.CacheSkyEnvironmentMaps);
         SetScalar(preset, "vegetationInstanceBudget", settings.VegetationInstanceBudget);
         SetScalar(preset, "lodBias", settings.LodBias);
         SetScalar(
