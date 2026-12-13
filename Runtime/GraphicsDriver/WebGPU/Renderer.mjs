@@ -579,8 +579,19 @@ async function createView(device, canvas, scene, programs, load, assets, display
     if (!assets.streaming)
     {
         assets.materialTextures = createTextureStream(scene, materials, upload, pinnedBytes);
-        assets.streaming = await createStreaming(game, scene, load, buffer("Shared geometry", VERTEX | INDEX, geometry),
-            (name, data) => buffer(name, VERTEX | INDEX, data), assets.materialTextures);
+        // A single write near maxBufferSize can exceed the device limit when
+        // the browser rounds up its staging buffer. Bound the staging copies.
+        function uploadMesh(name, data) {
+            const result = buffer(name, VERTEX | INDEX, data.byteLength);
+            const chunk = 16 * 1024 * 1024;
+            for (let offset = 0; offset < data.byteLength; offset += chunk)
+            {
+                queue.writeBuffer(result, offset, data, offset, Math.min(chunk, data.byteLength - offset));
+            }
+            return result;
+        }
+        assets.streaming = await createStreaming(game, scene, load, uploadMesh("Shared geometry", geometry),
+            uploadMesh, assets.materialTextures);
     }
     function prepareDraw(draw, first) {
         draw.first = first;
