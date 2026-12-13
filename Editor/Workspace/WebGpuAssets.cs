@@ -240,8 +240,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         {
             name, objects = _objectCount, draws, meshes = _meshes, materials, audio = _audio, files = _contentFiles,
             streams = _streamFiles, images = _images, terrainMaterials = _terrainMaterials,
-            sky = _clouds, graphSamplers = _graphSamplers, particles = _particles, sceneDepth = _sceneDepth,
-            textureBudgetMiB = _textureBudget, textureHysteresisMiB = _textureHysteresis
+            sky = _clouds, graphSamplers = _graphSamplers, particles = _particles, sceneDepth = _sceneDepth
         };
         File.WriteAllText(Path.Combine(output, "game.json"), JsonSerializer.Serialize(manifest, JsonSerializerOptions.Web));
         report($"WebGPU prepared {_objectCount} objects, {draws.Length} draw groups, {materials.Length} materials and {_audio.Count} sound sources.");

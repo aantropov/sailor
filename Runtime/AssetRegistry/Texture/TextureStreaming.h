@@ -3,6 +3,7 @@
 #include "Core/Defines.h"
 #include "Containers/Containers.h"
 #include <cstdint>
+#include <algorithm>
 #include <bit>
 
 namespace Sailor::TextureStreaming
@@ -51,6 +52,12 @@ namespace Sailor::TextureStreaming
 		// Driver padding varies by mip. Remember it when comparing a discarded
 		// level with a resident one or the decision can reverse on every frame.
 		uint64_t m_measuredBytes[32]{};
+		// Cooked packages may stop at a preview instead of providing every mip.
+		uint32_t m_lastMip = 31u;
+		uint32_t Preview(uint32_t edge = PreviewSize) const
+		{
+			return (std::min)(m_lastMip, PreviewMip((std::max)(m_width, m_height), edge));
+		}
 
 		SAILOR_API void SetResident(uint32_t mip, uint64_t bytes);
 		SAILOR_API uint32_t MipForSize(uint32_t pixels) const;

@@ -64,7 +64,7 @@ namespace
 {
 	Settings::GraphicsQualityProfile profile;
 
-	void LoadGraphics(const YAML::Node& catalog)
+	Settings::EGraphicsQuality LoadGraphics(const YAML::Node& catalog)
 	{
 		const auto quality = magic_enum::enum_cast<Settings::EGraphicsQuality>(catalog["quality"].Scalar());
 		if (!quality)
@@ -89,11 +89,11 @@ namespace
 		}
 		Preset::decode(values, profile);
 		profile.m_bEnableGlobalIllumination = false;
-		Web::SetRenderers(catalog["renderers"], *quality);
 		if (profile.m_shadowCascadeCount > 4u)
 		{
 			throw std::runtime_error("WebGPU supports up to four shadow cascades.");
 		}
+		return *quality;
 	}
 }
 
@@ -263,11 +263,6 @@ namespace
 
 	void StartGame(const YAML::Node& scene, const YAML::Node& catalog)
 	{
-		if (catalog["version"].as<uint32_t>(0) != 2)
-		{
-			throw std::runtime_error("Unsupported asset catalog version.");
-		}
-		LoadGraphics(catalog);
 		constexpr EWorldBehaviourMask mask = static_cast<uint8_t>(EWorldBehaviourBit::Tickable)
 			| static_cast<uint8_t>(EWorldBehaviourBit::CallBeginPlay) | static_cast<uint8_t>(EWorldBehaviourBit::EcsTickable);
 		world = TUniquePtr<World>::Make(scene["name"].as<std::string>("Sailor"), mask);
@@ -310,13 +305,20 @@ extern "C" EMSCRIPTEN_KEEPALIVE int SailorStartPackage(const char* data, size_t 
 {
 	try
 	{
+		const auto manifest = YAML::Load(std::string(catalog, catalogLength));
+		if (manifest["version"].as<uint32_t>(0) != 2)
+		{
+			throw std::runtime_error("Unsupported asset catalog version.");
+		}
+		const auto preset = LoadGraphics(manifest);
 		App::Initialize();
+		Web::SetRenderers(manifest["renderers"], preset);
 		App::GetMainWindow()->SetRenderArea({ width, height });
 		overlay.Initialize();
 #if defined(SAILOR_WORKSPACE_MODULE)
 		RegisterProject();
 #endif
-		StartGame(YAML::Load(std::string(data, length)), YAML::Load(std::string(catalog, catalogLength)));
+		StartGame(YAML::Load(std::string(data, length)), manifest);
 		return objectCount;
 	}
 	catch (const std::exception& error)

@@ -1,6 +1,8 @@
 #include "AssetRegistry/AssetRegistry.h"
 #include "AssetRegistry/Material/MaterialImporter.h"
 #include "AssetRegistry/Model/ModelImporter.h"
+#include "AssetRegistry/Texture/TextureImporter.h"
+#include "Settings/GraphicsSettings.h"
 #include "Components/Component.h"
 #include "Components/MeshRendererComponent.h"
 #include "ECS/TransformECS.h"
@@ -84,6 +86,15 @@ namespace WebProbe
 		void BeginPlay() override
 		{
 			auto* registry = App::GetSubmodule<AssetRegistry>();
+			const auto& graphics = App::GetActiveGraphicsSettings();
+			const auto* textures = App::GetSubmodule<TextureImporter>();
+			const auto stats = textures->GetStreamingStats();
+			if (textures->IsStreamingEnabled() != (graphics.m_textureStreamingBudgetMiB != 0) ||
+				stats.m_budgetBytes != (uint64_t(graphics.m_textureStreamingBudgetMiB) << 20u) ||
+				(textures->IsStreamingEnabled() && stats.m_hysteresisBytes != (uint64_t(graphics.m_textureStreamingHysteresisMiB) << 20u)))
+			{
+				throw std::runtime_error("Texture importer must use the active graphics profile");
+			}
 			auto renderer = GetOwner()->GetComponent<MeshRendererComponent>();
 			const auto& model = renderer->GetModel();
 			const auto& materials = renderer->GetMaterials();

@@ -19,6 +19,7 @@ namespace Sailor::TextureStreaming
 
 	struct Controller
 	{
+		static TUniquePtr<Controller> Create();
 		uint64_t ChooseMips();
 		void PrepareUploads();
 

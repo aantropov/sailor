@@ -119,9 +119,10 @@ function publishCamera(scene, original) {
     publish("partial-resolution-limit", /maxResolution/);
     low({ textureStreamingBudgetMiB: 32 });
     const output = publish("camera");
-    const { graphics, textureBudgetMiB, textureHysteresisMiB } = JSON.parse(readFileSync(join(output, "game.json")));
-    assert.equal(textureBudgetMiB, 32);
-    assert.equal(textureHysteresisMiB, 0);
+    const { graphics } = JSON.parse(readFileSync(join(output, "game.json")));
+    const { graphics: profile } = parse(readFileSync(join(output, "assets.yaml"), "utf8"));
+    assert.equal(Number(profile.textureStreamingBudgetMiB), 32);
+    assert.equal(profile.textureStreamingHysteresisMiB, undefined);
     assert.deepEqual(graphics.cascades, [1024, 512]);
     assert.equal(graphics.vegetationInstanceBudget, 2048);
     rmSync(settings);
@@ -745,8 +746,10 @@ async function verifyMipBudget(page, directory, address) {
     });
     // At a distance of 3 m a 2 m radius requests the top mip at this resolution.
     game.draws[0].bounds[3] = 2;
-    game.textureBudgetMiB = 2;
-    game.textureHysteresisMiB = 1;
+    const catalog = parse(readFileSync(join(directory, "assets.yaml"), "utf8"));
+    catalog.graphics.textureStreamingBudgetMiB = 2;
+    catalog.graphics.textureStreamingHysteresisMiB = 1;
+    await page.route("**/assets.yaml", route => route.fulfill({ body: stringify(catalog) }));
     await page.route("**/game.json", route => route.fulfill({ json: game }));
     await page.setViewportSize({ width: 960, height: 540 });
     await page.goto(address);
@@ -762,7 +765,7 @@ async function verifyMipBudget(page, directory, address) {
     const transitions = await page.evaluate(() => window.boundMips);
     assert.deepEqual(transitions.at(-1), [256, 256]);
     assert.ok(transitions.every(pair => pair.every(width => width >= 64)));
-    game.textureHysteresisMiB = 0;
+    delete catalog.graphics.textureStreamingHysteresisMiB;
     requested.length = 0;
     await page.reload();
     await page.waitForFunction(() => window.boundMips?.some(pair => pair.includes(512)));
@@ -770,7 +773,7 @@ async function verifyMipBudget(page, directory, address) {
     assert.equal(requested.filter(size => size === 512).length, 1);
     // A surface extending beyond the viewport still needs its full texture.
     game.draws[0].bounds[3] = 12;
-    game.textureBudgetMiB = 4;
+    catalog.graphics.textureStreamingBudgetMiB = 4;
     await page.setViewportSize({ width: 192, height: 128 });
     await page.reload();
     await page.waitForFunction(() => window.boundMips?.some(pair => Math.min(...pair) === 512));

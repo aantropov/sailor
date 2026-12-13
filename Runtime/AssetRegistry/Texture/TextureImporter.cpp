@@ -2,6 +2,7 @@
 #include "Platform/FileSystem.h"
 #include "AssetRegistry/Texture/TextureImporter.h"
 #include "TextureStreamingInternal.h"
+#include "GraphicsDriver/Vulkan/VulkanImageView.h"
 #include "AssetRegistry/Texture/RenderTextureDescriptor.h"
 #include "RHI/RenderTarget.h"
 #include "RHI/Fence.h"
@@ -446,13 +447,7 @@ TextureImporter::TextureImporter(TextureAssetInfoHandler* infoHandler)
 	SAILOR_PROFILE_FUNCTION();
 	m_source = TUniquePtr<Source>::Make(*this, *infoHandler);
 	m_allocator = ObjectAllocatorPtr::Make(EAllocationPolicy::SharedMemory_MultiThreaded);
-	const auto& quality = App::GetActiveGraphicsSettings();
-	if (quality.m_textureStreamingBudgetMiB)
-	{
-		m_streaming = TUniquePtr<TextureStreaming::Controller>::Make();
-		m_streaming->m_stats.m_budgetBytes = uint64_t(quality.m_textureStreamingBudgetMiB) << 20u;
-		m_streaming->m_stats.m_hysteresisBytes = uint64_t(quality.m_textureStreamingHysteresisMiB) << 20u;
-	}
+	m_streaming = TextureStreaming::Controller::Create();
 
 	auto& driver = RHI::Renderer::GetDriver();
 
@@ -1360,6 +1355,10 @@ void TextureImporter::ProcessStreaming()
 	using namespace TextureStreaming;
 	auto& c = *m_streaming;
 	auto& stats = c.m_stats;
+	for (const auto& active : c.m_active)
+	{
+		c.m_plan.Add(active.GetRawPtr());
+	}
 	const auto available = c.ChooseMips();
 
 	// A reload can replace the residency record while a worker is reading the mip.
@@ -1428,6 +1427,17 @@ void TextureImporter::ProcessStreaming()
 			++stats.m_pending;
 		}
 	}
+	c.m_retiring.RemoveAll([](const auto& image)
+		{
+			// Queued Vulkan descriptors can hold the view after releasing the RHI wrapper.
+			const auto& view = image->m_vulkan.m_imageView;
+			return !image.IsShared() && (!view || !view.IsShared());
+		});
+	for (const auto& image : c.m_retiring)
+	{
+		stats.m_retiringBytes += image->GetSize();
+	}
+
 	c.PrepareUploads();
 	for (State* item : c.m_plan)
 	{

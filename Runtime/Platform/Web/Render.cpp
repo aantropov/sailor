@@ -2,6 +2,7 @@
 #include "AssetRegistry/FrameGraph/FrameGraphParser.h"
 #include "AssetRegistry/Shader/ShaderCompiler.h"
 #include "Platform/Web/Assets.h"
+#include "AssetRegistry/Texture/TextureStreamingInternal.h"
 #include "Components/SkyComponent.h"
 #include "ECS/AnimationECS.h"
 #include "ECS/CameraECS.h"
@@ -203,6 +204,18 @@ extern "C" EMSCRIPTEN_KEEPALIVE bool SailorCanRender()
 	return Driver().CanSubmit();
 }
 
+void TextureImporter::CollectGarbage()
+{
+	CollectPendingUnloads();
+	m_textureSamplersCurrentIndex = package.GetSamplerCount();
+	if (m_streaming && m_streaming->m_bSampled)
+	{
+		package.Stream(*m_streaming);
+		m_streaming->m_bSampled = false;
+	}
+	m_textureAssetBytes.store(package.GetTextureBytes(), std::memory_order_relaxed);
+}
+
 void Web::Render(const Frame& frame)
 {
 	auto& driver = Driver();
@@ -257,6 +270,7 @@ void Web::Render(const Frame& frame)
 	{
 		captures[i - 1]->ExtractSnapshots(view);
 	}
+	App::GetSubmodule<TextureImporter>()->UpdateStreamingDemand(*view);
 	RHISemaphorePtr chain;
 	for (auto& capture : captures)
 	{

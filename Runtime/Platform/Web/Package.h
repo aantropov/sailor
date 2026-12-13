@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Platform/Web/Render.h"
+#include "AssetRegistry/Texture/TextureStreaming.h"
 #include "RHI/Mesh.h"
 #include "FrameGraph/RHIFrameGraph.h"
 #include <nlohmann/json.hpp>
@@ -20,13 +21,11 @@ namespace Sailor::Web
 		void MeshReady(uint32_t source, const uint8_t* bytes, size_t size);
 		void ImageReady(uint32_t id, uint32_t width, uint32_t height);
 
+		void Stream(TextureStreaming::Controller& controller);
+		size_t GetSamplerCount() const { return m_images.Num() + 1; }
+		uint64_t GetTextureBytes() const { return m_imageBytes; }
+
 	private:
-		struct ImageLevel
-		{
-			std::string file;
-			uint32_t edge = 0;
-			uint64_t bytes = 0;
-		};
 		struct ImageKey
 		{
 			std::string file;
@@ -45,22 +44,19 @@ namespace Sailor::Web
 			ImageKey key;
 			FileId fileId;
 			TexturePtr asset;
-			TVector<ImageLevel> levels;
+			TVector<std::string> levels;
+			TextureStreaming::State state;
 			TVector<TPair<RHIShaderBindingSetPtr, StringHash>> users;
 			RHITexturePtr texture;
 			bool pinned = false;
-			uint32_t resident = UINT32_MAX;
 			uint32_t pending = UINT32_MAX;
-			uint32_t target = UINT32_MAX;
 			uint32_t held = 0;
-			uint32_t seen = 0;
-			float pixels = 0;
 			double retry = 0;
 		};
 		struct Material
 		{
 			RHIMaterialPtr rhi;
-			TVector<uint32_t> images;
+			TVector<uint32_t> slots;
 			TVector<TexturePtr> targets;
 			glm::vec4 color{ 1.0f };
 			float cutoff = 0.5f;
@@ -86,7 +82,6 @@ namespace Sailor::Web
 
 		uint32_t RegisterImage(const Json& info, const Json& catalog, bool pinned);
 		void Fetch(uint32_t image, uint32_t level);
-		void Stream(double now);
 		void LoadMaterial(const Json& material, const Json& catalog);
 		void Upload(Model& model, const uint8_t* bytes, size_t size, const TerrainMesh* terrain = nullptr);
 		void LoadClouds(const uint8_t* noise, size_t length);
@@ -114,9 +109,8 @@ namespace Sailor::Web
 		uint32_t m_sourceCount = 0;
 		uint32_t m_frame = 1;
 		uint32_t m_pending = 0;
-		uint64_t m_budget = 0;
-		uint64_t m_hysteresis = 0;
-		bool m_trimming = false;
-		double m_nextSample = 0;
+		uint64_t m_imageBytes = 0;
+		uint32_t m_failures = 0;
+		bool m_streaming = false;
 	};
 }

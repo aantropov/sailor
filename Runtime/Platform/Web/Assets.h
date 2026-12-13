@@ -34,12 +34,16 @@ namespace Sailor::Web
 		using Texture::Texture;
 		void Upload();
 		RHI::ETextureFormat m_targetFormat = RHI::ETextureFormat::UNDEFINED;
-		void SetResident(const RHI::RHITexturePtr& texture, uint32_t width, uint32_t height)
+		void SetResident(const RHI::RHITexturePtr& texture, const TextureStreaming::State& state, bool mips, bool streamed)
 		{
 			m_rhiTexture = texture;
-			m_width = width;
-			m_height = height;
+			m_width = state.m_width;
+			m_height = state.m_height;
+			m_mipLevels = mips ? std::bit_width((std::max)(state.m_width, state.m_height)) : 1u;
+			m_streamingSlot.store(streamed ? state.m_slot : 0u, std::memory_order_release);
+			++m_revision;
 		}
+		uint64_t m_revision = 0;
 		using Texture::SetDecodedData;
 	};
 }

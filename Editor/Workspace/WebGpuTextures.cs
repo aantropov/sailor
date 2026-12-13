@@ -12,7 +12,6 @@ internal sealed partial class WebGpuAssets
     readonly Dictionary<string, List<Mip>> _images = [];
 
     int _textureBudget;
-    int _textureHysteresis = 64;
 
     void ReadTextureBudget()
     {
@@ -23,8 +22,8 @@ internal sealed partial class WebGpuAssets
         {
             throw new InvalidDataException("textureStreamingBudgetMiB must be in [0, 65536].");
         }
-        _textureHysteresis = MiB("textureStreamingHysteresisMiB", _textureBudget is > 0 and <= 64 ? 0 : 64);
-        if (_textureHysteresis is < 0 or >= 65536 || _textureBudget > 0 && _textureHysteresis >= _textureBudget)
+        var hysteresis = MiB("textureStreamingHysteresisMiB", 0);
+        if (hysteresis is < 0 or >= 65536 || _textureBudget > 0 && hysteresis >= _textureBudget)
         {
             throw new InvalidDataException("textureStreamingHysteresisMiB must be below the enabled texture budget.");
         }

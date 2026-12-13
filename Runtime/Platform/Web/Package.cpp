@@ -106,7 +106,7 @@ void Package::LoadMaterial(const Json& entry, const Json& catalog)
 				else
 				{
 					const auto id = RegisterImage(*found, catalog, false);
-					material.images.Add(id);
+					material.slots.Add(m_images[id].state.m_slot);
 					m_images[id].users.Add({ bindings, field.m_name });
 				}
 			}
@@ -228,6 +228,10 @@ void Package::Upload(Model& model, const uint8_t* bytes, size_t size, const Terr
 		proxy.m_alphaCutoffs.Add(material.cutoff);
 		const auto sampler = material.hasBaseColor ? 1u : 0u;
 		proxy.m_baseColorSamplers.Add(sampler);
+		if (m_streaming)
+		{
+			proxy.m_materialTextureSamplers.Add(material.slots);
+		}
 		if (tag != size_t("Transparent"_h.GetHash()))
 		{
 			RHIShadowMeshProxy caster;
@@ -236,6 +240,10 @@ void Package::Upload(Model& model, const uint8_t* bytes, size_t size, const Terr
 			caster.m_baseColorFactor = material.color;
 			caster.m_alphaCutoff = material.cutoff;
 			caster.m_baseColorSampler = sampler;
+			if (m_streaming)
+			{
+				caster.m_materialTextureSamplers = material.slots;
+			}
 			caster.m_customDepthMaterial = material.rhi;
 			caster.m_customDepthShader = material.rhi->GetSourceShader();
 			shadow->m_meshes.Add(std::move(caster));
@@ -256,8 +264,7 @@ void Package::Upload(Model& model, const uint8_t* bytes, size_t size, const Terr
 
 void Package::Load(const Json& manifest, const uint8_t* geometry, size_t length, const uint8_t* noise, size_t noiseLength)
 {
-	m_budget = uint64_t(manifest.at("textureBudgetMiB").get<double>() * 1048576.0);
-	m_hysteresis = uint64_t(manifest.at("textureHysteresisMiB").get<double>() * 1048576.0);
+	m_streaming = App::GetSubmodule<TextureImporter>()->IsStreamingEnabled();
 	const auto& catalog = manifest.at("images");
 	for (const auto& [key, bindings] : manifest.at("graphSamplers").items())
 	{
@@ -317,9 +324,9 @@ void Package::Load(const Json& manifest, const uint8_t* geometry, size_t length,
 	}
 	for (const auto& material : manifest.at("terrainMaterials"))
 	{
-		for (const auto image : m_materials[material.get<size_t>()].images)
+		for (const auto slot : m_materials[material.get<size_t>()].slots)
 		{
-			Fetch(image, m_budget ? m_images[image].levels.Num() - 1 : 0);
+			Fetch(slot - 1, m_streaming ? m_images[slot - 1].state.m_lastMip : 0);
 		}
 	}
 }
@@ -411,13 +418,14 @@ bool Package::Request(uint32_t source)
 	bool ready = bool(model.topology);
 	for (const auto& draw : model.draws)
 	{
-		for (const uint32_t id : m_materials[draw.material].images)
+		for (const uint32_t slot : m_materials[draw.material].slots)
 		{
+			const auto id = slot - 1;
 			auto& image = m_images[id];
 			image.held = m_frame;
 			if (!image.texture)
 			{
-				Fetch(id, m_budget ? image.levels.Num() - 1 : 0);
+				Fetch(id, m_streaming ? image.state.m_lastMip : 0);
 				ready = false;
 			}
 		}
@@ -456,20 +464,6 @@ void Package::Publish(const Frame& frame)
 	}
 
 	const auto reflections = frame.world.GetECS<ReflectionsECS>()->GetSpatialSnapshot();
-	const auto& cameras = frame.world.GetECS<CameraECS>()->GetActiveCameras();
-	auto viewport = App::GetMainWindow()->GetRenderArea();
-	const auto extent = App::GetActiveGraphicsSettings().GetRenderExtent({ uint32_t(viewport.x), uint32_t(viewport.y) });
-	const float pixels = float(extent.m_height) * std::exp2(-App::GetActiveGraphicsSettings().m_lodBias);
-	TVector<Math::Frustum> frustums;
-	const auto now = emscripten_get_now();
-	const bool sample = m_budget && now >= m_nextSample;
-	if (sample)
-	{
-		for (const auto& camera : cameras)
-		{
-			frustums.Emplace(camera.GetProjectionMatrix() * camera.GetViewMatrix());
-		}
-	}
 	// A renderer's slot belongs to the ECS. Scene order and queued media do not
 	// define its identity, including when a streaming cell replaces its occupants.
 	const auto& components = meshes->GetMeshes();
@@ -552,47 +546,6 @@ void Package::Publish(const Frame& frame)
 		}
 		meshes->SetPackagedInstance(i, &record);
 
-		if (!sample)
-		{
-			continue;
-		}
-
-		// A chunk can contain both a road under the camera and distant walls.
-		// Project each draw before clipping to preserve detail on long atlases.
-		const auto& world = record.m_worldMatrix;
-		float scale = (std::max)({ glm::length(glm::vec3(world[0])), glm::length(glm::vec3(world[1])),
-			glm::length(glm::vec3(world[2])) });
-		if (record.m_skeletonOffset != UINT32_MAX)
-		{
-			// Animated vertices can extend beyond bind-pose bounds.
-			scale *= 2.0f;
-		}
-		for (const auto& draw : model.draws)
-		{
-			const auto& images = m_materials[draw.material].images;
-			if (images.IsEmpty())
-			{
-				continue;
-			}
-			const Math::Sphere sphere(world * glm::vec4(draw.bounds.m_center, 1.0f), draw.bounds.m_radius * scale);
-			for (size_t c = 0; c < cameras.Num(); ++c)
-			{
-				if (!frustums[c].OverlapsSphere(sphere))
-				{
-					continue;
-				}
-				const auto& camera = cameras[c];
-				const auto& projection = camera.GetProjectionMatrix();
-				const auto clip = projection * (camera.GetViewMatrix() * glm::vec4(sphere.m_center, 1.0f));
-				const float edge = pixels * std::abs(projection[1][1]) * sphere.m_radius / (std::max)(clip.w, 0.01f);
-				for (uint32_t id : images)
-				{
-					auto& image = m_images[id];
-					image.pixels = (std::max)(image.seen == m_frame ? image.pixels : 0.0f, edge);
-					image.seen = m_frame;
-				}
-			}
-		}
 	}
 	m_active.Resize(count);
 	for (auto& model : m_models)
@@ -601,10 +554,6 @@ void Package::Publish(const Frame& frame)
 		{
 			model.topology.Clear();
 		}
-	}
-	if (sample)
-	{
-		Stream(now);
 	}
 	++m_frame;
 }

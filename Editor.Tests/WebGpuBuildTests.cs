@@ -163,10 +163,10 @@ public sealed class WebGpuBuildTests : IDisposable
     }
 
     [Theory]
-    [InlineData(0, 64, 1)]
-    [InlineData(32, 0, 5)]
-    [InlineData(512, 64, 5)]
-    public void ExportOnlyPackagesIndependentMipLevelsWhenBudgeted(int budget, int hysteresis, int count)
+    [InlineData(0, 1)]
+    [InlineData(32, 5)]
+    [InlineData(512, 5)]
+    public void ExportOnlyPackagesIndependentMipLevelsWhenBudgeted(int budget, int count)
     {
         var engine = PrepareProbe();
         var material = Path.Combine(Content, "Probe.mat");
@@ -178,7 +178,11 @@ public sealed class WebGpuBuildTests : IDisposable
 
         using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(Output, "game.json")));
         var game = manifest.RootElement;
-        Assert.Equal(hysteresis, game.GetProperty("textureHysteresisMiB").GetInt32());
+        Assert.False(game.TryGetProperty("textureBudgetMiB", out _));
+        Assert.False(game.TryGetProperty("textureHysteresisMiB", out _));
+        var profile = (YamlMappingNode)ReadCatalog()["graphics"];
+        Assert.Equal(budget.ToString(), profile["textureStreamingBudgetMiB"].ToString());
+        Assert.False(profile.Children.ContainsKey("textureStreamingHysteresisMiB"));
         var levels = game.GetProperty("images").GetProperty(Guid.Parse(logo).ToString("N") + ".png");
         Assert.Equal(count, levels.GetArrayLength());
         for (int i = 0; i < count; i++)
@@ -227,8 +231,6 @@ public sealed class WebGpuBuildTests : IDisposable
 
         using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(Output, "game.json")));
         var game = manifest.RootElement;
-        Assert.Equal(90, game.GetProperty("textureBudgetMiB").GetInt32());
-        Assert.Equal(12, game.GetProperty("textureHysteresisMiB").GetInt32());
         var pattern = game.GetProperty("graphSamplers").GetProperty("default").GetProperty("g_ditherPatternSampler");
         Assert.False(pattern.GetProperty("srgb").GetBoolean());
         Assert.False(pattern.GetProperty("mips").GetBoolean());
@@ -236,6 +238,8 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.Equal("Sky.shader CLOUDS DITHER", jobs.RootElement.GetProperty("skyDither").GetProperty("name").GetString());
         var catalog = ReadCatalog();
         Assert.Equal("Low", catalog["quality"].ToString());
+        Assert.Equal("90", catalog["graphics"]["textureStreamingBudgetMiB"].ToString());
+        Assert.Equal("12", catalog["graphics"]["textureStreamingHysteresisMiB"].ToString());
         Assert.Equal("true", catalog["graphics"]["cacheSkyEnvironmentMaps"].ToString());
         Assert.Equal("2", catalog["graphics"]["shadowCascadeCount"].ToString());
         Assert.False(File.Exists(Path.Combine(Output, "assets.bin")));

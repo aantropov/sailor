@@ -184,8 +184,15 @@ RHI::RHITexturePtr Texture::GetRHI() const { return m_rhiTexture; }
 
 TextureImporter::TextureSamplerSlotSnapshot TextureImporter::GetTextureSamplerSnapshot(FileId uid)
 {
+	const auto texture = GetLoadedTexture(uid).DynamicCast<PackagedTexture>();
+	return texture ? TextureSamplerSlotSnapshot{ texture->m_streamingSlot.load(), texture->m_revision, texture->GetRHI() } :
+		TextureSamplerSlotSnapshot{};
+}
+
+size_t TextureImporter::GetTextureIndex(FileId uid)
+{
 	const auto texture = GetLoadedTexture(uid);
-	return texture ? TextureSamplerSlotSnapshot{ 0, 1, texture->GetRHI() } : TextureSamplerSlotSnapshot{};
+	return texture ? texture->m_streamingSlot.load() : 0u;
 }
 
 namespace
@@ -287,7 +294,7 @@ ModelImporter::ModelImporter(ModelAssetInfoHandler*, Tasks::Scheduler* scheduler
 ModelImporter::~ModelImporter() = default;
 
 TextureImporter::TextureImporter(TextureAssetInfoHandler*)
-	: m_textureSamplersBindings(RHI::RHIShaderBindingSetPtr::Make()) {}
+	: m_textureSamplersBindings(RHI::RHIShaderBindingSetPtr::Make()), m_streaming(TextureStreaming::Controller::Create()) {}
 TextureImporter::~TextureImporter() = default;
 
 Tasks::TaskPtr<ModelPtr> ModelImporter::LoadModel(FileId uid, ModelPtr& out)
@@ -410,7 +417,6 @@ bool ModelImporter::TryUnloadAsset(FileId uid, bool) { return AssetRegistry::Sou
 bool TextureImporter::TryUnloadAsset(FileId uid, bool) { return AssetRegistry::Source::Get().TryUnload(uid, this); }
 bool MaterialImporter::TryUnloadAsset(FileId uid, bool) { return AssetRegistry::Source::Get().TryUnload(uid, this); }
 void ModelImporter::CollectGarbage() { CollectPendingUnloads(); }
-void TextureImporter::CollectGarbage() { CollectPendingUnloads(); }
 void MaterialImporter::CollectGarbage() { CollectPendingUnloads(); }
 void ShaderCompiler::CollectGarbage() {}
 
