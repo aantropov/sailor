@@ -45,7 +45,6 @@ void LightComponent::EndPlay()
 
 void LightComponent::OnGizmo()
 {
-#if !defined(SAILOR_WEBGPU)
 	const glm::vec4 worldPosition = GetOwner()->GetTransformComponent().GetWorldPosition();
 	const glm::vec3 forward = GetOwner()->GetTransformComponent().GetForwardVector();
 
@@ -53,7 +52,6 @@ void LightComponent::OnGizmo()
 
 	GetOwner()->GetWorld()->GetDebugContext()->DrawOrigin(worldPosition, GetOwner()->GetTransformComponent().GetCachedWorldMatrix(), originSize);
 	GetOwner()->GetWorld()->GetDebugContext()->DrawArrow(worldPosition, glm::vec3(worldPosition) + forward * originSize, vec4(1, 1, 1, 1));
-#endif
 }
 
 void LightComponent::SetCutOff(const glm::vec2& innerOuterDegrees)

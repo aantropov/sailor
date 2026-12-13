@@ -42,12 +42,10 @@ void ReflectionProbeComponent::ApplyConfiguration()
 
 void ReflectionProbeComponent::OnGizmo()
 {
-#if !defined(SAILOR_WEBGPU)
 	const auto& matrix = GetOwner()->GetTransformComponent().GetCachedWorldMatrix();
 	GetWorld()->GetDebugContext()->DrawSphere(glm::vec3(matrix[3]),
 		CalculateReflectionProbeWorldRadius(m_configuration.m_radius, matrix),
 		glm::vec4(0.2f, 0.8f, 1.0f, 1.0f));
-#endif
 }
 
 void ReflectionProbeComponent::SetReflectionMap(const TexturePtr& value)

@@ -79,6 +79,7 @@ add_library(SailorWebRuntime STATIC
   Runtime/RHI/Buffer.cpp
   Runtime/RHI/CommandList.cpp
   Runtime/RHI/Cubemap.cpp
+  Runtime/RHI/DebugContext.cpp
   Runtime/RHI/Fence.cpp
   Runtime/RHI/GlobalIllumination.cpp
   Runtime/RHI/GraphicsDriver.cpp

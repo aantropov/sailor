@@ -267,7 +267,6 @@ bool CollisionShapeComponent::TryGetWorldBounds(
 
 void CollisionShapeComponent::OnGizmo()
 {
-#if !defined(SAILOR_WEBGPU)
 	auto owner = GetOwner();
 	if (!owner || !owner->GetWorld())
 	{
@@ -326,5 +325,4 @@ void CollisionShapeComponent::OnGizmo()
 	default:
 		break;
 	}
-#endif
 }

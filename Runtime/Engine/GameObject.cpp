@@ -185,9 +185,9 @@ void GameObject::EditorTick(float deltaTime)
 	}
 }
 
-#if !defined(SAILOR_WEBGPU)
 void GameObject::DrawEditorSelectedGizmo()
 {
+#if !defined(SAILOR_WEBGPU)
 	auto& transform = GetTransformComponent();
 	const glm::vec4 worldPosition = transform.GetWorldPosition();
 	const glm::vec4 localScale = transform.GetScale();
@@ -214,9 +214,8 @@ void GameObject::DrawEditorSelectedGizmo()
 	{
 		m_components[i]->OnGizmo();
 	}
-}
-
 #endif
+}
 
 void GameObject::Tick(float deltaTime)
 {
