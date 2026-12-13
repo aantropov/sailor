@@ -22,7 +22,10 @@ namespace WebProbe
 			std::snprintf(title, sizeof(title), "%s###WebProbe", m_label);
 			if (ImGui::Begin(title, nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse))
 			{
-				if (ImGui::Button(m_rotating ? "Pause" : "Spin", ImVec2(76, 24))) m_rotating = !m_rotating;
+				if (ImGui::Button(m_rotating ? "Pause" : "Spin", ImVec2(76, 24)))
+				{
+					m_rotating = !m_rotating;
+				}
 				ImGui::SliderFloat("Speed", &m_speed, 0.1f, 4.0f);
 				ImGui::InputText("Label", m_label, sizeof(m_label));
 			}

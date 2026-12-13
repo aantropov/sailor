@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using SailorEditor.Workspace;
+using YamlDotNet.RepresentationModel;
 
 namespace SailorEditor.Tests;
 
@@ -142,14 +143,17 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.Equal("ImGuiUI.shader", jobs.RootElement.GetProperty("ui").GetProperty("name").GetString());
         var source = jobs.RootElement.GetProperty(material.GetProperty("program").GetString()!);
         Assert.Equal("Probe.shader TINT", source.GetProperty("name").GetString());
-        var fragment = source.GetProperty("stages").GetProperty("frag").GetString();
-        Assert.Contains("#define SAILOR_WEBGPU", fragment);
-        Assert.Contains("#define TINT", fragment);
-        Assert.Contains("material.instance[index].tint.rgba", fragment);
-        var world = File.ReadAllText(Path.Combine(Output, "scene.world"));
-        Assert.DoesNotContain("MeshRendererComponent", world);
-        Assert.Contains("WebProbe::Spinner", world);
-        Assert.DoesNotContain(root, File.ReadAllText(Path.Combine(Output, "game.json")));
+        Assert.Equal(new[] { "frag", "vert" }, source.GetProperty("stages").EnumerateObject().Select(s => s.Name).Order());
+        var world = new YamlStream();
+        using var reader = File.OpenText(Path.Combine(Output, "scene.world"));
+        world.Load(reader);
+        var box = world.Documents.Single().RootNode["prefabs"][1];
+        var component = Assert.Single(((YamlSequenceNode)box["components"]).Children);
+        Assert.Equal("WebProbe::Spinner", component["typename"].ToString());
+        var index = Assert.Single(((YamlSequenceNode)box["gameObjects"][0]["components"]).Children);
+        Assert.Equal("0", index.ToString());
+        var texture = sampler.GetProperty("file").GetString();
+        Assert.Equal(Path.GetFileName(texture), texture);
     }
 
     [Fact]

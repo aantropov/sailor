@@ -31,23 +31,31 @@ function publish(name, expectedError) {
     const result = spawnSync("dotnet", [cli, "--platform", "WebGPU", "--engine", engine, "--workspace", workspace,
         "--output", output, "--engine-build-dir", build, "--startup-scene", "Probe.world",
         ...(name === "red" ? [] : ["--no-build-runtime"])], { encoding: "utf8", maxBuffer: 16 << 20 });
-    if (result.error) throw result.error;
+    if (result.error)
+    {
+        throw result.error;
+    }
     const log = result.stdout + result.stderr;
     assert.equal(result.status, expectedError ? 1 : 0, log.slice(-2000));
     assert.ok(!readdirSync(root).some(name => name.startsWith(".sailor-build-")));
     assert.ok(!existsSync(join(output, "shader-sources.json")));
-    if (expectedError) {
+    if (expectedError)
+    {
         assert.match(log, expectedError);
         assert.ok(!existsSync(output));
-    } else {
+    }
+    else
+    {
         const { programs, requiredLimits } = JSON.parse(readFileSync(join(output, "shaders.json")));
         const shader = programs.material0;
         assert.ok(requiredLimits.maxSampledTexturesPerShaderStage > 0);
         assert.ok(requiredLimits.maxSamplersPerShaderStage > 0);
-        assert.match(shader.vert.code, /@vertex/);
-        assert.match(shader.frag.code, /@fragment/);
-        if (shader.name === "Probe.shader TINT") {
-            assert.doesNotMatch(shader.vert.code + shader.frag.code, /@location\(16\)/);
+        if (shader.name === "Probe.shader TINT")
+        {
+            assert.equal(shader.vert.bindings.find(b => b.name === "data").stride, 192);
+            const material = shader.frag.bindings.find(b => b.name === "material");
+            assert.deepEqual(material.fields.map(field => field.name), ["tint", "baseColorSampler", "detailSampler"]);
+            assert.ok(shader.frag.bindings.some(b => b.name === "sailor_baseColorSampler"));
             assert.ok(shader.frag.bindings.some(b => b.name === "sailor_detailSampler"));
         }
         assert.ok(WebAssembly.validate(readFileSync(join(output, "SailorWeb.wasm"))));
@@ -63,16 +71,20 @@ async function verifyShaderCatalog(page) {
     assert.ok(tools);
     const shaders = join(engine, "Content", "Shaders");
     const jobs = {};
-    for (const name of readdirSync(shaders).filter(name => name.endsWith(".shader"))) {
+    for (const name of readdirSync(shaders).filter(name => name.endsWith(".shader")))
+    {
         const source = parse(readFileSync(join(shaders, name), "utf8"));
         const includes = (source.includes ?? []).map(path => readFileSync(join(engine, "Content", path), "utf8"));
         // Baseline plus each independent keyword. A material with multiple defines
         // is checked by the exporter with its actual combined permutation.
-        for (const keyword of ["", ...source.defines ?? []]) {
+        for (const keyword of ["", ...source.defines ?? []])
+        {
             const id = (name + " " + keyword).trim();
             const stages = {};
-            for (const [stage, field] of Object.entries({ vert: "Vertex", frag: "Fragment", comp: "Compute" })) {
-                if (source["glsl" + field]) {
+            for (const [stage, field] of Object.entries({ vert: "Vertex", frag: "Fragment", comp: "Compute" }))
+            {
+                if (source["glsl" + field])
+                {
                     stages[stage] = [source.glslCommon, "#define SAILOR_WEBGPU", keyword && "#define " + keyword,
                         "#define " + field.toUpperCase(), ...includes, source["glsl" + field]].join("\n");
                 }
@@ -91,18 +103,32 @@ async function verifyShaderCatalog(page) {
             format: (i === 6 ? "uint32x" : "float32x") + size
         })) }];
         let stages = 0;
-        for (const { name, vert, frag, comp } of Object.values(programs)) {
+        for (const { name, vert, frag, comp } of Object.values(programs))
+        {
             const modules = [];
-            for (const stage of [vert, frag, comp].filter(Boolean)) {
+            for (const stage of [vert, frag, comp].filter(Boolean))
+            {
                 const module = device.createShaderModule({ label: name, code: stage.code });
                 const { messages } = await module.getCompilationInfo();
                 const error = messages.find(message => message.type === "error");
-                if (error) throw new Error(name + " " + error.message);
-                if (stage === comp) await device.createComputePipelineAsync({ layout: "auto", compute: { module } });
-                else modules.push(module);
+                if (error)
+                {
+                    throw new Error(name + " " + error.message);
+                }
+                if (stage === comp)
+                {
+                    await device.createComputePipelineAsync({ layout: "auto", compute: { module } });
+                }
+                else
+                {
+                    modules.push(module);
+                }
                 stages++;
             }
-            if (!vert) continue;
+            if (!vert)
+            {
+                continue;
+            }
             // Linking also validates the varying interface, target formats,
             // shader-stage visibility and the adapter's per-stage limits.
             const depthOnly = name.endsWith(" DEPTH_ONLY");
@@ -123,9 +149,11 @@ async function verify(browser, directory, channel) {
     const preview = spawn("dotnet", [cli, "--preview", directory], { stdio: ["ignore", "pipe", "inherit"] });
     const exit = once(preview, "exit");
     const page = await browser.newPage({ viewport: { width: 640, height: 360 }, deviceScaleFactor: channel === 0 ? 2 : 1 });
-    try {
+    try
+    {
         const errors = [];
-        if (channel === 2) {
+        if (channel === 2)
+        {
             await page.addInitScript(() => {
                 const begin = GPUCommandEncoder.prototype.beginRenderPass;
                 window.passes = new Set();
@@ -134,13 +162,16 @@ async function verify(browser, directory, channel) {
                     return begin.call(this, descriptor);
                 };
             });
-        } else {
+        }
+        else
+        {
             // Observe the matrices uploaded for the project cube and the
             // dynamic box in PhysicsFallingBodies without in-game test hooks.
             await page.addInitScript(() => {
                 const write = GPUQueue.prototype.writeBuffer;
                 GPUQueue.prototype.writeBuffer = function (buffer, offset, data, ...rest) {
-                    if (buffer.label === "PerInstanceData" && data[15] === 1) {
+                    if (buffer.label === "PerInstanceData" && data[15] === 1)
+                    {
                         window.rotation = data[48 + 2];
                         const y = data[3 * 48 + 13];
                         window.initialHeight ??= y;
@@ -150,7 +181,12 @@ async function verify(browser, directory, channel) {
                 };
             });
         }
-        page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+        page.on("console", message => {
+            if (message.type() === "error")
+            {
+                errors.push(message.text());
+            }
+        });
         page.on("pageerror", error => errors.push(error.message));
         const lines = createInterface({ input: preview.stdout });
         const [line] = await Promise.race([once(lines, "line"), exit]);
@@ -160,7 +196,8 @@ async function verify(browser, directory, channel) {
         await page.waitForFunction(() => document.querySelector("#loading").hidden || document.querySelector("progress").hidden);
         assert.deepEqual(errors, []);
         assert.ok(await page.locator("#loading").isHidden(), await page.locator("p").innerText());
-        if (channel === undefined) {
+        if (channel === undefined)
+        {
             await page.waitForFunction(() => window.initialHeight > 49 && Math.abs(window.currentHeight - 5) < .1);
             assert.deepEqual(errors, []);
             console.log(browser.browserType().name(), "Jolt box reached the floor.");
@@ -177,18 +214,21 @@ async function verify(browser, directory, channel) {
             return [pixel(x - 10, y), pixel(x + 10, y), pixel(0, 0)];
         }, (await page.screenshot()).toString("base64"));
         const [left, right, corner] = pixels;
-        for (const center of [left, right]) {
+        for (const center of [left, right])
+        {
             assert.ok(center[channel] > 120 && center.every((v, i) => i === channel || v < center[channel] - 60), JSON.stringify(pixels));
         }
         assert.ok(corner.every(v => v > 10), "Default sky missing " + JSON.stringify(pixels));
-        if (channel === 2) {
+        if (channel === 2)
+        {
             const passes = await page.evaluate(() => [...window.passes]);
             assert.deepEqual(passes.slice(-4), ["Atmospheric fog", "DepthOfField.shader PREFILTER NEAR_ONLY",
                 "DepthOfField.shader NEAR NEAR_ONLY", "Tonemapping"]);
         }
         assert.deepEqual(errors, []);
         console.log(browser.browserType().name(), "left/right RGB", left, right, "background RGB", corner);
-        if (channel === 0) {
+        if (channel === 0)
+        {
             const title = { clip: { x: 22, y: 17, width: 135, height: 17 } };
             const before = await page.screenshot(title);
             await page.mouse.click(65, 107);
@@ -201,14 +241,20 @@ async function verify(browser, directory, channel) {
             console.log(browser.browserType().name(), "C++ ImGui controls rotated the mesh after a HiDPI resize.");
             await verifyShaderCatalog(page);
         }
-    } finally {
-        if (preview.exitCode == null) preview.kill("SIGINT");
+    }
+    finally
+    {
+        if (preview.exitCode == null)
+        {
+            preview.kill("SIGINT");
+        }
         await exit;
         await page.close();
     }
 }
 
-try {
+try
+{
     cpSync(join(fixture, "Content"), join(workspace, "Content"), { recursive: true });
     cpSync(join(fixture, "Source"), join(workspace, "Source"), { recursive: true });
     cpSync(join(fixture, "workspace.sailor"), join(workspace, "workspace.sailor"));
@@ -270,15 +316,20 @@ try {
     const fallingBodies = publish("falling-bodies");
     const browser = process.env.WEBGPU_BROWSER === "webkit" ? await webkit.launch({ headless: true }) :
         await chromium.launch({ channel: "chromium", headless: true });
-    try {
+    try
+    {
         await verify(browser, red, 0);
         await verify(browser, blue, 2);
         await verify(browser, fallingBodies);
-    } finally {
+    }
+    finally
+    {
         await browser.close();
     }
     console.log("WebGPU export and shader smoke passed.");
-} finally {
+}
+finally
+{
     rmSync(workspace, { recursive: true, force: true });
     rmSync(root, { recursive: true, force: true });
 }

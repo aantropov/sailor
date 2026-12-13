@@ -42,7 +42,9 @@ glslFragment: |
     float a = textureGrad(textureSamplers[nonuniformEXT(ResolveTextureSamplerIndex(selected))],
         vec2(1.05, 0.55), vec2(0.001), vec2(0.001)).a;
     if(base == 0u || abs(d - 0.00478) > 0.0005 || abs(a - (left ? 1.0 : 146.0 / 255.0)) > 0.01)
+    {
       color = vec4(0.0, 15000.0, 0.0, 1.0);
+    }
   #else
     color = vec4(1.0);
   #endif
