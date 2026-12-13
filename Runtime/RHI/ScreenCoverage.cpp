@@ -71,3 +71,36 @@ float Sailor::RHI::CalculateScreenCoverage(
 		0.0f,
 		1.0f);
 }
+
+Sailor::RHI::RHILodPolicy::Metrics Sailor::RHI::RHILodPolicy::Measure(
+	const Math::AABB& bounds, const glm::vec3& position,
+	const glm::mat4& view, const glm::mat4& projection) const
+{
+	if (!bounds.IsValid() || !Math::AllFinite(position) || !Math::AllFinite(projection))
+	{
+		return { 0.0f, (std::numeric_limits<float>::infinity)() };
+	}
+	const glm::vec3 offset = position - glm::clamp(position, bounds.m_min, bounds.m_max);
+	if (!m_cameraDistanceThresholds.IsEmpty())
+	{
+		return { 1.0f, glm::length(offset) };
+	}
+	if (projection[2].w == 0.0f)
+	{
+		return { CalculateScreenCoverage(bounds, view, projection), 0.0f };
+	}
+
+	// Clipping to the viewport causes detail changes on a pure camera pan.
+	// Project the box's three visible faces along the eye-to-center direction.
+	// Half extents give the area as a fraction of the full NDC rectangle.
+	const float distanceSquared = glm::dot(offset, offset);
+	if (distanceSquared <= 1e-8f)
+	{
+		return { 1.0f, 0.0f };
+	}
+	const glm::vec3 e = bounds.GetExtents();
+	const glm::vec3 faces(e.y * e.z, e.x * e.z, e.x * e.y);
+	const glm::vec3 direction = glm::normalize(glm::abs(position - bounds.GetCenter()));
+	const float area = glm::dot(direction, faces) * std::abs(projection[0].x * projection[1].y);
+	return { (std::min)(area / distanceSquared, 1.0f), 0.0f };
+}

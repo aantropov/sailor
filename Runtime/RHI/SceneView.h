@@ -71,6 +71,18 @@ namespace Sailor::RHI
 			}
 		}
 
+		struct Metrics
+		{
+			float m_coverage;
+			float m_distance;
+		};
+
+		SAILOR_API Metrics Measure(const Math::AABB& bounds, const glm::vec3& position,
+			const glm::mat4& view, const glm::mat4& projection) const;
+		uint32_t Resolve(Metrics metrics, uint32_t numAvailableLods) const
+		{
+			return Resolve(metrics.m_coverage, metrics.m_distance, numAvailableLods);
+		}
 		SAILOR_API uint32_t Resolve(float screenCoverage, uint32_t numAvailableLods) const;
 		SAILOR_API uint32_t Resolve(
 			float screenCoverage,

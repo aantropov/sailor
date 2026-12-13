@@ -928,17 +928,14 @@ void RHISceneViewSnapshot::PrepareLods(const glm::mat4& viewMatrix, const glm::m
 				return *existing;
 			}
 			const auto& policy = source->m_lodPolicy;
-			const float coverage = policy.m_cameraDistanceThresholds.IsEmpty() ?
-				CalculateScreenCoverage(proxy.GetWorldBounds(), viewMatrix, projectionMatrix) : 1.0f;
-			const float cameraDistance = glm::distance(cameraPosition,
-				glm::clamp(cameraPosition, proxy.GetWorldBounds().m_min, proxy.GetWorldBounds().m_max));
-			auto selectMesh = [&](const RHIMeshPtr& mesh, float meshCoverage, float distance, int32_t instanceBias)
+			const auto metrics = policy.Measure(proxy.GetWorldBounds(), cameraPosition, viewMatrix, projectionMatrix);
+			auto selectMesh = [&](const RHIMeshPtr& mesh, RHILodPolicy::Metrics values, int32_t instanceBias)
 				{
 					if (!mesh || mesh->GetNumLods() <= 1u)
 					{
 						return mesh;
 					}
-					uint32_t lod = policy.Resolve(meshCoverage, distance, mesh->GetNumLods());
+					uint32_t lod = policy.Resolve(values, mesh->GetNumLods());
 					if (instanceBias != 0)
 					{
 						lod = Settings::ApplyLodBias(lod, mesh->GetNumLods(),
@@ -956,7 +953,7 @@ void RHISceneViewSnapshot::PrepareLods(const glm::mat4& viewMatrix, const glm::m
 			offsets.m_main = static_cast<uint32_t>(m_lodMeshes.Num());
 			for (const auto& mesh : source->m_meshes)
 			{
-				m_lodMeshes.Add(selectMesh(mesh, coverage, cameraDistance, 0));
+				m_lodMeshes.Add(selectMesh(mesh, metrics, 0));
 			}
 			offsets.m_shadow = static_cast<uint32_t>(m_lodMeshes.Num());
 			if (source->m_shadowCaster)
@@ -976,7 +973,7 @@ void RHISceneViewSnapshot::PrepareLods(const glm::mat4& viewMatrix, const glm::m
 					}
 					if (!bSelected)
 					{
-						selected = selectMesh(shadowMesh.m_mesh, coverage, cameraDistance, 0);
+						selected = selectMesh(shadowMesh.m_mesh, metrics, 0);
 					}
 					m_lodMeshes.Add(std::move(selected));
 				}
@@ -997,11 +994,8 @@ void RHISceneViewSnapshot::PrepareLods(const glm::mat4& viewMatrix, const glm::m
 						}
 						Math::AABB bounds = mesh->m_bounds;
 						bounds.Apply(proxy.ResolveInstancedMeshWorldMatrix(group, instanceIndex, meshIndex));
-						const float instanceCoverage = policy.m_cameraDistanceThresholds.IsEmpty() ?
-							CalculateScreenCoverage(bounds, viewMatrix, projectionMatrix) : 1.0f;
-						const float distance = glm::distance(cameraPosition,
-							glm::clamp(cameraPosition, bounds.m_min, bounds.m_max));
-						m_lodMeshes.Add(selectMesh(mesh, instanceCoverage, distance,
+						const auto instance = policy.Measure(bounds, cameraPosition, viewMatrix, projectionMatrix);
+						m_lodMeshes.Add(selectMesh(mesh, instance,
 							ResolveInstanceLodBias(group, instanceIndex)));
 					}
 				}

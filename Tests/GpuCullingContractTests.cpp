@@ -1852,6 +1852,17 @@ renderTargets:
 				"every shadow projection must read the camera snapshot's shared per-instance mesh selection");
 		}
 
+		// The near instance barely clips the right edge after a pan. The camera
+		// stays in place and the projected size of the object has not changed.
+		const auto edgeView = glm::rotate(view, glm::radians(45.0f), glm::vec3(0, 1, 0));
+		const float edgeCoverage = RHI::CalculateScreenCoverage(nearBounds, edgeView, projection);
+		Require(edgeCoverage > 0.0f && edgeCoverage < resource->m_proxy.m_lodPolicy.m_screenCoverageThresholds[0],
+			"the fixture must cross a screen coverage threshold while remaining visible");
+		snapshot.PrepareLods(edgeView, projection);
+		Require(snapshot.ResolveInstancedMesh(snapshot.m_proxies[0], 0u, 0u, 0u) == baseMesh &&
+			snapshot.ResolveInstancedMesh(snapshot.m_shadowMapsToUpdate[0].m_meshList[0], 0u, 0u, 0u) == baseMesh,
+			"panning over a screen edge must retain the detail level in depth, color and shadows");
+
 		auto biasedProxy = resource->m_proxy;
 		biasedProxy.m_instancedGroups[0].m_instanceLodBiases = { 1, -1 };
 		auto biasedResource = RHI::RHISceneProxyResourcePtr::Make(std::move(biasedProxy));

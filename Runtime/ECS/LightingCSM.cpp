@@ -163,21 +163,13 @@ bool CSMLightState::HasMatchingShadowLods(
 			continue;
 		}
 		const auto& bounds = caster.GetWorldBounds();
-		const bool bUsesCoverage = policy.m_cameraDistanceThresholds.IsEmpty();
-		const float previousCoverage = bUsesCoverage ?
-			RHI::CalculateScreenCoverage(bounds, m_lodView, m_lodProjection) : 1.0f;
-		const float coverage = bUsesCoverage ?
-			RHI::CalculateScreenCoverage(bounds, view, projection) : 1.0f;
-		const float previousDistance = bUsesCoverage ? 0.0f :
-			glm::distance(m_lodPosition, glm::clamp(m_lodPosition, bounds.m_min, bounds.m_max));
-		const float distance = bUsesCoverage ? 0.0f :
-			glm::distance(position, glm::clamp(position, bounds.m_min, bounds.m_max));
+		const auto previous = policy.Measure(bounds, m_lodPosition, m_lodView, m_lodProjection);
+		const auto current = policy.Measure(bounds, position, view, projection);
 
 		for (const auto& mesh : caster.GetSource()->m_meshes)
 		{
 			const uint32_t count = mesh.m_mesh ? mesh.m_mesh->GetNumLods() : 0u;
-			if (count > 1u && policy.Resolve(previousCoverage, previousDistance, count) !=
-				policy.Resolve(coverage, distance, count))
+			if (count > 1u && policy.Resolve(previous, count) != policy.Resolve(current, count))
 			{
 				return false;
 			}
