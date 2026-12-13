@@ -30,9 +30,16 @@ REFL_AUTO(
 )
 
 REFL_AUTO(
+	type(Sailor::Settings::GraphicsExtent),
+	field(m_width),
+	field(m_height)
+)
+
+REFL_AUTO(
 	type(Sailor::Settings::GraphicsQualityProfile),
 	field(m_contactShadows, Sailor::Attributes::YamlOptional{}),
 	field(m_resolutionFactor),
+	field(m_maxResolution, Sailor::Attributes::YamlOptional{}),
 	field(m_fpsCap),
 	field(m_msaaSamples),
 	field(m_shadowQuality),

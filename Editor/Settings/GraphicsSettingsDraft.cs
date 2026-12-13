@@ -40,6 +40,8 @@ public sealed record ContactShadowDraft(
 
 public sealed record GraphicsQualityPresetDraft(
     string ResolutionFactor,
+    string MaxWidth,
+    string MaxHeight,
     string FpsCap,
     int MsaaSamples,
     GraphicsShadowQuality ShadowQuality,
@@ -63,6 +65,8 @@ public sealed record GraphicsQualityPresetDraft(
         GraphicsQualityPresetSettings settings)
         => new(
             FormatDouble(settings.ResolutionFactor),
+            settings.MaxResolution.Width.ToString(CultureInfo.InvariantCulture),
+            settings.MaxResolution.Height.ToString(CultureInfo.InvariantCulture),
             settings.FpsCap.ToString(CultureInfo.InvariantCulture),
             settings.MsaaSamples,
             settings.ShadowQuality,
@@ -102,6 +106,8 @@ public sealed record GraphicsQualityPresetDraft(
             "Resolution factor",
             issues,
             out var resolutionFactor);
+        valid &= TryParseInt(MaxWidth, $"{path}.maxResolution.width", "Maximum width", issues, out var maxWidth);
+        valid &= TryParseInt(MaxHeight, $"{path}.maxResolution.height", "Maximum height", issues, out var maxHeight);
         valid &= TryParseInt(
             FpsCap,
             $"{path}.fpsCap",
@@ -183,6 +189,7 @@ public sealed record GraphicsQualityPresetDraft(
         settings = new GraphicsQualityPresetSettings
         {
             ResolutionFactor = resolutionFactor,
+            MaxResolution = new GraphicsResolution(maxWidth, maxHeight),
             FpsCap = fpsCap,
             MsaaSamples = MsaaSamples,
             ShadowQuality = ShadowQuality,

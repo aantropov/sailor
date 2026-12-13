@@ -934,6 +934,8 @@ public sealed class SettingsPanelView : ContentView
 
         readonly Action _changed;
         readonly Entry _resolutionFactor;
+        readonly Entry _maxWidth;
+        readonly Entry _maxHeight;
         readonly Entry _fpsCap;
         readonly Picker _msaaSamples;
         readonly Picker _shadowQuality;
@@ -976,6 +978,10 @@ public sealed class SettingsPanelView : ContentView
             Quality = quality;
             _changed = changed;
             _resolutionFactor = CreateEntry(draft.ResolutionFactor);
+            _maxWidth = CreateEntry(draft.MaxWidth);
+            _maxHeight = CreateEntry(draft.MaxHeight);
+            SemanticProperties.SetDescription(_maxWidth, "Maximum render width in pixels");
+            SemanticProperties.SetDescription(_maxHeight, "Maximum render height in pixels");
             _fpsCap = CreateEntry(draft.FpsCap);
             _msaaSamples = CreatePicker(
                 new object[] { 1, 2, 4, 8 },
@@ -1064,6 +1070,8 @@ public sealed class SettingsPanelView : ContentView
         public GraphicsQualityPresetDraft CaptureDraft()
             => new(
                 _resolutionFactor.Text ?? string.Empty,
+                _maxWidth.Text ?? string.Empty,
+                _maxHeight.Text ?? string.Empty,
                 _fpsCap.Text ?? string.Empty,
                 _msaaSamples.SelectedItem is int msaa ? msaa : 0,
                 _shadowQuality.SelectedItem is PickerOption<GraphicsShadowQuality> shadow
@@ -1104,12 +1112,26 @@ public sealed class SettingsPanelView : ContentView
 
         public View CreateView(bool initiallyExpanded, bool isActive)
         {
+            var limit = new Grid
+            {
+                ColumnDefinitions =
+                {
+                    new ColumnDefinition(GridLength.Star),
+                    new ColumnDefinition(GridLength.Auto),
+                    new ColumnDefinition(GridLength.Star)
+                },
+                ColumnSpacing = 4
+            };
+            limit.Add(_maxWidth, 0, 0);
+            limit.Add(new Label { Text = "×", FontSize = 11, VerticalTextAlignment = TextAlignment.Center }, 1, 0);
+            limit.Add(_maxHeight, 2, 0);
             var fields = new VerticalStackLayout
             {
                 Spacing = 1,
                 Children =
                 {
                     CreatePresetField("Resolution Factor", "0.25–2.0", _resolutionFactor),
+                    CreatePresetField("Max Resolution", "3D width × height in pixels. Use 0 × 0 for no limit.", limit),
                     CreatePresetField("FPS Cap", "Maximum CPU frames per second, 1–1000", _fpsCap),
                     CreatePresetField("MSAA", "Supported sample count", _msaaSamples),
                     CreatePresetField("Shadow Quality Cap", "Global cap over authored light quality", _shadowQuality),

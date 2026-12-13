@@ -584,6 +584,7 @@ FrameGraphPtr Renderer::ResolveCameraGraph(WorldPtr world, const CameraData& cam
 
 	uint32_t actualMsaa = static_cast<uint32_t>(m_msaaSamples);
 
+	const float resolutionFactor = profile.GetResolutionFactor(outputExtent);
 	// Check if cache hit
 	if (pEntry)
 	{
@@ -591,7 +592,7 @@ FrameGraphPtr Renderer::ResolveCameraGraph(WorldPtr world, const CameraData& cam
 		bool bTargetChanged = (pEntry->m_target != targetTexture) || (pEntry->m_targetRevision != targetRevision);
 		bool bExtentChanged = (pEntry->m_outputExtent.m_width != outputExtent.m_width) || (pEntry->m_outputExtent.m_height != outputExtent.m_height);
 		bool bQualityChanged = (pEntry->m_resolvedQuality != resolvedQuality);
-		bool bFactorChanged = (pEntry->m_resolutionFactor != profile.m_resolutionFactor);
+		bool bFactorChanged = (pEntry->m_resolutionFactor != resolutionFactor);
 		bool bMsaaChanged = (pEntry->m_msaaSamples != actualMsaa);
 
 		if (!bConfigChanged && !bTargetChanged && !bExtentChanged && !bQualityChanged && !bFactorChanged && !bMsaaChanged)
@@ -651,7 +652,7 @@ FrameGraphPtr Renderer::ResolveCameraGraph(WorldPtr world, const CameraData& cam
 	pEntry->m_configRevision = configRevision;
 	pEntry->m_targetRevision = targetRevision;
 	pEntry->m_resolvedQuality = resolvedQuality;
-	pEntry->m_resolutionFactor = profile.m_resolutionFactor;
+	pEntry->m_resolutionFactor = resolutionFactor;
 	pEntry->m_outputExtent = outputExtent;
 	pEntry->m_msaaSamples = actualMsaa;
 	pEntry->m_lastSeenEpoch = epoch;

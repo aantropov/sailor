@@ -325,7 +325,7 @@ bool FrameGraphImporter::Instantiate(FileId uid, FrameGraphPtr& outFrameGraph)
 
 bool FrameGraphImporter::Instantiate(FileId uid, FrameGraphPtr& outFrameGraph, const Settings::GraphicsExtent& outputExtent, Settings::EGraphicsQuality quality, const Settings::GraphicsQualityProfile& profile)
 {
-	if (auto pFrameGraphAsset = LoadFrameGraphAsset(uid, &outputExtent, profile.m_resolutionFactor))
+	if (auto pFrameGraphAsset = LoadFrameGraphAsset(uid, &outputExtent, profile.GetResolutionFactor(outputExtent)))
 	{
 		if (FrameGraphPtr pFrameGraph = BuildFrameGraph(uid, pFrameGraphAsset))
 		{

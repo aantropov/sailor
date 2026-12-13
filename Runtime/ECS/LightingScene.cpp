@@ -31,10 +31,9 @@ void LightingECS::FillLightingData(RHI::RHISceneViewPtr& sceneView, uint32_t sha
 	m_shadows.m_writableLocalAtlases.reset();
 	uint32_t numCsmSnapshots = 0u;
 	const glm::ivec2 viewportExtent = App::GetMainWindow()->GetRenderArea();
-	const Settings::GraphicsExtent renderExtent =
-		Settings::ResolveRenderDimensions(static_cast<uint32_t>((std::max)(viewportExtent.x, 1)),
-			static_cast<uint32_t>((std::max)(viewportExtent.y, 1)),
-			App::GetActiveGraphicsSettings().m_resolutionFactor);
+	const auto renderExtent = App::GetActiveGraphicsSettings().GetRenderExtent({
+		static_cast<uint32_t>((std::max)(viewportExtent.x, 1)),
+		static_cast<uint32_t>((std::max)(viewportExtent.y, 1)) });
 	const uint32_t cascadeCount = (std::clamp)(
 		App::GetActiveGraphicsSettings().m_shadowCascadeCount, 1u, NumCascades);
 	const size_t numCameras = sceneView->m_cameraTransforms.Num();

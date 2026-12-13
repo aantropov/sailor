@@ -532,6 +532,14 @@ vec4:
 		graph->SetCameraQuality(Settings::EGraphicsQuality::Low, profileFull);
 
 		Require(graph->GetSceneRenderExtent() == glm::ivec2(96, 64), "Explicit extent 96x64 @ 1.0 should be 96x64");
+
+		profileFull.m_maxResolution = { 80u, 48u };
+		graph->SetCameraQuality(Settings::EGraphicsQuality::Low, profileFull);
+		Require(graph->GetSceneRenderExtent() == glm::ivec2(72, 48), "The cap must preserve the camera aspect ratio");
+		const auto scale = profileFull.GetResolutionFactor(extent96x64);
+		Require(FrameGraphAsset::RenderTarget::ParseUintValue("RenderWidth", extent96x64, scale) == 72u &&
+			FrameGraphAsset::RenderTarget::ParseUintValue("ViewportWidth", extent96x64, scale) == 96u,
+			"the cap scales the scene independently of the presentation viewport");
 	}
 }
 

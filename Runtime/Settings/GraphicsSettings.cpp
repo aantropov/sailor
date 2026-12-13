@@ -136,6 +136,23 @@ Sailor::Settings::GraphicsSettings::GraphicsSettings()
 	veryLow.m_runtimeGIProbes.m_maxPublicationsPerSecond = 2.0f;
 }
 
+float Sailor::Settings::GraphicsQualityProfile::GetResolutionFactor(GraphicsExtent output) const noexcept
+{
+	if (m_maxResolution.m_width == 0u || m_maxResolution.m_height == 0u)
+	{
+		return m_resolutionFactor;
+	}
+
+	return (std::min)({ m_resolutionFactor,
+		static_cast<float>(m_maxResolution.m_width) / (std::max)(output.m_width, 1u),
+		static_cast<float>(m_maxResolution.m_height) / (std::max)(output.m_height, 1u) });
+}
+
+Sailor::Settings::GraphicsExtent Sailor::Settings::GraphicsQualityProfile::GetRenderExtent(GraphicsExtent output) const noexcept
+{
+	return ResolveRenderDimensions(output.m_width, output.m_height, GetResolutionFactor(output));
+}
+
 float Sailor::Settings::GraphicsQualityProfile::GetShadowDistance() const noexcept
 {
 	return (std::max)(m_shadowDistance, m_distantShadowDistance);

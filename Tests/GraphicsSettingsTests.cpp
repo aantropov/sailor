@@ -26,7 +26,8 @@ namespace
 	{
 		const auto values = [](const GraphicsQualityProfile& p)
 		{
-			return std::tie(p.m_resolutionFactor, p.m_fpsCap, p.m_msaaSamples, p.m_shadowQuality,
+			return std::tie(p.m_resolutionFactor, p.m_maxResolution.m_width, p.m_maxResolution.m_height,
+				p.m_fpsCap, p.m_msaaSamples, p.m_shadowQuality,
 				p.m_shadowBias, p.m_shadowDistance, p.m_distantShadowDistance, p.m_shadowCascadeCount, p.m_shadowCascadeResolutions,
 				p.m_bSupportSoftShadows, p.m_cloudsResolutionMultiplier, p.m_bCloudsDithering,
 				p.m_skyResolution, p.m_vegetationInstanceBudget, p.m_lodBias, p.m_bEnableGlobalIllumination,
@@ -205,6 +206,39 @@ graphics:
 			Require(parsed.m_status == EGraphicsSettingsLoadStatus::Invalid &&
 				parsed.m_diagnostic.find("contactShadows.") != std::string::npos,
 				"invalid contact shadow settings must identify the trace parameter");
+		}
+	}
+
+	void TestMaxResolution()
+	{
+		auto document = ProjectDocument();
+		auto high = document["graphics"]["presets"]["High"];
+		high["maxResolution"] = YAML::Load("{width: 1920, height: 1080}");
+		const auto parsed = ParseProjectGraphicsSettings(YAML::Dump(document));
+		Require(parsed.IsLoaded(), parsed.m_diagnostic);
+		auto profile = parsed.m_settings.GetProfile(EGraphicsQuality::High);
+		const auto requireExtent = [&](GraphicsExtent output, GraphicsExtent expected)
+		{
+			const auto render = profile.GetRenderExtent(output);
+			Require(render.m_width == expected.m_width && render.m_height == expected.m_height,
+				"the scene should fit both limits and retain the output aspect ratio");
+		};
+		requireExtent({ 1280, 720 }, { 1280, 720 });
+		requireExtent({ 3840, 2160 }, { 1920, 1080 });
+		requireExtent({ 3440, 1440 }, { 1920, 804 });
+		requireExtent({ 1200, 1800 }, { 720, 1080 });
+		requireExtent({ 3024, 1760 }, { 1856, 1080 });
+		profile.m_resolutionFactor = 0.5f;
+		requireExtent({ 2560, 1440 }, { 1280, 720 });
+		profile.m_maxResolution = { 0, 0 };
+		requireExtent({ 5120, 2880 }, { 2560, 1440 });
+
+		for (const auto invalid : { "{width: 1920}", "{width: 0, height: 1080}", "{width: -1, height: 1}", "1080" })
+		{
+			high["maxResolution"] = YAML::Load(invalid);
+			const auto bad = ParseProjectGraphicsSettings(YAML::Dump(document));
+			Require(!bad.IsLoaded() && bad.m_diagnostic.find("maxResolution") != std::string::npos,
+				"a malformed or partial cap must identify maxResolution");
 		}
 	}
 
@@ -558,6 +592,7 @@ int main(int argc, char** argv)
 	try
 	{
 		TestPresets();
+		TestMaxResolution();
 		TestFramesInFlight();
 		TestContactShadows();
 		TestBorrowedSourceNames();

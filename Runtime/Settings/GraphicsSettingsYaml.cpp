@@ -39,6 +39,9 @@ namespace
 	{
 		RequireSetting(profile.m_resolutionFactor >= 0.25f && profile.m_resolutionFactor <= 2.0f,
 			"resolutionFactor", "must be in the range [0.25, 2.0]");
+		const auto limit = profile.m_maxResolution;
+		RequireSetting((limit.m_width == 0u) == (limit.m_height == 0u),
+			"maxResolution", "width and height must both be positive or both be zero");
 		RequireSetting(profile.m_fpsCap >= 1u && profile.m_fpsCap <= 1000u, "fpsCap", "must be in the range [1, 1000]");
 		RequireSetting(profile.m_msaaSamples == 1u || profile.m_msaaSamples == 2u ||
 			profile.m_msaaSamples == 4u || profile.m_msaaSamples == 8u, "msaaSamples", "must be 1, 2, 4 or 8");
@@ -222,6 +225,7 @@ YAML::Node YAML::convert<GraphicsQualityProfile>::encode(const GraphicsQualityPr
 
 bool YAML::convert<GraphicsQualityProfile>::decode(const Node& node, GraphicsQualityProfile& profile)
 {
+	profile.m_maxResolution = { 0u, 0u };
 	profile.m_distantShadowDistance = 0.0f;
 	DeserializeReflected(node, profile);
 	RequireSetting(profile.m_shadowCascadeCount >= 1u && profile.m_shadowCascadeCount <= MaxShadowCascades,

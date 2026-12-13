@@ -500,22 +500,16 @@ glm::ivec2 RHIFrameGraph::GetSceneRenderExtent()
 
 	if (m_cameraOutputExtent.m_width > 0u && m_cameraOutputExtent.m_height > 0u)
 	{
-		const Settings::GraphicsExtent resolved =
-			Settings::ResolveRenderDimensions(
-				m_cameraOutputExtent.m_width,
-				m_cameraOutputExtent.m_height,
-				m_cameraQualityProfile.m_resolutionFactor);
+		const auto resolved = m_cameraQualityProfile.GetRenderExtent(m_cameraOutputExtent);
 		return glm::ivec2(
 			static_cast<int32_t>(resolved.m_width),
 			static_cast<int32_t>(resolved.m_height));
 	}
 
 	const glm::ivec2 viewportExtent = App::GetMainWindow()->GetRenderArea();
-	const Settings::GraphicsExtent fallbackExtent =
-		Settings::ResolveRenderDimensions(
-			static_cast<uint32_t>((std::max)(viewportExtent.x, 1)),
-			static_cast<uint32_t>((std::max)(viewportExtent.y, 1)),
-			App::GetActiveGraphicsSettings().m_resolutionFactor);
+	const auto fallbackExtent = App::GetActiveGraphicsSettings().GetRenderExtent({
+		static_cast<uint32_t>((std::max)(viewportExtent.x, 1)),
+		static_cast<uint32_t>((std::max)(viewportExtent.y, 1)) });
 	return glm::ivec2(
 		static_cast<int32_t>(fallbackExtent.m_width),
 		static_cast<int32_t>(fallbackExtent.m_height));

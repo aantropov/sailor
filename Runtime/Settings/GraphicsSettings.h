@@ -106,6 +106,7 @@ namespace Sailor::Settings
 	struct SAILOR_SHARED_API GraphicsQualityProfile final
 	{
 		float m_resolutionFactor = 1.0f;
+		GraphicsExtent m_maxResolution{ 0u, 0u };
 		uint32_t m_fpsCap = 120u;
 		uint32_t m_msaaSamples = 1u;
 		ELightShadowQuality m_shadowQuality = ELightShadowQuality::Medium;
@@ -132,6 +133,8 @@ namespace Sailor::Settings
 		uint32_t m_maxGiProbeStatesPerSnapshot = 3u;
 		RuntimeGIProbesQualitySettings m_runtimeGIProbes{};
 
+		float GetResolutionFactor(GraphicsExtent output) const noexcept;
+		GraphicsExtent GetRenderExtent(GraphicsExtent output) const noexcept;
 		float GetShadowDistance() const noexcept;
 		bool IsShadowCascadeActive(uint32_t cascadeIndex) const noexcept;
 		uint32_t GetShadowCascadeResolution(uint32_t cascadeIndex) const noexcept;
