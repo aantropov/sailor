@@ -30,6 +30,8 @@ glslFragment: |
   #ifdef TINT
     // Emissive reference in the same HDR range as the outdoor sky.
     color = material.instance[index].tint.rgba * vec4(15000.0, 15000.0, 15000.0, 1.0);
+    // Exercise large float literals in the translated shader on WebKit.
+    color = min(color, vec4(1e20));
     // Nearest + Repeat reads (0, 2) of DitherPattern.png. The sRGB value
     // 15/255 becomes 0.00478 in linear space. Green flags an incorrect binding.
     const uint base = ResolveTextureSamplerIndex(material.instance[index].baseColorSampler);

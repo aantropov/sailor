@@ -363,8 +363,10 @@ function compile(glslc, naga, source, stage, layout, limits, coverage = false) {
     // The material index is constant for a whole WebGPU draw. WGSL cannot
     // infer this from a flat varying when a texture is sampled conditionally.
     const diagnostic = stage === "frag" && slots.size ? "diagnostic(off, derivative_uniformity);\n" : "";
-    // Naga's decimal spelling of FLT_MAX rounds above WebGPU's finite range.
-    const code = diagnostic + result.wgsl.replace(/\b340282350000000000000000000000000000000f\b/g, "0x1.fffffep+127f");
+    // Safari 26 parses long integer parts before the f suffix. Use exponents
+    // for large decimals and an exact hexadecimal literal for FLT_MAX.
+    const code = diagnostic + result.wgsl.replace(/(?<![\w.])(\d{19,})f\b/g, (_, digits) =>
+        digits === "340282350000000000000000000000000000000" ? "0x1.fffffep+127f" : Number(digits).toExponential() + "f");
     const module = naga.parseWgsl(code);
     try
     {
