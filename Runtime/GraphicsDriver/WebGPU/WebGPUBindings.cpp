@@ -326,19 +326,27 @@ void WebGPUGraphicsDriver::SetMaterialParameter(RHICommandListPtr cmd, RHIShader
 void WebGPUGraphicsDriver::PushConstants(RHICommandListPtr cmd, RHIMaterialPtr material, size_t size, const void* ptr)
 {
 	auto& cache = *m_pipelines;
-	const size_t bytes = (size + 15) & ~size_t(15);
-	if (cache.nextUniform == cache.uniforms.Num())
+	// Shadow batches in the same view push the same light matrix. A queued
+	// draw keeps its buffer, so share identical values and advance only on change.
+	if (!cache.nextUniform || cache.lastConstants.Num() != size ||
+		std::memcmp(cache.lastConstants.GetData(), ptr, size) != 0)
 	{
-		cache.uniforms.Add({});
+		const size_t bytes = (size + 15) & ~size_t(15);
+		if (cache.nextUniform == cache.uniforms.Num())
+		{
+			cache.uniforms.Add({});
+		}
+		auto& slot = cache.uniforms[cache.nextUniform++];
+		if (!slot || slot->GetSize() < bytes)
+		{
+			slot = CreateBuffer(bytes, UniformBuffer_Bit, DeviceLocal);
+		}
+		UpdateBuffer(cmd, slot, ptr, size, 0);
+		cache.lastConstants.Resize(size);
+		std::memcpy(cache.lastConstants.GetData(), ptr, size);
 	}
-	auto& slot = cache.uniforms[cache.nextUniform++];
-	if (!slot || slot->GetSize() < bytes)
-	{
-		slot = CreateBuffer(bytes, UniformBuffer_Bit, DeviceLocal);
-	}
-	UpdateBuffer(cmd, slot, ptr, size, 0);
 	auto& list = List(cmd);
-	list.constants = slot;
+	list.constants = cache.uniforms[cache.nextUniform - 1];
 	list.changedSources |= 1u;
 	list.dirty = true;
 }

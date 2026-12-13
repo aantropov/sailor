@@ -97,6 +97,7 @@ namespace Sailor::GraphicsDriver::WebGPU
 		TMap<uint64_t, CachedGroup> groups;
 		wgpu::Queue queue;
 		TVector<RHIBufferPtr> uniforms;
+		TVector<uint8_t> lastConstants;
 		uint32_t nextUniform = 0;
 		uint64_t frame = 0;
 	};
