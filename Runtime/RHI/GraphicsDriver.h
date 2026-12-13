@@ -117,6 +117,7 @@ namespace Sailor::RHI
 
 		SAILOR_API virtual RHIRenderTargetPtr GetBackBuffer() const = 0;
 		SAILOR_API virtual RHIRenderTargetPtr GetDepthBuffer() const = 0;
+		EFormat GetDepthOnlyFormat() const { return m_depthOnlyFormat; }
 
 		SAILOR_API virtual RHISemaphorePtr CreateWaitSemaphore() = 0;
 		SAILOR_API virtual RHICommandListPtr CreateCommandList(bool bIsSecondary = false, RHI::ECommandListQueue queue = RHI::ECommandListQueue::Graphics) = 0;
@@ -274,6 +275,7 @@ namespace Sailor::RHI
 	protected:
 
 		RHI::RHITexturePtr m_defaultTexture{};
+		EFormat m_depthOnlyFormat = EFormat::UNDEFINED;
 
 		SAILOR_API void TrackPendingCommandList_ThreadSafe(RHIFencePtr handle);
 

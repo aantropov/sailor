@@ -210,7 +210,7 @@ void AssetRegistry::UploadPanoramas()
 		{
 			half[i] = glm::packHalf1x16(rgba[i]);
 		}
-		texture->GetRHI() = RHI::Renderer::GetDriver()->CreateTexture(half.GetData(), half.Num() * sizeof(uint16_t),
+		texture->m_rhiTexture = RHI::Renderer::GetDriver()->CreateTexture(half.GetData(), half.Num() * sizeof(uint16_t),
 			{ texture->GetWidth(), texture->GetHeight(), 1 }, 1, RHI::ETextureType::Texture2D, RHI::EFormat::R16G16B16A16_SFLOAT);
 		texture->SetDecodedData({});
 	}
@@ -251,6 +251,8 @@ AssetInfoPtr AssetRegistry::GetAssetInfoPtr_Internal(std::string_view path) cons
 	const FileId* id = nullptr;
 	return m_fileIds.Find(ContentPath(path), id) ? GetAssetInfoPtr_Internal(*id) : nullptr;
 }
+
+RHI::RHITexturePtr Texture::GetRHI() const { return m_rhiTexture; }
 
 bool Texture::IsReady() const { return m_width > 0 && m_height > 0; }
 bool Material::IsReady() const { return static_cast<bool>(GetFileId()); }

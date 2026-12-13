@@ -2184,8 +2184,10 @@ frame:
 	void TestMaterialBindingCompatibility()
 	{
 		auto& driver = Renderer::GetDriver();
+		const auto& storage = driver.DynamicCast<VulkanGraphicsDriver>()->GetGeneralSsboAllocator();
 		for (uint32_t mode = 0u; mode < 3u; ++mode)
 		{
+			const size_t before = storage->GetOccupiedSpace();
 			std::array<RHIShaderBindingSetPtr, 2u> sets;
 			std::array<VkBuffer, 2u> buffers{};
 			std::array<VkDeviceSize, 2u> offsets{};
@@ -2203,6 +2205,11 @@ frame:
 				sets[index]->m_vulkan.m_descriptorSet->m_descriptors[0]->Apply(write);
 				buffers[index] = write.pBufferInfo->buffer;
 				offsets[index] = write.pBufferInfo->offset;
+			}
+			if (mode != 0u)
+			{
+				Require(storage->GetOccupiedSpace() <= before + sets.size() * 4096u,
+					"small storage bindings must reserve at most 4 KiB per new buffer");
 			}
 			const bool sameDescriptor = buffers[0] == buffers[1] && offsets[0] == offsets[1];
 			Require(sets[0]->IsCompatibleWith(*sets[1]) == sameDescriptor,

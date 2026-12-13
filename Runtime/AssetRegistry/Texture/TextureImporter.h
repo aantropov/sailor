@@ -9,10 +9,12 @@
 #include "Core/Submodule.h"
 #include "Engine/Types.h"
 #include "Memory/SharedPtr.hpp"
+#include "Memory/UniquePtr.hpp"
 #include "Memory/WeakPtr.hpp"
 #include "AssetRegistry/AssetInfo.h"
 #include "AssetRegistry/AssetFactory.h"
 #include "TextureAssetInfo.h"
+#include "TextureStreaming.h"
 #include "RHI/Types.h"
 #include "Engine/Object.h"
 #include "Memory/ObjectPtr.hpp"
@@ -21,6 +23,12 @@
 
 namespace Sailor
 {
+	namespace TextureStreaming
+	{
+		struct Resident;
+		struct Controller;
+	}
+
 	class TextureImporter final : public TSubmodule<TextureImporter>
 #if defined(SAILOR_WEBGPU)
 		, public IAssetFactory
@@ -81,6 +89,8 @@ namespace Sailor
 
 #if defined(SAILOR_WEBGPU)
 		TextureImporter();
+		// The web package manages texture residency outside the native sampler table.
+		static constexpr bool IsStreamingEnabled() { return false; }
 		bool LoadAsset(FileId uid, TObjectPtr<Object>& out, bool bImmediate = true) override;
 		Tasks::TaskPtr<TexturePtr> LoadTexture(FileId uid, TexturePtr& outTexture);
 		static bool CaptureCpuDecodeRequest(const TextureAssetInfo& assetInfo, CpuDecodeRequest& outRequest);
@@ -97,7 +107,13 @@ namespace Sailor
 
 		SAILOR_API bool LoadAsset(FileId uid, TObjectPtr<Object>& out, bool bImmediate = true) override;
 		SAILOR_API bool LoadTexture_Immediate(FileId uid, TexturePtr& outTexture);
-		SAILOR_API Tasks::TaskPtr<TexturePtr> LoadTexture(FileId uid, TexturePtr& outTexture);
+		// Direct consumers require the full image. Material arrays can follow slot replacements.
+		SAILOR_API Tasks::TaskPtr<TexturePtr> LoadTexture(FileId uid, TexturePtr& outTexture, bool bMaterial = false);
+		bool IsStreamingEnabled() const { return bool(m_streaming); }
+		uint64_t GetTextureAssetBytes() const { return m_textureAssetBytes.load(std::memory_order_relaxed); }
+		SAILOR_API void UpdateStreamingDemand(const RHI::RHISceneView& scene);
+		// Main-thread sample. Pinned and streamable images share the texture budget.
+		SAILOR_API TextureStreaming::Stats GetStreamingStats() const;
 		// Shared CPU-only decode for the captured source revision; no GPU texture or sampler slot.
 		SAILOR_API Tasks::TaskPtr<CpuTextureSnapshot> LoadCpuTexture(FileId uid);
 		SAILOR_API static bool DecodeTextureCpu(FileId uid, ByteCode& decodedData,
@@ -136,6 +152,7 @@ namespace Sailor
 			Tasks::TaskPtr<TexturePtr> m_load;
 			Tasks::ITaskPtr m_lastAccess;
 			bool m_bCpuBuffersRequested = false;
+			bool m_bPinned = false;
 			bool operator==(const TextureEntry&) const = default;
 		};
 		TConcurrentMap<FileId, TextureEntry> m_textures;
@@ -150,17 +167,21 @@ namespace Sailor
 		TConcurrentMap<FileId, CpuTextureEntry> m_cpuTextures;
 
 		Memory::ObjectAllocatorPtr m_allocator;
+		TUniquePtr<TextureStreaming::Controller> m_streaming;
+		std::atomic<uint64_t> m_textureAssetBytes{ 0 };
+		void ProcessStreaming();
 
 		using DecodeTextureFunction = bool (*)(const CpuDecodeRequest&, ByteCode&, int32_t&, int32_t&, uint32_t&);
 		DecodeTextureFunction m_decodeTexture = &DecodeTextureCpu;
 
 		Tasks::TaskPtr<TexturePtr> CreateTextureTask(TexturePtr texture, const TextureAssetInfo& assetInfo,
-			bool bCpuOnly, bool bHotReload, const Tasks::ITaskPtr& previous);
+			bool bCpuOnly, bool bHotReload, const Tasks::ITaskPtr& previous, bool bMaterial = false);
 
 		Tasks::TaskPtr<TexturePtr> CreateRenderTextureTask(TexturePtr texture, const TextureAssetInfo& assetInfo,
 			bool bCpuOnly, bool bHotReload, const Tasks::ITaskPtr& previous);
 
 		bool RegisterTextureSamplerBinding(RHI::RHITexturePtr texture, size_t& outIndex);
+		uint64_t ReadTextureSamplers(const uint32_t* indices, TextureSamplerSlotSnapshot* slots, size_t count) const;
 		bool UpdateTextureSamplerBinding(RHI::RHITexturePtr texture, uint32_t index);
 		bool UpdateTextureSamplerBindingLocked(RHI::RHITexturePtr texture, uint32_t index);
 		SAILOR_API bool IsTextureLoaded(FileId uid) const;
@@ -168,6 +189,7 @@ namespace Sailor
 		static bool ImportTexture(const CpuDecodeRequest& request, ByteCode& decodedData,
 			int32_t& width, int32_t& height, uint32_t& mipLevels);
 
+		friend class Texture;
 		friend class TextureImporterTestAccess;
 #endif
 	};
@@ -176,18 +198,23 @@ namespace Sailor
 	{
 	public:
 
-		SAILOR_API Texture(FileId uid) : Object(uid) {}
 #if defined(SAILOR_WEBGPU)
+		SAILOR_API Texture(FileId uid) : Object(uid) {}
 		SAILOR_API Texture(FileId uid, uint32_t index, int32_t width, int32_t height)
 			: Object(uid), m_webIndex(index), m_width(width), m_height(height) {}
 		uint32_t m_webIndex = UINT32_MAX;
 		friend class AssetRegistry;
+#else
+		SAILOR_API Texture(FileId uid);
+		SAILOR_API ~Texture() override;
 #endif
 
 		SAILOR_API virtual bool IsReady() const override;
 
-		SAILOR_API const RHI::RHITexturePtr& GetRHI() const { return m_rhiTexture; }
-		SAILOR_API RHI::RHITexturePtr& GetRHI() { return m_rhiTexture; }
+		SAILOR_API RHI::RHITexturePtr GetRHI() const;
+#if !defined(SAILOR_WEBGPU)
+		bool IsStreamed() const { return m_streamingSlot.load(std::memory_order_acquire) != 0; }
+#endif
 		SAILOR_API const TVector<uint8_t>& GetDecodedData() const
 		{
 			static const TVector<uint8_t> empty;
@@ -208,6 +235,12 @@ namespace Sailor
 		}
 
 		RHI::RHITexturePtr m_rhiTexture;
+#if !defined(SAILOR_WEBGPU)
+		uint64_t m_pinnedBytes = 0;
+		// Streamed resources live in the sampler table. The slot stays stable across mip swaps.
+		std::atomic<uint32_t> m_streamingSlot{ 0 };
+		TSharedPtr<TextureStreaming::Resident> m_residency;
+#endif
 		TSharedPtr<const TVector<uint8_t>> m_decodedData;
 		TextureImporter::CpuDecodeRequest m_cpuSource;
 		std::atomic<bool> m_bCpuDataReady{ false };

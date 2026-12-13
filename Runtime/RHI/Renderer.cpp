@@ -36,6 +36,7 @@
 #include "ECS/AnimationECS.h"
 #include "ECS/PathTracerECS.h"
 #include "Settings/GraphicsSettings.h"
+#include "AssetRegistry/Texture/TextureImporter.h"
 #include "FrameGraph/EditorReadbackNode.h"
 #include "FrameGraph/CPUPathTracerNode.h"
 #endif
@@ -263,12 +264,9 @@ void Renderer::UpdateMemoryStats()
 		return;
 	}
 
-	size_t texturesOccupiedSpace = 0u;
-	const auto& internalMemoryAllocators = VulkanApi::GetInstance()->GetMainDevice()->GetMemoryAllocators();
-	for (const auto& allocator : internalMemoryAllocators)
-	{
-		texturesOccupiedSpace += allocator.m_second->GetOccupiedSpace();
-	}
+	// Device pools include buffers, shadow maps and frame targets. Only the
+	// importer knows the size of the images charged to the texture budget.
+	const auto* textures = App::GetSubmodule<TextureImporter>();
 
 	const auto& materialAllocator = driverInstance->GetMaterialSsboAllocatorIfInitialized();
 	const auto& generalAllocator = driverInstance->GetGeneralSsboAllocatorIfInitialized();
@@ -282,7 +280,7 @@ void Renderer::UpdateMemoryStats()
 	m_stats.m_meshesMemoryUsage.store(
 		meshAllocator ? meshAllocator->GetOccupiedSpace() : 0u,
 		std::memory_order_relaxed);
-	m_stats.m_texturesMemoryUsage.store(texturesOccupiedSpace, std::memory_order_relaxed);
+	m_stats.m_texturesMemoryUsage.store(textures ? textures->GetTextureAssetBytes() : 0, std::memory_order_relaxed);
 #endif
 }
 
@@ -1178,6 +1176,10 @@ void Renderer::CaptureSceneView(FrameSubmission& submission, const Sailor::Frame
 	if (submission.m_reflectionCapture)
 	{
 		submission.m_reflectionCapture->ExtractSnapshots(rhiSceneView);
+	}
+	if (auto* textures = App::GetSubmodule<TextureImporter>())
+	{
+		textures->UpdateStreamingDemand(*rhiSceneView);
 	}
 	for (const auto& pass : submission.m_cameraPasses)
 	{

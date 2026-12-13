@@ -187,7 +187,9 @@ namespace
 			if (!rejected && (!resources->m_perInstanceData ||
 				!resources->m_perInstanceData->m_vulkan.m_descriptorSet ||
 				!resources->m_perInstanceData->m_vulkan.m_descriptorSet->IsCompiled() ||
-				resources->m_perInstanceData->GetShaderBindings().Num() != 5u ||
+				resources->m_perInstanceData->GetShaderBindings().Num() != 7u ||
+				resources->m_perInstanceData->GetOrAddShaderBinding("g_contactShadowDepth"_h)->GetTextureBinding() != driver->GetDefaultTexture() ||
+				!resources->m_perInstanceData->GetOrAddShaderBinding("contactShadows"_h)->IsBind() ||
 				resources->m_perInstanceData->GetOrAddShaderBinding("g_transmissionFramebufferSampler"_h)->GetTextureBinding() != transmission ||
 				resources->m_perInstanceData->GetOrAddShaderBinding("g_sceneDepthSampler"_h)->GetTextureBinding() != sceneDepth ||
 				resources->m_perInstanceData->GetOrAddShaderBinding("g_globalIlluminationProbeCellIndicesSampler"_h)->GetTextureBinding() != cells))

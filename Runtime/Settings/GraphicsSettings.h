@@ -128,6 +128,9 @@ namespace Sailor::Settings
 		bool m_bCloudsDithering = false;
 		uint32_t m_skyResolution = 256u;
 		bool m_bCacheSkyEnvironmentMaps = false;
+		// Zero keeps material textures at full resolution, including in legacy projects.
+		uint32_t m_textureStreamingBudgetMiB = 0u;
+		uint32_t m_textureStreamingHysteresisMiB = 64u;
 		uint32_t m_vegetationInstanceBudget = 8192u;
 		int32_t m_lodBias = 0;
 		bool m_bEnableGlobalIllumination = true;
@@ -138,7 +141,7 @@ namespace Sailor::Settings
 		GraphicsExtent GetRenderExtent(GraphicsExtent output) const noexcept;
 		float GetShadowDistance() const noexcept;
 		bool IsShadowCascadeActive(uint32_t cascadeIndex) const noexcept;
-		uint32_t GetShadowCascadeResolution(uint32_t cascadeIndex) const noexcept;
+		uint32_t GetShadowCascadeResolution(uint32_t cascadeIndex, uint32_t limit = UINT32_MAX) const noexcept;
 	};
 
 	struct SAILOR_SHARED_API GraphicsSettings final

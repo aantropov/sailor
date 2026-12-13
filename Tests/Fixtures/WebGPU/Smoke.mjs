@@ -117,9 +117,11 @@ function publishCamera(scene, original) {
     publish("invalid-sky", /skyResolution/);
     low({ maxResolution: { width: 1920, height: 0 } });
     publish("partial-resolution-limit", /maxResolution/);
-    low({});
+    low({ textureStreamingBudgetMiB: 32 });
     const output = publish("camera");
-    const { graphics } = JSON.parse(readFileSync(join(output, "game.json")));
+    const { graphics, textureBudgetMiB, textureHysteresisMiB } = JSON.parse(readFileSync(join(output, "game.json")));
+    assert.equal(textureBudgetMiB, 32);
+    assert.equal(textureHysteresisMiB, 0);
     assert.deepEqual(graphics.cascades, [1024, 512]);
     assert.equal(graphics.vegetationInstanceBudget, 2048);
     rmSync(settings);

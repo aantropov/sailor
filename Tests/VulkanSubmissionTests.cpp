@@ -271,6 +271,13 @@ namespace Sailor::RHI
 	class RendererSubmissionTestAccess
 	{
 	public:
+		static FrameGraphPtr CameraGraph(Renderer& renderer, WorldPtr world, const CameraData& camera)
+		{
+			RHIRenderTargetPtr output;
+			glm::ivec2 extent{};
+			return renderer.ResolveCameraGraph(world, camera, 0, output, extent);
+		}
+
 		static void LockSceneViews(Renderer& renderer, WorldPtr world)
 		{
 			renderer.m_cachedSceneViews.At_Lock(world);
@@ -3283,13 +3290,11 @@ frame: []
 		auto device = VulkanApi::GetInstance()->GetMainDevice();
 		auto renderer = App::GetSubmodule<Renderer>();
 		auto scheduler = App::GetSubmodule<Tasks::Scheduler>();
-		Require(Tests::WaitForRendererGraph(), "the lighting fixture requires its empty renderer graph");
-		auto observer = TRefPtr<LightingPublicationNode>::Make();
-		renderer->GetFrameGraph()->GetRHI()->GetGraph().Add(observer);
 		for (auto error : { VK_ERROR_OUT_OF_HOST_MEMORY, VK_ERROR_OUT_OF_DEVICE_MEMORY })
 		{
 			auto world = App::GetSubmodule<EngineLoop>()->CreateEmptyWorld("Default shadow initialization",
 				static_cast<uint8_t>(EWorldBehaviourBit::EcsTickable));
+			world->GetGameObjects()[0]->GetComponent<CameraComponent>()->SetEditorRole(true);
 			Sailor::FrameState first(world.GetRawPtr(), 16, {}, { 32, 24 });
 			{
 				SubmitOverride refusal(VulkanSubmissionTestAccess::UploadQueue(*device), error);
@@ -3297,6 +3302,13 @@ frame: []
 				world->Tick(first);
 				Require(nativeSubmitAttempts == before + 1, "world startup must encounter the refused default shadow initialization");
 			}
+			// Prepare the actual camera output before refusing the shadow upload.
+			const auto& cameras = world->GetECS<CameraECS>()->GetActiveCameras();
+			Require(cameras.Num() == 1, "the lighting fixture requires one active camera");
+			auto graph = RendererSubmissionTestAccess::CameraGraph(*renderer, world.GetRawPtr(), cameras[0]);
+			Require(graph.IsValid(), "the lighting fixture requires its empty camera graph");
+			auto observer = TRefPtr<LightingPublicationNode>::Make();
+			graph->GetRHI()->GetGraph().Add(observer);
 			auto push = [&](Sailor::FrameState& frame)
 			{
 				const auto before = observer->frames;
@@ -7156,8 +7168,24 @@ frame: []
 		}
 		Require(driver->BeginGpuFrameTimeQuery(1) && driver->StartGpuTracking(),
 			"GPU timing fixture requires native timestamp queries");
+		// A simultaneous upload records its own commands while the render thread
+		// owns the frame. Neither its barriers nor its timestamps belong to the frame.
+		auto upload = Tasks::CreateTaskWithResult<uint32_t>("Independent RHI recording"_h, [&]()
+			{
+				auto cmd = driver->CreateCommandList(false, ECommandListQueue::Graphics);
+				commands->BeginCommandList(cmd, true);
+				const auto query = commands->BeginGpuTimestamp(cmd, "Outside frame"_h);
+				commands->ImageMemoryBarrier(cmd, driver->GetDefaultTexture(), EImageLayout::TransferSrcOptimal);
+				commands->EndGpuTimestamp(cmd, query);
+				commands->EndCommandList(cmd);
+				cmd->m_vulkan.m_commandBuffer->Reset();
+				return query;
+			}, EThreadType::RHI);
+		upload->Run();
+		upload->Wait();
 		auto command = driver->CreateCommandList(false, ECommandListQueue::Graphics);
 		commands->BeginCommandList(command, true);
+		commands->ImageMemoryBarrier(command, driver->GetDefaultTexture(), EImageLayout::ShaderReadOnlyOptimal);
 		const auto range = driver->BeginGpuFrameTimeRange(command);
 		Require(range != IGraphicsDriver::InvalidGpuFrameTimeRange, "the native frame range must begin");
 		auto& native = command->m_vulkan.m_commandBuffer;
@@ -7172,7 +7200,14 @@ frame: []
 		native->MemoryBarrier(VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
 		driver->EndGpuFrameTimeRange(command, range);
 		commands->EndCommandList(command);
-		driver->FinishGpuTracking();
+		const auto frame = driver->FinishGpuTracking();
+		const auto barrier = frame.m_barriers.Find(driver->GetDefaultTexture());
+		Require(barrier != frame.m_barriers.end() &&
+			barrier->m_second->ContainsKey(EImageLayout::ShaderReadOnlyOptimal) &&
+			!barrier->m_second->ContainsKey(EImageLayout::TransferSrcOptimal),
+			"an independent RHI command must not change the frame's image barrier statistics");
+		Require(upload->GetResult() == InvalidGpuTimestampQuery,
+			"an independent RHI command must not reserve a frame timestamp");
 		driver->EndGpuFrameTimeQuery();
 		Require(driver->SubmitCommandList_Immediate(command), "the measured copies must finish on the GPU");
 		driver->CommitGpuFrameTimeQuery();

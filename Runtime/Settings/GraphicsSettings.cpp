@@ -165,9 +165,9 @@ bool Sailor::Settings::GraphicsQualityProfile::IsShadowCascadeActive(
 }
 
 uint32_t Sailor::Settings::GraphicsQualityProfile::GetShadowCascadeResolution(
-	uint32_t cascadeIndex) const noexcept
+	uint32_t cascadeIndex, uint32_t limit) const noexcept
 {
-	return IsShadowCascadeActive(cascadeIndex) ? m_shadowCascadeResolutions[cascadeIndex] : 0u;
+	return IsShadowCascadeActive(cascadeIndex) ? (std::min)(m_shadowCascadeResolutions[cascadeIndex], limit) : 0u;
 }
 
 const Sailor::Settings::GraphicsQualityProfile& Sailor::Settings::GraphicsSettings::GetProfile(

@@ -177,6 +177,8 @@ namespace Sailor::Math
 		SAILOR_API Frustum(const glm::mat4& projectionViewMatrix) : m_corners(8) { ExtractFrustumPlanes(projectionViewMatrix); }
 
 		SAILOR_API __forceinline bool OverlapsAABB(const AABB& aabb) const;
+		// Conservative overlap of a box swept along a ray, including the starting box.
+		SAILOR_API bool OverlapsSweptAABB(const AABB& bounds, const glm::vec3& direction) const;
 		SAILOR_API __forceinline bool OverlapsSphere(const Sphere& sphere) const;
 
 		// Batch overlap queries return 0 for overlap, 1 for a culled object.

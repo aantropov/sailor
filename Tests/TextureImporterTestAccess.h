@@ -1,5 +1,6 @@
 #pragma once
 #include "AssetRegistry/Texture/TextureImporter.h"
+#include "AssetRegistry/Texture/TextureStreamingInternal.h"
 #include <utility>
 
 namespace Sailor
@@ -7,6 +8,12 @@ namespace Sailor
 	class TextureImporterTestAccess
 	{
 	public:
+		static TUniquePtr<TextureStreaming::Controller> ExchangeStreaming(TextureImporter& importer,
+			TUniquePtr<TextureStreaming::Controller> controller)
+		{
+			return std::exchange(importer.m_streaming, std::move(controller));
+		}
+
 		static bool RegisterSampler(TextureImporter& importer, RHI::RHITexturePtr texture, size_t& index)
 		{
 			return importer.RegisterTextureSamplerBinding(std::move(texture), index);

@@ -72,7 +72,10 @@ namespace
 		// Fill partial game presets from the same defaults as a desktop build,
 		// then apply the engine's scalar, contact-shadow and cascade checks.
 		using Preset = YAML::convert<Settings::GraphicsQualityProfile>;
-		auto values = Preset::encode(Settings::GraphicsSettings().GetProfile(*quality));
+		profile = Settings::GraphicsSettings().GetProfile(*quality);
+		auto values = Preset::encode(profile);
+		// The shared decoder derives an omitted hysteresis from the texture budget.
+		values.remove("textureStreamingHysteresisMiB");
 		for (const auto& entry : scene["graphics"])
 		{
 			const auto& name = entry.first.Scalar();

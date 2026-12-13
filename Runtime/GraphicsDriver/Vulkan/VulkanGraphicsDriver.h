@@ -477,7 +477,9 @@ namespace Sailor::GraphicsDriver::Vulkan
 		RHI::RHIRenderTargetPtr m_depthStencilBuffer;
 		ShaderSetPtr m_pEquirect2Cubemap;
 
-		bool m_bIsTrackingGpu = false;
+		// Only the frame recorder owns the barrier map and timestamp slots.
+		// Other threads may record unrelated uploads on the same driver.
+		inline static thread_local const VulkanGraphicsDriver* s_gpuTrackingDriver = nullptr;
 		RHI::GpuStats m_lastFrameGpuStats{};
 		void PollGpuFrameTimeQueries();
 		void PublishGpuTimingResult(uint32_t slot, bool bValid, float milliseconds, TVector<RHI::GpuTiming> timings);

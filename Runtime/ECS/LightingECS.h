@@ -56,6 +56,8 @@ namespace Sailor
 		uint64_t m_sceneRevision = 0;
 		uint64_t m_animationRevision = 0;
 		uint64_t m_resourceRevision = 0;
+		// Shadow-only streaming demand. Changing the resident mip does not change the cached map.
+		TVector<uint32_t> m_textureSamplers;
 		size_t m_lodCameraRevision = 0u;
 		glm::mat4 m_lodView{};
 		glm::mat4 m_lodProjection{};
@@ -70,6 +72,7 @@ namespace Sailor
 		RHI::RHISubmissionCompletionTokenPtr m_submissionToken{};
 		RHI::RHISubmissionCompletionTokenPtr m_payloadCompletionToken{};
 
+		SAILOR_API void CaptureTextureSamplers(const TVector<RHI::RHIVisibleShadowCaster>& casters);
 		SAILOR_API bool CanReuse(
 			uint32_t componentIndex,
 			RHI::EShadowType shadowType,
@@ -281,6 +284,7 @@ namespace Sailor
 			uint32_t count,
 			uint32_t resolution,
 			TVector<glm::ivec4>& outTiles);
+		RHI::RHIRenderTargetPtr CreateLocalShadowAtlasTexture();
 		SAILOR_API bool TryCreateLocalShadowAtlas(uint32_t& outAtlasIndex);
 		SAILOR_API bool EnsureWritableLocalShadowAtlas(
 			uint32_t atlasIndex,
@@ -325,9 +329,11 @@ namespace Sailor
 			TVector<RHI::RHILightProxy> m_pointLightsScratch;
 			TVector<RHI::RHILightProxy> m_spotLightsScratch;
 			TVector<glm::mat4> m_cascadeProjectionScratch;
+			TVector<Math::Frustum> m_cascadeReceiverScratch;
 			RHI::RHIRenderTargetPtr m_defaultMap;
 			float m_mapsMb = 0.0f;
 			float m_csmMapsMb = 0.0f;
+			float m_localAtlasMb = LocalShadowAtlasMemoryMb;
 			uint64_t m_localAllocationRevision = 0ull;
 		};
 

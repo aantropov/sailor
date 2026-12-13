@@ -50,6 +50,10 @@ void VulkanGraphicsDriver::Initialize(Platform::Window* pViewport, RHI::EMsaaSam
 	const auto device = m_vkInstance->GetMainDevice();
 	VkPhysicalDeviceProperties physicalDeviceProperties{};
 	vkGetPhysicalDeviceProperties(device->GetPhysicalDevice(), &physicalDeviceProperties);
+	m_depthOnlyFormat = static_cast<RHI::EFormat>(VulkanApi::SelectFormatByFeatures(
+		device->GetPhysicalDevice(), { VK_FORMAT_D32_SFLOAT, device->GetDepthFormat() }, VK_IMAGE_TILING_OPTIMAL,
+		VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+		VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT));
 	uint32_t queueFamilyCount = 0u;
 	vkGetPhysicalDeviceQueueFamilyProperties(
 		device->GetPhysicalDevice(),
@@ -520,7 +524,7 @@ uint32_t VulkanGraphicsDriver::BeginGpuTimestamp(
 	RHI::RHICommandListPtr commandList,
 	StringHash name)
 {
-	if (!m_bIsTrackingGpu ||
+	if (s_gpuTrackingDriver != this ||
 		m_activeGpuFrameTimeQuerySlot ==
 			RHI::TGpuFrameTimeQueryRing<NumGpuFrameTimeQuerySlots>::InvalidSlot ||
 		m_gpuFrameTimeQueryPool == VK_NULL_HANDLE ||
@@ -562,7 +566,7 @@ void VulkanGraphicsDriver::EndGpuTimestamp(
 	uint32_t query)
 {
 	if (query == RHI::InvalidGpuTimestampQuery ||
-		!m_bIsTrackingGpu ||
+		s_gpuTrackingDriver != this ||
 		m_activeGpuFrameTimeQuerySlot ==
 			RHI::TGpuFrameTimeQueryRing<NumGpuFrameTimeQuerySlots>::InvalidSlot ||
 		query >= m_gpuTimingScopeCounts[m_activeGpuFrameTimeQuerySlot] ||
@@ -1310,7 +1314,7 @@ bool VulkanGraphicsDriver::CopyBuffer_Immediate(RHI::RHIBufferPtr src, RHI::RHIB
 
 void VulkanGraphicsDriver::RestoreImageBarriers(RHI::RHICommandListPtr cmd)
 {
-	if (m_bIsTrackingGpu)
+	if (s_gpuTrackingDriver == this)
 	{
 		for (const auto& entry : cmd->m_vulkan.m_commandBuffer->GetImageBarriers())
 		{
@@ -2405,10 +2409,10 @@ TSharedPtr<VulkanBufferAllocator>& VulkanGraphicsDriver::GetGeneralSsboAllocator
 {
 	if (!m_generalSsboAllocator)
 	{
-		// 1 mb should be starting point
-		const size_t StorageBufferBlockSize = 1024 * 1024u;
-
-		m_generalSsboAllocator = TSharedPtr<VulkanBufferAllocator>::Make(StorageBufferBlockSize, 1024 * 1024u, StorageBufferBlockSize);
+		// Keep zero-based bindings in separate buffers. A shadow view can need
+		// just a few indices. Larger requests already grow to fit their payload.
+		constexpr size_t blockSize = 4u * 1024u;
+		m_generalSsboAllocator = TSharedPtr<VulkanBufferAllocator>::Make(blockSize, blockSize, blockSize);
 		m_generalSsboAllocator->GetGlobalAllocator().SetUsage(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
 		m_generalSsboAllocator->GetGlobalAllocator().SetMemoryProperties(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 
@@ -3038,7 +3042,7 @@ void VulkanGraphicsDriver::PushConstants(RHI::RHICommandListPtr cmd, RHI::RHIMat
 
 void VulkanGraphicsDriver::GenerateMipMaps(RHI::RHICommandListPtr cmd, RHI::RHITexturePtr target)
 {
-	if (m_bIsTrackingGpu && cmd->m_vulkan.m_commandBuffer->GetImageBarriers().ContainsKey(*target->m_vulkan.m_image))
+	if (s_gpuTrackingDriver == this && cmd->m_vulkan.m_commandBuffer->GetImageBarriers().ContainsKey(*target->m_vulkan.m_image))
 	{
 		m_lastFrameGpuStats.m_barriers[target][RHI::EImageLayout::TransferDstOptimal]++;
 	}
@@ -3092,7 +3096,7 @@ void VulkanGraphicsDriver::ImageMemoryBarrier(RHI::RHICommandListPtr cmd, RHI::R
 
 void VulkanGraphicsDriver::ImageMemoryBarrier(RHI::RHICommandListPtr cmd, RHI::RHITexturePtr image, RHI::EImageLayout newLayout)
 {
-	if (m_bIsTrackingGpu)
+	if (s_gpuTrackingDriver == this)
 	{
 		m_lastFrameGpuStats.m_barriers[image][newLayout]++;
 	}
@@ -3103,7 +3107,7 @@ void VulkanGraphicsDriver::ImageMemoryBarrier(RHI::RHICommandListPtr cmd, RHI::R
 void VulkanGraphicsDriver::ImageMemoryBarrierForComputeSampling(RHI::RHICommandListPtr cmd, RHI::RHITexturePtr image)
 {
 	constexpr RHI::EImageLayout newLayout = RHI::EImageLayout::ShaderReadOnlyOptimal;
-	if (m_bIsTrackingGpu)
+	if (s_gpuTrackingDriver == this)
 	{
 		m_lastFrameGpuStats.m_barriers[image][newLayout]++;
 	}
@@ -4233,13 +4237,17 @@ void VulkanGraphicsDriver::CollectGarbage_RenderThread()
 bool VulkanGraphicsDriver::StartGpuTracking()
 {
 	m_lastFrameGpuStats.m_barriers.Clear();
-	m_bIsTrackingGpu = true;
+	s_gpuTrackingDriver = this;
 	return m_activeGpuFrameTimeQuerySlot !=
 		RHI::TGpuFrameTimeQueryRing<NumGpuFrameTimeQuerySlots>::InvalidSlot;
 }
 
 RHI::GpuStats VulkanGraphicsDriver::FinishGpuTracking()
 {
-	m_bIsTrackingGpu = false;
+	if (s_gpuTrackingDriver != this)
+	{
+		return {};
+	}
+	s_gpuTrackingDriver = nullptr;
 	return std::move(m_lastFrameGpuStats);
 }

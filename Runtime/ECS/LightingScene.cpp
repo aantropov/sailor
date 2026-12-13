@@ -38,6 +38,7 @@ void LightingECS::FillLightingData(RHI::RHISceneViewPtr& sceneView, uint32_t sha
 		App::GetActiveGraphicsSettings().m_shadowCascadeCount, 1u, NumCascades);
 	const size_t numCameras = sceneView->m_cameraTransforms.Num();
 	sceneView->m_shadowMapsToUpdate.Resize(numCameras);
+	sceneView->m_shadowTextureSamplers.Clear(false);
 	sceneView->m_shadowMapsToBlit.Resize(numCameras);
 	sceneView->m_shadowIndices.Resize(numCameras);
 	sceneView->m_shadowAtlasTiles.Resize(numCameras);
@@ -187,9 +188,9 @@ void LightingECS::FillLightingData(RHI::RHISceneViewPtr& sceneView, uint32_t sha
 	{
 		const auto map = flightResources.m_csmShadowMaps[index];
 		const auto& overlay = flightResources.m_csmOverlayTargets[index];
-		const float memoryMb = LightingECSInternal::CalculateCsmShadowMapMemoryMb(map) +
-			LightingECSInternal::CalculateCsmShadowMapMemoryMb(overlay.m_cachedDepth) +
-			LightingECSInternal::CalculateCsmShadowMapMemoryMb(overlay.m_composite);
+		const float memoryMb = LightingECSInternal::CalculateShadowMapMemoryMb(map) +
+			LightingECSInternal::CalculateShadowMapMemoryMb(overlay.m_cachedDepth) +
+			LightingECSInternal::CalculateShadowMapMemoryMb(overlay.m_composite);
 		m_shadows.m_csmMapsMb = (std::max)(0.0f, m_shadows.m_csmMapsMb - memoryMb);
 		m_shadows.m_mapsMb = (std::max)(0.0f, m_shadows.m_mapsMb - memoryMb);
 		for (size_t cascade = 0u; cascade < m_shadows.m_csmMaps.Num(); ++cascade)

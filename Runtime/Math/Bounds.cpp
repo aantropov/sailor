@@ -314,6 +314,38 @@ bool Frustum::OverlapsAABB(const AABB& aabb) const
 	return bIsInside;
 }
 
+bool Frustum::OverlapsSweptAABB(const AABB& bounds, const glm::vec3& direction) const
+{
+	// Clip the center ray against the frustum expanded by the box's support on each plane.
+	const glm::vec3 center = bounds.GetCenter();
+	const glm::vec3 extents = bounds.GetExtents();
+	float enter = 0.0f;
+	float leave = (std::numeric_limits<float>::max)();
+	for (const auto& plane : m_planes)
+	{
+		const glm::vec3 normal = plane.GetNormal();
+		const float distance = glm::dot(normal, center) + plane.m_abcd.w + glm::dot(glm::abs(normal), extents);
+		const float speed = glm::dot(normal, direction);
+		if (speed > 0.0f)
+		{
+			enter = glm::max(enter, -distance / speed);
+		}
+		else if (speed < 0.0f)
+		{
+			leave = glm::min(leave, -distance / speed);
+		}
+		else if (distance < 0.0f)
+		{
+			return false;
+		}
+		if (enter > leave)
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
 void Frustum::OverlapsAABB(AABB* aabb, uint32_t numObjects, int32_t* outResults) const
 {
 	uint32_t i = 0;

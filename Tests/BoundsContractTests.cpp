@@ -456,6 +456,27 @@ namespace
 		CheckBatchFrustumQueries(rawPlanes, bounds.values, nullptr);
 	}
 
+	void TestShadowCasterSweepAgainstCameraSlice()
+	{
+		Math::Frustum slice;
+		slice.ExtractFrustumPlanes(glm::mat4(1.0f), 1.0f, 90.0f, 5.0f, 10.0f);
+		const Math::AABB offscreen({ 12, 0, -8 }, glm::vec3(0.5f));
+		Require(!slice.OverlapsAABB(offscreen) && slice.OverlapsSweptAABB(offscreen, { -1, 0, 0 }),
+			"an offscreen caster can cast a shadow into the visible slice");
+		Require(!slice.OverlapsSweptAABB(offscreen, { 1, 0, 0 }) &&
+			!slice.OverlapsSweptAABB(offscreen, { 0, 1, 0 }),
+			"a shadow travelling away from or parallel to an outside plane cannot reach the slice");
+		Require(!slice.OverlapsSweptAABB(offscreen, { -1, 0, -10 }),
+			"the ray must enter the slice before crossing its far plane");
+		const Math::AABB edge({ 9, 0, -8 }, glm::vec3(0.6f));
+		Require(slice.OverlapsSweptAABB(edge, { 1, 0, 0 }),
+			"the edge of a caster already inside the slice must survive even if its center is outside");
+		const Math::AABB behind({ 0, 0, 3 }, glm::vec3(0.5f));
+		Require(slice.OverlapsSweptAABB(behind, { 0, 0, -1 }) &&
+			!slice.OverlapsSweptAABB(behind, { 0, 0, 1 }),
+			"only shadows travelling toward the camera slice can reach it from behind the camera");
+	}
+
 	void TestReversedShadowProjectionUsesZeroToOneDepth()
 	{
 		Math::Frustum cameraSlice;
@@ -695,6 +716,7 @@ int main()
 		{ "PerspectiveFrustumMatchesCameraConstruction", TestPerspectiveFrustumMatchesCameraConstruction },
 		{ "BatchFrustumQueriesMatchScalarForAnyCount", TestBatchFrustumQueriesMatchScalarForAnyCount },
 		{ "BatchPerspectiveFrustumQueriesMatchScalar", TestBatchPerspectiveFrustumQueriesMatchScalar },
+		{ "ShadowCasterSweepAgainstCameraSlice", TestShadowCasterSweepAgainstCameraSlice },
 		{ "ReversedShadowProjectionUsesZeroToOneDepth", TestReversedShadowProjectionUsesZeroToOneDepth },
 		{ "FrustumCenterIsTheAverageOfItsCorners", TestFrustumCenterIsTheAverageOfItsCorners },
 		{ "ReverseZFrustumCornersUseZeroToOneDepth", TestReverseZFrustumCornersUseZeroToOneDepth },

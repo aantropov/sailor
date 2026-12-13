@@ -83,8 +83,10 @@ namespace Sailor
 			float cameraNearPlane,
 			float cameraFarPlane,
 			TVector<glm::mat4>& outMatrices,
+			TVector<Math::Frustum>& outReceivers,
 			const Math::AABB& worldCasterBounds,
-			std::span<const glm::mat4> retainedProjections);
+			std::span<const glm::mat4> retainedProjections,
+			uint32_t resolutionLimit = UINT32_MAX);
 		SAILOR_API static glm::mat4 CalculateLightProjectionMatrix(const glm::mat4& lightView, const glm::mat4& cameraWorld, float aspect, float fovY, float zNear, float zFar, float zMult, glm::ivec2 shadowMapResolution = glm::ivec2(0), float zSourceExtension = 0.0f, const Math::AABB& worldCasterBounds = {});
 
 	protected:

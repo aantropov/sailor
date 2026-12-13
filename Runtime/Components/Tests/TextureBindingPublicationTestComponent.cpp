@@ -258,7 +258,11 @@ namespace
 		RHISceneInstanceRecord record;
 		record.m_producerKey = 1u;
 		record.m_mobility = EMobilityType::Static;
-		record.m_worldBounds = Math::AABB(glm::vec3(0.0f), glm::vec3(3.0f));
+		record.m_worldBounds = mesh->m_bounds;
+		if (instanced)
+		{
+			record.m_worldBounds.m_max.x += 1.0f;
+		}
 		record.m_topology = topology;
 		record.m_topologyRevision = topology->m_mainRevision;
 		record.m_shadowRevision = topology->m_shadowRevision;
@@ -278,7 +282,8 @@ namespace
 		snapshot.m_submissionContext = RHIRenderSubmissionContextPtr::Make();
 		snapshot.m_submissionContext->BeginSubmission(79u, 0u);
 		snapshot.m_camera = TUniquePtr<CameraData>::Make(CreateCamera());
-		snapshot.m_cameraTransform = Math::Transform(glm::vec4(0, 2, 12, 1));
+		// The first fitted cascade must contain both instances, not just the group bounds.
+		snapshot.m_cameraTransform = Math::Transform(glm::vec4(0.5f, 0, 3, 1));
 		snapshot.m_sceneVersions = TSharedPtr<const TVector<RHISceneVersionPtr>>::Make(
 			TVector<RHISceneVersionPtr>{ scene->m_sceneVersion });
 		RHIUpdateShadowMapCommand shadow;
@@ -338,7 +343,7 @@ namespace
 			return "could not allocate the private host-visible mesh";
 		std::memcpy(mesh->m_vertexBuffer->GetPointer(), vertices, sizeof(vertices));
 		std::memcpy(mesh->m_indexBuffer->GetPointer(), indices, sizeof(indices));
-		mesh->m_bounds = Math::AABB(glm::vec3(0), glm::vec3(1));
+		mesh->m_bounds = Math::AABB(glm::vec3(0), glm::vec3(1, 1, 0.01f));
 		const RenderState masked(true, true, 0, false, ECullMode::None, EBlendMode::None, EFillMode::Fill, "Masked"_h.GetHash());
 		const RenderState custom(true, true, 0, true, ECullMode::None, EBlendMode::None, EFillMode::Fill, "Opaque"_h.GetHash());
 		auto material = driver->CreateMaterial(mesh->m_vertexDescription, EPrimitiveTopology::TriangleList, masked, state.m_shader);
