@@ -1,6 +1,8 @@
 #pragma once
 
 #include "AssetRegistry/AssetRegistry.h"
+#include "AssetRegistry/AssetCache.h"
+#include <mutex>
 
 #include <atomic>
 #include <filesystem>
@@ -9,6 +11,42 @@
 namespace Sailor
 {
 	class AssetScanSourceRevisionCache;
+
+	struct AssetRegistry::Source
+	{
+		TMap<std::string, FileId> m_physicalFileIds;
+		TVector<AssetMountDescriptor> m_contentMounts;
+		TMap<std::string, AssetReadLocation> m_contentFileWinners;
+		TVector<IAssetRegistryContentListener*> m_contentListeners;
+		struct LazyAssetInfoRecord final
+		{
+			std::string m_sourcePath;
+			FileRevision m_sourceRevision{};
+			std::string m_metadataFilename;
+			FileRevision m_metadataRevision{};
+			std::string m_assetInfoType;
+		};
+		mutable std::recursive_mutex m_lazyAssetInfoMutex;
+		mutable TMap<FileId, LazyAssetInfoRecord> m_lazyAssetInfos;
+		struct AssetProcessingState final
+		{
+			AssetProcessingToken m_token;
+			std::string m_metadataFilename;
+			std::string m_assetInfoType;
+			bool m_bRejected = false;
+			FileRevision m_completedMetadataRevision{};
+		};
+		std::mutex m_assetProcessingMutex;
+		TMap<FileId, AssetProcessingState> m_assetProcessingStates;
+		TSet<FileId> m_pendingAssetUpdates;
+		TVector<Tasks::TaskPtr<bool>> m_scanProcessingTasks;
+		TSet<FileId> m_scanInvalidatedAssets;
+		bool m_bCollectScanProcessingTasks = false;
+		bool m_bScanProcessingActive = false;
+		bool m_bScanProcessingFailed = false;
+
+		AssetCache m_assetCache;
+	};
 }
 
 namespace Sailor::AssetRegistryInternal

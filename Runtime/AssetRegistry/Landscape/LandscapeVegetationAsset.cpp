@@ -253,7 +253,6 @@ bool LandscapeVegetationAssetData::Validate(std::string& outDiagnostic) const
 	return true;
 }
 
-#if !defined(SAILOR_WEBGPU)
 bool LandscapeVegetationAssetData::Save(
 	const std::filesystem::path& filepath,
 	std::string& outDiagnostic) const
@@ -369,7 +368,6 @@ bool LandscapeVegetationAssetData::Load(
 	}
 	return LoadBytes(bytes, outDiagnostic);
 }
-#endif
 
 bool LandscapeVegetationAssetData::LoadBytes(const TVector<uint8_t>& bytes, std::string& outDiagnostic)
 {
@@ -540,7 +538,6 @@ bool LandscapeVegetationAssetData::LoadBytes(const TVector<uint8_t>& bytes, std:
 	return true;
 }
 
-#if !defined(SAILOR_WEBGPU)
 YAML::Node LandscapeVegetationAssetInfo::Serialize() const
 {
 	return SerializeReflectedAssetInfo(*this);
@@ -573,4 +570,3 @@ AssetInfoPtr LandscapeVegetationAssetInfoHandler::CreateAssetInfo() const
 {
 	return new LandscapeVegetationAssetInfo();
 }
-#endif

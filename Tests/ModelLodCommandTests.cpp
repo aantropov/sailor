@@ -104,7 +104,6 @@ namespace
 			App::GetSubmodule<Tasks::Scheduler>()->WaitIdle(
 				{ EThreadType::Worker, EThreadType::Render, EThreadType::RHI });
 			App::GetSubmodule<Tasks::Scheduler>()->ProcessTasksOnMainThread();
-			App::GetSubmodule<ModelAssetInfoHandler>()->Unsubscribe(&m_importer);
 		}
 
 		ModelImporter m_importer;

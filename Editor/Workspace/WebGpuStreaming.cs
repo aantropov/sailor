@@ -11,7 +11,7 @@ namespace SailorEditor.Workspace;
 internal sealed partial class WebGpuAssets
 {
     sealed record Cell(string File, int[] Sources);
-    readonly List<(int Object, string Path)> _streamRequests = [];
+    readonly List<(string Owner, string Path)> _streamRequests = [];
     readonly Sequence _streams = new();
     readonly List<object> _streamFiles = [];
     readonly Dictionary<Guid, Cell> _cells = [];
@@ -45,12 +45,12 @@ internal sealed partial class WebGpuAssets
 
     void WriteStreams()
     {
-        foreach (var (index, relative) in _streamRequests)
+        foreach (var (owner, relative) in _streamRequests)
         {
             var path = WorkspacePathPolicy.ResolveOwnedPath(content, relative, "World chunk manifest");
             var text = File.ReadAllText(path);
             var manifest = ReadMapping(path, new StringReader(text));
-            _streams.Add(new Map { { "object", Number(index) }, { "manifest", text } });
+            _streams.Add(new Map { { "owner", owner }, { "manifest", text } });
             // Match Sailor::WorldStreaming::EChunkDetail. The engine validates the manifest
             // and selects each detail level with the native hysteresis policy.
             var chunks = new List<Cell?[]>();

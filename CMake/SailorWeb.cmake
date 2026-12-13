@@ -12,13 +12,25 @@ include(CMake/WorkspaceInterface.cmake)
 set(SAILOR_WEB_SOURCE "" CACHE PATH "Workspace source directory")
 set(SAILOR_WEB_OUTPUT "${CMAKE_BINARY_DIR}/web" CACHE PATH "Browser runtime output")
 add_library(SailorWebRuntime STATIC
+  Runtime/AssetRegistry/AssetLoading.cpp
+  Runtime/AssetRegistry/Animation/AnimationAssetInfo.cpp
+  Runtime/AssetRegistry/Animation/AnimationClipSampler.cpp
   Runtime/AssetRegistry/Animation/AnimationController.cpp
+  Runtime/AssetRegistry/Animation/AnimationControllerAssetInfo.cpp
+  Runtime/AssetRegistry/Animation/AnimationControllerImporter.cpp
+  Runtime/AssetRegistry/Animation/AnimationImporter.cpp
   Runtime/AssetRegistry/Animation/AnimationPose.cpp
   Runtime/AssetRegistry/FrameGraph/FrameGraphParser.cpp
   Runtime/AssetRegistry/Landscape/LandscapeVegetationAsset.cpp
+  Runtime/AssetRegistry/Material/MaterialAssetInfo.cpp
+  Runtime/AssetRegistry/Model/GltfAccessor.cpp
+  Runtime/AssetRegistry/Model/GltfFileSystem.cpp
+  Runtime/AssetRegistry/Model/GltfModelLoader.cpp
+  Runtime/AssetRegistry/Model/GltfScene.cpp
   Runtime/AssetRegistry/Model/Model.cpp
   Runtime/AssetRegistry/Model/ModelAssetInfo.cpp
   Runtime/AssetRegistry/Shader/ShaderAsset.cpp
+  Runtime/AssetRegistry/Shader/ShaderAssetInfo.cpp
   Runtime/AssetRegistry/Texture/TextureAssetInfo.cpp
   Runtime/AssetRegistry/FileId.cpp
   Runtime/AssetRegistry/Prefab/PrefabImporter.cpp
@@ -107,6 +119,10 @@ add_library(SailorWebRuntime STATIC
   Runtime/GlobalIllumination/RuntimeGIProbesSettings.cpp
   Runtime/Workspace/WorkspacePathEncoding.cpp
 )
+# SetImagesAsIs still uses TinyGLTF's image callback for embedded GLB images.
+# External textures are fetched independently by the WebGPU texture streamer.
+set_source_files_properties(Runtime/AssetRegistry/Model/GltfModelLoader.cpp PROPERTIES
+  COMPILE_DEFINITIONS "TINYGLTF_NO_STB_IMAGE_WRITE;TINYGLTF_NO_EXTERNAL_IMAGE")
 target_compile_features(SailorWebRuntime PUBLIC cxx_std_20)
 target_compile_definitions(SailorWebRuntime PUBLIC SAILOR_WEBGPU SAILOR_ENGINE_VERSION="${PROJECT_VERSION}")
 target_include_directories(SailorWebRuntime PUBLIC Runtime External "${CMAKE_BINARY_DIR}/include")
@@ -191,5 +207,5 @@ endif()
 target_link_libraries(SailorWeb PRIVATE SailorWebRuntime)
 target_link_options(SailorWeb PRIVATE --use-port=emdawnwebgpu --no-entry -fwasm-exceptions -sMODULARIZE -sEXPORT_ES6
   -sENVIRONMENT=web,node -sALLOW_MEMORY_GROWTH -sSTACK_SIZE=2097152 -sINITIAL_MEMORY=67108864
-  "-sEXPORTED_FUNCTIONS=_malloc,_free" "-sEXPORTED_RUNTIME_METHODS=HEAPU8")
+  "-sEXPORTED_FUNCTIONS=_malloc,_free" "-sEXPORTED_RUNTIME_METHODS=HEAPU8,FS")
 set_target_properties(SailorWeb PROPERTIES SUFFIX ".mjs" RUNTIME_OUTPUT_DIRECTORY "${SAILOR_WEB_OUTPUT}")

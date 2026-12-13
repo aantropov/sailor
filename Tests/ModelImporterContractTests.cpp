@@ -80,24 +80,24 @@ namespace Sailor
 		{
 			auto model = ModelPtr::Make(importer.m_allocator, id, TVector<RHI::RHIMeshPtr>{ mesh });
 			model->Flush();
-			importer.m_promises.At_Lock(id) = Tasks::TaskPtr<ModelPtr>::Make(model);
-			importer.m_loadedModels.At_Lock(id) = model;
-			importer.m_loadedModels.Unlock(id);
-			importer.m_promises.Unlock(id);
+			importer.m_source->m_promises.At_Lock(id) = Tasks::TaskPtr<ModelPtr>::Make(model);
+			importer.m_source->m_loadedModels.At_Lock(id) = model;
+			importer.m_source->m_loadedModels.Unlock(id);
+			importer.m_source->m_promises.Unlock(id);
 			return model;
 		}
 
 		static ModelPtr GetCachedModel(const ModelImporter& importer, const FileId& id)
 		{
 			ModelPtr model;
-			importer.m_loadedModels.TryGet(id, model);
+			importer.m_source->m_loadedModels.TryGet(id, model);
 			return model;
 		}
 
 		static Tasks::TaskPtr<ModelPtr> GetPromise(const ModelImporter& importer, const FileId& id)
 		{
 			Tasks::TaskPtr<ModelPtr> task;
-			importer.m_promises.TryGet(id, task);
+			importer.m_source->m_promises.TryGet(id, task);
 			return task;
 		}
 	};

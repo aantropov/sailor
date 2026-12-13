@@ -164,19 +164,6 @@ namespace Sailor
 		{
 			return m_boundsSphere;
 		}
-#if defined(SAILOR_WEBGPU)
-		struct WebVariant
-		{
-			uint32_t source;
-			int32_t mesh;
-			TVector<FileId> overrides;
-			Math::AABB bounds;
-			uint32_t lods = 0;
-		};
-		TVector<WebVariant> m_webVariants;
-		const WebVariant* GetWebVariant(int32_t mesh, const TVector<FileId>& overrides) const;
-		friend class AssetRegistry;
-#endif
 		SAILOR_API const TVector<glm::mat4>& GetInverseBind() const
 		{
 			return m_inverseBind;
@@ -213,6 +200,7 @@ namespace Sailor
 		bool BuildBLASData(const TVector<RenderInstance>& instances, BLASData& outData) const;
 
 	  protected:
+		void RefreshSkeleton();
 		TVector<RHI::RHIMeshPtr> m_meshes;
 		TVector<Node> m_nodes;
 		TVector<SourceMesh> m_sourceMeshes;
@@ -232,14 +220,7 @@ namespace Sailor
 		friend class ModelImporter;
 	};
 
-#if defined(SAILOR_WEBGPU)
-	class ModelImporter final : public TSubmodule<ModelImporter>
-	{
-	public:
-		bool LoadModel_Immediate(FileId uid, ModelPtr& outModel);
-	};
-#else
-	class ModelImporter final : public TSubmodule<ModelImporter>, public IAssetInfoHandlerListener, public IUnloadableAssetFactory
+	class ModelImporter final : public TSubmodule<ModelImporter>, public IUnloadableAssetFactory
 	{
 	  public:
 		struct MeshContext
@@ -271,8 +252,8 @@ namespace Sailor
 			AssetRegistry* assetRegistry);
 		SAILOR_API virtual ~ModelImporter() override;
 
-		SAILOR_API virtual void OnUpdateAssetInfo(AssetInfoPtr assetInfo, bool bWasExpired) override;
-		SAILOR_API virtual void OnImportAsset(AssetInfoPtr assetInfo) override;
+		SAILOR_API void OnUpdateAssetInfo(AssetInfoPtr assetInfo, bool bWasExpired);
+		SAILOR_API void OnImportAsset(AssetInfoPtr assetInfo);
 
 		SAILOR_API bool LoadAsset(FileId uid, TObjectPtr<Object>& out, bool bImmediate = true) override;
 		SAILOR_API Tasks::TaskPtr<ModelPtr> LoadModel(FileId uid, ModelPtr& outModel);
@@ -317,9 +298,14 @@ namespace Sailor
 		Tasks::TaskPtr<ModelPtr> CreateModelTask(ModelPtr model, ModelAssetInfoPtr assetInfo, bool bTransient,
 			const TSharedPtr<ModelAssetInfo>& settings = {});
 
-		TConcurrentMap<FileId, Tasks::TaskPtr<ModelPtr>> m_promises;
-		TConcurrentMap<FileId, ModelPtr> m_loadedModels;
+		struct Source final : TAssetSource<ModelImporter>
+		{
+			using TAssetSource<ModelImporter>::TAssetSource;
 
+			TConcurrentMap<FileId, Tasks::TaskPtr<ModelPtr>> m_promises;
+			TConcurrentMap<FileId, ModelPtr> m_loadedModels;
+		};
+		TUniquePtr<Source> m_source;
 		Memory::ObjectAllocatorPtr m_allocator;
 
 	private:
@@ -333,5 +319,4 @@ namespace Sailor
 
 		friend class ModelImporterTestAccess;
 	};
-#endif
 }

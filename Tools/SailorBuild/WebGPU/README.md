@@ -86,9 +86,9 @@ A click or key press may be needed for sound.
   The build runs meshoptimizer on the host and stores the reduced index ranges
   with each mesh. Each camera uses the engine's screen coverage thresholds.
 - Skinned glTF and GLB models use the first skin, joint indices, weights and
-  inverse bind matrices. The engine evaluates translation, rotation and scale
-  tracks in WASM, including step, linear and cubic interpolation, animation
-  sets and controllers. The player uploads bone matrices for color, depth,
+  inverse bind matrices. The export includes the original animation sources
+  and referenced buffers. The same C++ animation importer and controller code
+  run on desktop and in WASM, including step, linear and cubic interpolation. The player uploads bone matrices for color, depth,
   shadow and reflection rendering. Morph target tracks are unsupported.
 - The game camera presents to the browser canvas. Additional cameras can
   render to project render textures sampled by materials. Each camera can
@@ -101,6 +101,22 @@ A click or key press may be needed for sound.
 - Files under `Content/StreamingAssets/` and standalone `.bin` data files
   are mounted in the WASM file system under `Content/`. Local writes live
   only for the page session. Avoid placing private files in these locations.
+
+## Scene and package layout
+
+`scene.world` contains the world name and prefabs. Components refer to assets by
+`FileId`. Changing the order or size of packaged data leaves these references
+intact. `assets.yaml` stores the read-only catalog, graphics settings, renderers
+and streaming metadata. The registry creates typed metadata before loading
+prefabs. Components and game code use the usual asset factories. A normal
+unload request runs during garbage collection. The `Force` variant waits for
+outstanding work and reports failure while a consumer still holds the object.
+
+The browser reads `game.json` to locate the startup geometry in `geometry.bin`,
+the mesh and texture files, and content files named by hash. The player
+mounts the latter at their original virtual paths before deserialization.
+Mesh ranges and material permutations stay in the build output. Rebuild and
+deploy all files together when changing the package format.
 
 ## World and texture streaming
 
@@ -151,7 +167,7 @@ Texture promotion and eviction update bindings without redrawing static shadows.
 
 ## From a renderer asset to the canvas
 
-1. The exporter embeds each referenced renderer in `scene.world` under
+1. The exporter embeds each referenced renderer in `assets.yaml` under
    `renderers`, keyed by asset ID or `default`. It collects dependencies
    including samplers, shader permutations, the star catalog and particle data.
 2. [Render.cpp](../../../Runtime/Platform/Web/Render.cpp) deserializes the

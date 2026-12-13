@@ -13,10 +13,10 @@ namespace Sailor::Web
 		const uint32_t* counts;
 		uint32_t material;
 		uint32_t revision;
-		glm::vec4 sphere;
+		Math::AABB bounds;
 		uint32_t levels;
+		const TVector<float>* distances;
 	};
-	static_assert(sizeof(TerrainMesh) == 12 * sizeof(uint32_t));
 
 	struct TerrainChunk
 	{
@@ -26,8 +26,6 @@ namespace Sailor::Web
 		uint32_t vertexBytes = 0;
 		uint32_t revision = 0;
 		TSet<size_t> residents;
-		Math::AABB bounds;
-		size_t slot = 0;
 	};
 
 	struct Terrain

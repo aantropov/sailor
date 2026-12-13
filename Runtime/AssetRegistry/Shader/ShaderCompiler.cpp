@@ -106,13 +106,30 @@ namespace
 	}
 }
 
+struct ShaderCompiler::Source final : TAssetSource<ShaderCompiler>, IAssetRegistryContentListener
+{
+	using TAssetSource<ShaderCompiler>::TAssetSource;
+	void OnRegisterAsset(AssetInfoPtr info, bool expired) override { m_factory.OnRegisterAsset(info, expired); }
+	void OnAssetScanStarted() override { m_factory.OnAssetScanStarted(); }
+	Tasks::TaskPtr<bool> OnAssetScanFinished() override { return m_factory.OnAssetScanFinished(); }
+	Tasks::TaskPtr<bool> OnEffectiveContentChanged(const std::string& path) override
+	{
+		return m_factory.OnEffectiveContentChanged(path);
+	}
+
+	ShaderCache m_shaderCache;
+	TConcurrentMap<FileId, TVector<TPair<uint32_t, Tasks::TaskPtr<ShaderSetPtr>>>> m_promises;
+	TConcurrentMap<FileId, TVector<TPair<uint32_t, ShaderSetPtr>>> m_loadedShaders;
+	TConcurrentMap<FileId, TSharedPtr<ShaderAsset>> m_shaderAssetsCache;
+};
+
 ShaderCompiler::ShaderCompiler(ShaderAssetInfoHandler* infoHandler)
 {
 	SAILOR_PROFILE_FUNCTION();
+	m_source = TUniquePtr<Source>::Make(*this, *infoHandler);
 	m_allocator = ObjectAllocatorPtr::Make(EAllocationPolicy::SharedMemory_MultiThreaded);
-	m_shaderCache.Initialize();
-	infoHandler->Subscribe(this);
-	App::GetSubmodule<AssetRegistry>()->SubscribeContentChanges(this);
+	m_source->m_shaderCache.Initialize();
+	App::GetSubmodule<AssetRegistry>()->SubscribeContentChanges(m_source.GetRawPtr());
 
 	UpdateConstantsLibrary();
 
@@ -130,12 +147,13 @@ ShaderCompiler::ShaderCompiler(ShaderAssetInfoHandler* infoHandler)
 
 ShaderCompiler::~ShaderCompiler()
 {
+	m_source->Unsubscribe();
 	if (AssetRegistry* assetRegistry = App::GetSubmodule<AssetRegistry>())
 	{
-		assetRegistry->UnsubscribeContentChanges(this);
+		assetRegistry->UnsubscribeContentChanges(m_source.GetRawPtr());
 	}
 
-	for (auto& shaders : m_loadedShaders)
+	for (auto& shaders : m_source->m_loadedShaders)
 	{
 		for (auto& shader : shaders.m_second)
 		{
@@ -143,7 +161,7 @@ ShaderCompiler::~ShaderCompiler()
 		}
 	}
 
-	m_shaderCache.Shutdown();
+	m_source->m_shaderCache.Shutdown();
 }
 
 std::string GenerateConstantsLibrary(uint32_t version)
@@ -315,7 +333,7 @@ bool ShaderCompiler::ForceCompilePermutation(ShaderAssetInfoPtr assetInfo, uint3
 
 	ShaderSourceState expectedSourceState;
 	std::string sourceDiagnostic;
-	if (!m_shaderCache.CaptureSourceState(
+	if (!m_source->m_shaderCache.CaptureSourceState(
 			assetInfo->GetFileId(),
 			expectedSourceState,
 			sourceDiagnostic))
@@ -395,7 +413,7 @@ bool ShaderCompiler::ForceCompilePermutation(ShaderAssetInfoPtr assetInfo, uint3
 		}
 	}
 
-	const bool bPrecompiledCached = m_shaderCache.CachePrecompiledGlsl(
+	const bool bPrecompiledCached = m_source->m_shaderCache.CachePrecompiledGlsl(
 		assetInfo->GetFileId(),
 		permutation,
 		vertexGlsl,
@@ -407,7 +425,7 @@ bool ShaderCompiler::ForceCompilePermutation(ShaderAssetInfoPtr assetInfo, uint3
 			"Failed to cache precompiled GLSL for shader %s permutation %u: %s",
 			assetInfo->GetAssetFilepath().c_str(),
 			permutation,
-			m_shaderCache.GetLastSaveDiagnostic().c_str());
+			m_source->m_shaderCache.GetLastSaveDiagnostic().c_str());
 	}
 
 	RHI::ShaderByteCode spirvVertexByteCode;
@@ -468,7 +486,7 @@ bool ShaderCompiler::ForceCompilePermutation(ShaderAssetInfoPtr assetInfo, uint3
 		reflectLayout(RHI::EShaderStage::Vertex, spirvVertexByteCode, spirvVertexByteCodeDebug, layout.m_vertex) &&
 		reflectLayout(RHI::EShaderStage::Fragment, spirvFragmentByteCode, spirvFragmentByteCodeDebug, layout.m_fragment) &&
 		reflectLayout(RHI::EShaderStage::Compute, spirvComputeByteCode, spirvComputeByteCodeDebug, layout.m_compute);
-	const bool bCachedComplete = bLayoutReady && m_shaderCache.CacheSpirvForSourceFingerprint_ThreadSafe(
+	const bool bCachedComplete = bLayoutReady && m_source->m_shaderCache.CacheSpirvForSourceFingerprint_ThreadSafe(
 		assetInfo->GetFileId(),
 		permutation,
 		spirvVertexByteCode,
@@ -485,7 +503,7 @@ bool ShaderCompiler::ForceCompilePermutation(ShaderAssetInfoPtr assetInfo, uint3
 			"Failed to publish complete SPIR-V generation for shader %s permutation %u: %s",
 			assetInfo->GetAssetFilepath().c_str(),
 			permutation,
-			m_shaderCache.GetLastSaveDiagnostic().c_str());
+			m_source->m_shaderCache.GetLastSaveDiagnostic().c_str());
 	}
 
 	return bCompiledRegular && bCompiledDebug && bCachedComplete;
@@ -587,7 +605,7 @@ Tasks::TaskPtr<bool> ShaderCompiler::CompileAllPermutations(ShaderAssetInfoPtr a
 
 		for (uint32_t permutation = 0; permutation < NumPermutations; permutation++)
 		{
-			if (m_shaderCache.IsExpired(assetFileId, permutation))
+			if (m_source->m_shaderCache.IsExpired(assetFileId, permutation))
 			{
 				permutationsToCompile.Add(permutation);
 			}
@@ -596,13 +614,13 @@ Tasks::TaskPtr<bool> ShaderCompiler::CompileAllPermutations(ShaderAssetInfoPtr a
 		auto scheduler = App::GetSubmodule<Tasks::Scheduler>();
 		if (permutationsToCompile.IsEmpty())
 		{
-			if (m_shaderCache.NeedsMaintenance())
+			if (m_source->m_shaderCache.NeedsMaintenance())
 			{
 				Tasks::TaskPtr<bool> retrySaveJob = Tasks::CreateTaskWithResult<bool>(
 					"Retry Save Shader Cache"_h,
 					[this]()
 					{
-						return SaveShaderCacheAndCombineResult(m_shaderCache, true);
+						return SaveShaderCacheAndCombineResult(m_source->m_shaderCache, true);
 					});
 				scheduler->Run(retrySaveJob);
 				return retrySaveJob;
@@ -619,10 +637,10 @@ Tasks::TaskPtr<bool> ShaderCompiler::CompileAllPermutations(ShaderAssetInfoPtr a
 				SAILOR_LOG(
 					bCompiled ? "Shader compiled %s" : "Shader compilation failed %s",
 					assetInfo->GetAssetFilepath().c_str());
-				const bool bResult = SaveShaderCacheAndCombineResult(m_shaderCache, bCompiled);
+				const bool bResult = SaveShaderCacheAndCombineResult(m_source->m_shaderCache, bCompiled);
 
 				//Unload shader asset text
-				m_shaderAssetsCache.Remove(assetInfo->GetFileId());
+				m_source->m_shaderAssetsCache.Remove(assetInfo->GetFileId());
 
 				return bResult;
 			});
@@ -665,8 +683,8 @@ TSharedPtr<ShaderAsset> ShaderCompiler::LoadShaderAsset(ShaderAssetInfoPtr shade
 	{
 		FileId uid = shaderAssetInfo->GetFileId();
 
-		auto& shaderAsset = m_shaderAssetsCache.At_Lock(uid);
-		TConcurrentMapEntryUnlockGuard shaderAssetUnlockGuard(m_shaderAssetsCache, uid);
+		auto& shaderAsset = m_source->m_shaderAssetsCache.At_Lock(uid);
+		TConcurrentMapEntryUnlockGuard shaderAssetUnlockGuard(m_source->m_shaderAssetsCache, uid);
 		if (shaderAsset)
 		{
 			return shaderAsset;
@@ -719,14 +737,14 @@ TSharedPtr<ShaderAsset> ShaderCompiler::LoadShaderAsset(ShaderAssetInfoPtr shade
 
 bool ShaderCompiler::RecoverMissingShaderCacheStorage()
 {
-	if (!m_shaderCache.RecoverMissingStorage())
+	if (!m_source->m_shaderCache.RecoverMissingStorage())
 	{
 		return false;
 	}
 
-	m_loadedShaders.LockAll();
-	const TVector<FileId> loadedShaderIds = m_loadedShaders.GetKeys();
-	m_loadedShaders.UnlockAll();
+	m_source->m_loadedShaders.LockAll();
+	const TVector<FileId> loadedShaderIds = m_source->m_loadedShaders.GetKeys();
+	m_source->m_loadedShaders.UnlockAll();
 
 	TVector<ShaderAssetInfoPtr> assetInfos;
 	for (const FileId& shaderId : loadedShaderIds)
@@ -921,10 +939,10 @@ ShaderCompiler::PreparedShaderReload ShaderCompiler::PrepareShaderReload(
 		prepared.m_results.Add({ info->GetFileId(), false });
 		if (invalidate)
 		{
-			m_shaderAssetsCache.Remove(info->GetFileId());
+			m_source->m_shaderAssetsCache.Remove(info->GetFileId());
 		}
 	}
-	if (invalidate && !m_shaderCache.Invalidate(ids))
+	if (invalidate && !m_source->m_shaderCache.Invalidate(ids))
 	{
 		return prepared;
 	}
@@ -940,7 +958,7 @@ ShaderCompiler::PreparedShaderReload ShaderCompiler::PrepareShaderReload(
 			const uint32_t count = source ? static_cast<uint32_t>(std::pow(2, source->GetSupportedDefines().Num())) : 0;
 			for (uint32_t permutation = 0; permutation < count; ++permutation)
 			{
-				if (m_shaderCache.IsExpired(info->GetFileId(), permutation))
+				if (m_source->m_shaderCache.IsExpired(info->GetFileId(), permutation))
 				{
 					compiled &= ForceCompilePermutation(info, permutation);
 				}
@@ -955,8 +973,8 @@ ShaderCompiler::PreparedShaderReload ShaderCompiler::PrepareShaderReload(
 			continue;
 		}
 
-		const auto shaders = m_loadedShaders.At_Lock(info->GetFileId());
-		m_loadedShaders.Unlock(info->GetFileId());
+		const auto shaders = m_source->m_loadedShaders.At_Lock(info->GetFileId());
+		m_source->m_loadedShaders.Unlock(info->GetFileId());
 		TVector<TPair<ShaderSetPtr, ShaderResources>> resources;
 		resources.Reserve(shaders.Num());
 		bool ready = true;
@@ -984,7 +1002,7 @@ ShaderCompiler::PreparedShaderReload ShaderCompiler::PrepareShaderReload(
 			prepared.m_resources.AddRange(std::move(resources));
 		}
 	}
-	if (!m_shaderCache.SaveCache())
+	if (!m_source->m_shaderCache.SaveCache())
 	{
 		for (auto& result : prepared.m_results)
 		{
@@ -1043,13 +1061,13 @@ Tasks::TaskPtr<ShaderCompiler::ShaderReloadResults> ShaderCompiler::ReloadShader
 		}, EThreadType::Render);
 	publish->Join(create);
 
-	m_promises.LockAll();
+	m_source->m_promises.LockAll();
 	prepare->Join(m_lastShaderPreparation);
 	publish->Join(m_lastShaderPublication);
 	for (auto info : assetInfos)
 	{
 		const TVector<TPair<uint32_t, Tasks::TaskPtr<ShaderSetPtr>>>* promises = nullptr;
-		if (m_promises.Find(info->GetFileId(), promises))
+		if (m_source->m_promises.Find(info->GetFileId(), promises))
 		{
 			for (const auto& promise : *promises)
 			{
@@ -1059,7 +1077,7 @@ Tasks::TaskPtr<ShaderCompiler::ShaderReloadResults> ShaderCompiler::ReloadShader
 	}
 	m_lastShaderPreparation = prepare;
 	m_lastShaderPublication = publish;
-	m_promises.UnlockAll();
+	m_source->m_promises.UnlockAll();
 	prepare->Run();
 	create->Run();
 	publish->Run();
@@ -1128,8 +1146,8 @@ Tasks::TaskPtr<bool> ShaderCompiler::OnEffectiveContentChanged(
 bool ShaderCompiler::CompileLoadedShaderPermutations(ShaderAssetInfoPtr assetInfo)
 {
 	const FileId fileId = assetInfo->GetFileId();
-	auto& loadedShaders = m_loadedShaders.At_Lock(fileId);
-	TConcurrentMapEntryUnlockGuard unlockGuard(m_loadedShaders, fileId);
+	auto& loadedShaders = m_source->m_loadedShaders.At_Lock(fileId);
+	TConcurrentMapEntryUnlockGuard unlockGuard(m_source->m_loadedShaders, fileId);
 	if (loadedShaders.IsEmpty())
 	{
 		return true;
@@ -1143,7 +1161,7 @@ bool ShaderCompiler::CompileLoadedShaderPermutations(ShaderAssetInfoPtr assetInf
 	bool bAllCompiled = true;
 	for (const auto& loadedShader : loadedShaders)
 	{
-		if (m_shaderCache.IsExpired(fileId, loadedShader.m_first) &&
+		if (m_source->m_shaderCache.IsExpired(fileId, loadedShader.m_first) &&
 			!ForceCompilePermutation(assetInfo, loadedShader.m_first))
 		{
 			bAllCompiled = false;
@@ -1436,7 +1454,7 @@ void ShaderCompiler::ProcessAssetUpdate(AssetInfoPtr assetInfo)
 		}
 		else
 		{
-			m_shaderAssetsCache.Remove(processingToken.m_fileId);
+			m_source->m_shaderAssetsCache.Remove(processingToken.m_fileId);
 		}
 		return;
 	}
@@ -1586,13 +1604,13 @@ bool ShaderCompiler::GetSpirvCode(const FileId& assetFileId, uint32_t permutatio
 bool ShaderCompiler::GetSpirvPermutation(const FileId& assetFileId, uint32_t permutation, ShaderCache::PermutationSpirv& outSpirv)
 {
 	SAILOR_PROFILE_FUNCTION();
-	if (m_shaderCache.TryLoadPermutation(assetFileId, permutation, outSpirv))
+	if (m_source->m_shaderCache.TryLoadPermutation(assetFileId, permutation, outSpirv))
 	{
 		return true;
 	}
 	auto assetInfo = App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr<ShaderAssetInfoPtr>(assetFileId);
 	return assetInfo && ForceCompilePermutation(assetInfo, permutation) &&
-		m_shaderCache.TryLoadPermutation(assetFileId, permutation, outSpirv);
+		m_source->m_shaderCache.TryLoadPermutation(assetFileId, permutation, outSpirv);
 }
 
 Tasks::TaskPtr<ShaderSetPtr> ShaderCompiler::LoadShader(FileId uid, ShaderSetPtr& outShader, const TVector<string>& defines)
@@ -1620,10 +1638,10 @@ Tasks::TaskPtr<ShaderSetPtr> ShaderCompiler::LoadShader(FileId uid, ShaderSetPtr
 	Tasks::TaskPtr<bool> prepare;
 	Tasks::TaskPtr<ShaderSetPtr> newPromise;
 	{
-		auto& promises = m_promises.At_Lock(uid);
-		TConcurrentMapEntryUnlockGuard promisesUnlockGuard(m_promises, uid);
-		auto& shaders = m_loadedShaders.At_Lock(uid);
-		TConcurrentMapEntryUnlockGuard shadersUnlockGuard(m_loadedShaders, uid);
+		auto& promises = m_source->m_promises.At_Lock(uid);
+		TConcurrentMapEntryUnlockGuard promisesUnlockGuard(m_source->m_promises, uid);
+		auto& shaders = m_source->m_loadedShaders.At_Lock(uid);
+		TConcurrentMapEntryUnlockGuard shadersUnlockGuard(m_source->m_loadedShaders, uid);
 		const size_t promiseIndex = FindPermutationIndex(promises, permutation);
 		const size_t shaderIndex = FindPermutationIndex(shaders, permutation);
 		if (shaderIndex != static_cast<size_t>(-1))
@@ -1652,10 +1670,10 @@ Tasks::TaskPtr<ShaderSetPtr> ShaderCompiler::LoadShader(FileId uid, ShaderSetPtr
 				if (!prepare->GetResult() || !CreateShaderResources(*resources))
 				{
 					{
-						auto& failedPromises = m_promises.At_Lock(uid);
-						TConcurrentMapEntryUnlockGuard promisesUnlockGuard(m_promises, uid);
-						auto& failedShaders = m_loadedShaders.At_Lock(uid);
-						TConcurrentMapEntryUnlockGuard shadersUnlockGuard(m_loadedShaders, uid);
+						auto& failedPromises = m_source->m_promises.At_Lock(uid);
+						TConcurrentMapEntryUnlockGuard promisesUnlockGuard(m_source->m_promises, uid);
+						auto& failedShaders = m_source->m_loadedShaders.At_Lock(uid);
+						TConcurrentMapEntryUnlockGuard shadersUnlockGuard(m_source->m_loadedShaders, uid);
 						RemovePermutationEntry(failedPromises, permutation);
 						RemovePermutationEntry(failedShaders, permutation);
 					}
@@ -1675,25 +1693,6 @@ Tasks::TaskPtr<ShaderSetPtr> ShaderCompiler::LoadShader(FileId uid, ShaderSetPtr
 	prepare->Run();
 	newPromise->Run();
 	return newPromise;
-}
-
-bool ShaderCompiler::LoadShader_Immediate(FileId uid, ShaderSetPtr& outShader, const TVector<string>& defines)
-{
-	SAILOR_PROFILE_FUNCTION();
-	auto task = LoadShader(uid, outShader, defines);
-
-	if (!task)
-	{
-		return false;
-	}
-
-	task->Wait();
-	outShader = task->GetResult();
-	if (!outShader.IsValid())
-	{
-		return false;
-	}
-	return true;
 }
 
 bool ShaderCompiler::PrepareShaderResources(const FileId& uid, uint32_t permutation, ShaderResources& resources)
@@ -1823,18 +1822,10 @@ void ShaderCompiler::PublishShaderResources(ShaderSetPtr shader, const ShaderRes
 	shader->m_ready.store(true, std::memory_order_release);
 }
 
-bool ShaderCompiler::LoadAsset(FileId uid, TObjectPtr<Object>& out, bool bImmediate)
-{
-	ShaderSetPtr outAsset;
-	bool bRes = LoadShader_Immediate(uid, outAsset);
-	out = outAsset;
-	return bRes;
-}
-
 void ShaderCompiler::CollectGarbage()
 {
-	m_promises.LockAll();
-	for (auto& promiseSet : m_promises)
+	m_source->m_promises.LockAll();
+	for (auto& promiseSet : m_source->m_promises)
 	{
 		RemoveFinishedPromiseEntries(promiseSet.m_second);
 	}
@@ -1846,13 +1837,13 @@ void ShaderCompiler::CollectGarbage()
 	{
 		m_lastShaderPublication.Clear();
 	}
-	m_promises.UnlockAll();
+	m_source->m_promises.UnlockAll();
 }
 
 #if defined(SAILOR_SHADER_CACHE_TEST_HOOKS)
 ShaderCache& ShaderCompilerTestAccess::GetShaderCache(ShaderCompiler& compiler)
 {
-	return compiler.m_shaderCache;
+	return compiler.m_source->m_shaderCache;
 }
 
 Tasks::TaskPtr<bool> ShaderCompilerTestAccess::ReloadShaderResources(ShaderCompiler& compiler, const FileId& uid)
@@ -1862,9 +1853,9 @@ Tasks::TaskPtr<bool> ShaderCompilerTestAccess::ReloadShaderResources(ShaderCompi
 
 Tasks::ITaskPtr ShaderCompilerTestAccess::GetLastPreparation(ShaderCompiler& compiler)
 {
-	compiler.m_promises.LockAll();
+	compiler.m_source->m_promises.LockAll();
 	auto task = compiler.m_lastShaderPreparation;
-	compiler.m_promises.UnlockAll();
+	compiler.m_source->m_promises.UnlockAll();
 	return task;
 }
 

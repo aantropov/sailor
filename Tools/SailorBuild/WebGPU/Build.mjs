@@ -128,20 +128,9 @@ try
     // packaged. No browser, graphics context or simulation ticks are needed.
     const { default: createSailor } = await import(pathToFileURL(join(output, "SailorWeb.mjs")));
     const game = await createSailor();
-    const scene = read("scene.world");
-    const assets = read("assets.bin");
-    const address = game._malloc(scene.length);
-    const packed = assets.length && game._malloc(assets.length);
-    if (!address || (assets.length && !packed))
-    {
-        throw new Error("Insufficient memory for startup scene.");
-    }
-    game.HEAPU8.set(scene, address);
-    game.HEAPU8.set(assets, packed);
-    const count = game._SailorStart(address, scene.length, 1280, 720, packed, assets.length);
-    game._free(packed);
-    game._free(address);
+    const { startGame } = await import(pathToFileURL(join(output, "Assets.mjs")));
     const manifest = JSON.parse(read("game.json"));
+    const count = await startGame(game, read("scene.world"), read("assets.yaml"), manifest.files, read, 1280, 720);
     if (count !== manifest.objects)
     {
         throw new Error("WebAssembly scene validation failed.");

@@ -400,6 +400,8 @@ function publishAnimated(scene) {
     publish("incomplete-particles", /Invalid particle frame data/);
     writeFileSync(trace, new Float32Array([...data, ...data]));
     const site = publish("animated");
+    const { files } = JSON.parse(readFileSync(join(site, "game.json"), "utf8"));
+    assert.deepEqual(readFileSync(join(site, files["Skinned.gltf"])), readFileSync(join(content, "Skinned.gltf")));
     rmSync(graph);
     rmSync(trace);
     rmSync(join(content, "Trace.yaml"));
@@ -880,11 +882,11 @@ async function verify(browser, directory, channel) {
             assert.deepEqual(await order(), [fog, motion, ...film]);
             // Move the same fog node past motion blur and its blit. Neither
             // the compiled shaders nor the runtime change between these runs.
-            const world = parse(readFileSync(join(directory, "scene.world"), "utf8"));
-            const frame = world.renderers.default.frame;
+            const catalog = parse(readFileSync(join(directory, "assets.yaml"), "utf8"));
+            const frame = catalog.renderers.default.frame;
             const [node] = frame.splice(frame.findIndex(p => p.name === fog), 1);
             frame.splice(frame.findIndex(p => p.name === "EyeAdaptation"), 0, node);
-            await page.route("**/scene.world", route => route.fulfill({ body: stringify(world) }));
+            await page.route("**/assets.yaml", route => route.fulfill({ body: stringify(catalog) }));
             await page.reload();
             await page.waitForFunction(() => window.framesUploaded > 1 || document.querySelector("progress").hidden);
             assert.deepEqual(errors, []);

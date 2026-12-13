@@ -19,7 +19,6 @@ namespace Sailor::Web
 		bool Request(uint32_t source);
 		void MeshReady(uint32_t source, const uint8_t* bytes, size_t size);
 		void ImageReady(uint32_t id, uint32_t width, uint32_t height);
-		RHIRenderTargetPtr Target(uint32_t index) const { return m_targets[index]; }
 
 	private:
 		struct ImageLevel
@@ -44,6 +43,8 @@ namespace Sailor::Web
 		struct Image
 		{
 			ImageKey key;
+			FileId fileId;
+			TexturePtr asset;
 			TVector<ImageLevel> levels;
 			TVector<TPair<RHIShaderBindingSetPtr, StringHash>> users;
 			RHITexturePtr texture;
@@ -60,6 +61,7 @@ namespace Sailor::Web
 		{
 			RHIMaterialPtr rhi;
 			TVector<uint32_t> images;
+			TVector<TexturePtr> targets;
 			glm::vec4 color{ 1.0f };
 			float cutoff = 0.5f;
 			bool hasBaseColor = false;
@@ -86,7 +88,7 @@ namespace Sailor::Web
 		void Fetch(uint32_t image, uint32_t level);
 		void Stream(double now);
 		void LoadMaterial(const Json& material, const Json& catalog);
-		void Upload(Model& model, const uint8_t* bytes, size_t size);
+		void Upload(Model& model, const uint8_t* bytes, size_t size, const TerrainMesh* terrain = nullptr);
 		void LoadClouds(const uint8_t* noise, size_t length);
 
 		struct ParticlePass
@@ -99,12 +101,12 @@ namespace Sailor::Web
 		{
 			size_t identity = 0;
 			uint32_t source = UINT32_MAX;
+			RHISceneProxyResourcePtr overrideLods;
 		};
 		TVector<Instance> m_active;
 		TVector<Model> m_models;
 		TVector<Material> m_materials;
 		TVector<Image> m_images;
-		TVector<RHIRenderTargetPtr> m_targets;
 		TMap<ImageKey, uint32_t> m_files;
 		TMap<std::string, TVector<TPair<StringHash, uint32_t>>> m_samplers;
 		RHITexturePtr m_clouds[2];

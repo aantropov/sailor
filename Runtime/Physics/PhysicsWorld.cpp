@@ -441,7 +441,7 @@ public:
 				event.m_second = second->m_instanceId;
 				event.m_bSensor = first->m_bSensor || second->m_bSensor;
 				Canonicalize(event);
-				m_owner.m_contactEvents.push(std::move(event));
+				m_owner.m_contactEvents.Push(std::move(event));
 			}
 		}
 
@@ -478,7 +478,7 @@ public:
 			event.m_normal = FromJoltVector(manifold.mWorldSpaceNormal);
 			event.m_bSensor = first.IsSensor() || second.IsSensor();
 			Canonicalize(event);
-			m_owner.m_contactEvents.push(std::move(event));
+			m_owner.m_contactEvents.Push(std::move(event));
 		}
 
 		Impl& m_owner;
@@ -1362,7 +1362,7 @@ void Physics::PhysicsWorld::DrainContactEvents(
 	TVector<PhysicsContactEvent>& outEvents)
 {
 	PhysicsContactEvent event;
-	while (m_pImpl->m_contactEvents.try_pop(event))
+	while (m_pImpl->m_contactEvents.TryPop(event))
 	{
 		outEvents.Add(std::move(event));
 	}
@@ -1398,5 +1398,5 @@ void Physics::PhysicsWorld::Clear()
 	m_pImpl->m_bodyMetadata.Clear();
 	m_pImpl->m_retiredBodyMetadata.Clear();
 	PhysicsContactEvent event;
-	while (m_pImpl->m_contactEvents.try_pop(event)) {}
+	while (m_pImpl->m_contactEvents.TryPop(event)) {}
 }

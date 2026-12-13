@@ -1,5 +1,5 @@
 import createSailor from "./SailorWeb.mjs";
-import { assets as prepareAssets, withBytes } from "./Assets.mjs";
+import { assets as prepareAssets, startGame, withBytes } from "./Assets.mjs";
 
 const canvas = document.querySelector("#sailor");
 const loading = document.querySelector("#loading");
@@ -152,7 +152,7 @@ function prepareAudio(sources) {
             context.resume();
         }
     });
-    for (const clip of sources)
+    for (const [index, clip] of sources.entries())
     {
         if (!sounds.has(clip.file))
         {
@@ -170,7 +170,7 @@ function prepareAudio(sources) {
             if (clip.spatial)
             {
                 const panner = new PannerNode(context, { refDistance: clip.minDistance, maxDistance: clip.maxDistance });
-                spatial.push({ panner, index: clip.node * 16 });
+                spatial.push({ panner, index: index * 16 });
                 gain.connect(panner).connect(context.destination);
             }
             else
@@ -206,11 +206,11 @@ async function start() {
         throw new Error("WebGPU is unavailable. Open this game in a WebGPU browser on localhost or HTTPS.");
     }
     let diagnostic;
-    const [adapter, game, manifest, scene, geometry, assets, { programs, requiredLimits }] = await Promise.all([
+    const [adapter, game, manifest, scene, catalog, geometry, { programs, requiredLimits }] = await Promise.all([
         navigator.gpu.requestAdapter({ powerPreference: "high-performance" }),
         createSailor({ canvas, printErr: text => { diagnostic = text; console.error(text); } }),
         load("game.json").then(r => r.json()), load("scene.world").then(r => r.arrayBuffer()),
-        load("geometry.bin").then(r => r.arrayBuffer()), load("assets.bin").then(r => r.arrayBuffer()),
+        load("assets.yaml").then(r => r.arrayBuffer()), load("geometry.bin").then(r => r.arrayBuffer()),
         load("shaders.json").then(r => r.json())
     ]);
     if (!adapter)
@@ -259,9 +259,8 @@ async function start() {
     progress.value = 3;
     message.textContent = "Starting world…";
     bindInput(game);
-    const objects = withBytes(game, scene, (pointer, length) =>
-        withBytes(game, assets, (packed, size) =>
-            game._SailorStart(pointer, length, canvas.width, canvas.height, packed, size)));
+    const objects = await startGame(game, scene, catalog, manifest.files,
+        file => load(file).then(response => response.arrayBuffer()), canvas.width, canvas.height);
     if (objects !== manifest.objects)
     {
         throw new Error(diagnostic || "The scene does not match the build.");
@@ -345,7 +344,7 @@ async function start() {
                 const heap = game.HEAPU8.buffer;
                 const [camera, models] = new Uint32Array(heap, address, 2);
                 audio({ camera: new Float32Array(heap, camera, 16),
-                    models: new Float32Array(heap, models, manifest.objects * 16) });
+                    models: new Float32Array(heap, models, manifest.audio.length * 16) });
             }
             if (!loading.hidden)
             {

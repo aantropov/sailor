@@ -109,6 +109,8 @@ namespace Sailor::GltfImporterUtils
 		std::string& outError,
 		std::string& outWarning);
 
+	SAILOR_SHARED_API bool ReadInverseBind(const tinygltf::Model& model, TVector<glm::mat4>& outMatrices);
+
 	SAILOR_SHARED_API bool TryComposeNodeMatrix(
 		const tinygltf::Node& node,
 		glm::mat4& outMatrix);

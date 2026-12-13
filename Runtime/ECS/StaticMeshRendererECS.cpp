@@ -131,42 +131,7 @@ uint32_t StaticMeshRendererData::ResolveLod(
 	float screenCoverage,
 	uint32_t numAvailableLods) const
 {
-	if (numAvailableLods == 0u)
-	{
-		return 0u;
-	}
-
-	const uint32_t highestAvailableLod = numAvailableLods - 1u;
-	const uint32_t minLod = (std::min)(m_minLod, highestAvailableLod);
-	const uint32_t maxLod = (std::max)(
-		minLod,
-		(std::min)(m_maxLod, highestAvailableLod));
-	uint32_t selectedLod = 0u;
-	const float coverage = (std::clamp)(
-		screenCoverage,
-		0.0f,
-		1.0f);
-	for (size_t thresholdIndex = 0;
-		thresholdIndex < m_screenCoverageThresholds.Num();
-		++thresholdIndex)
-	{
-		const float threshold = m_screenCoverageThresholds[thresholdIndex];
-		if (!std::isfinite(threshold) || coverage >= threshold)
-		{
-			break;
-		}
-
-		selectedLod = static_cast<uint32_t>(thresholdIndex + 1u);
-	}
-
-	const int32_t lodBias = App::GetInstance() ?
-		App::GetActiveGraphicsSettings().m_lodBias : 0;
-	return Settings::ApplyLodBias(
-		selectedLod,
-		numAvailableLods,
-		minLod,
-		maxLod,
-		lodBias);
+	return m_lodPolicy.Resolve(screenCoverage, numAvailableLods);
 }
 
 void StaticMeshRendererData::SetLodSettings(
@@ -176,15 +141,15 @@ void StaticMeshRendererData::SetLodSettings(
 {
 	TVector<float> thresholds = screenCoverageThresholds;
 	NormalizeLodSettings(minLod, maxLod, thresholds);
-	if (m_minLod == minLod && m_maxLod == maxLod &&
-		m_screenCoverageThresholds == thresholds)
+	if (m_lodPolicy.m_minLod == minLod && m_lodPolicy.m_maxLod == maxLod &&
+		m_lodPolicy.m_screenCoverageThresholds == thresholds)
 	{
 		return;
 	}
 
-	m_minLod = minLod;
-	m_maxLod = maxLod;
-	m_screenCoverageThresholds = std::move(thresholds);
+	m_lodPolicy.m_minLod = minLod;
+	m_lodPolicy.m_maxLod = maxLod;
+	m_lodPolicy.m_screenCoverageThresholds = std::move(thresholds);
 	MarkDirty();
 }
 
@@ -816,10 +781,7 @@ void StaticMeshRendererECS::Tick(float deltaTime)
 			auto& proxy = result.m_staticProxy.emplace();
 			proxy.m_meshes = std::move(selectedMeshes);
 			proxy.m_meshModelMatrices = std::move(selectedMatrices);
-			proxy.m_lodPolicy.m_bEnabled = true;
-			proxy.m_lodPolicy.m_minLod = data.m_minLod;
-			proxy.m_lodPolicy.m_maxLod = data.m_maxLod;
-			proxy.m_lodPolicy.m_screenCoverageThresholds = data.m_screenCoverageThresholds;
+			proxy.m_lodPolicy = data.GetLodPolicy();
 			proxy.m_overrideMaterials.Reserve(proxy.m_meshes.Num());
 			proxy.m_renderQueueTags.Reserve(proxy.m_meshes.Num());
 			proxy.m_baseColorFactors.Reserve(proxy.m_meshes.Num());

@@ -17,15 +17,11 @@ namespace Sailor
 	class StaticMeshRendererData final : public ECS::TComponent
 	{
 	public:
-#if defined(SAILOR_WEBGPU)
-		uint32_t m_webSource = UINT32_MAX;
-		uint32_t m_webObject = UINT32_MAX;
-		Math::AABB m_webBounds;
-		uint32_t m_webLods = 0;
-#endif
 		static constexpr uint32_t InvalidSkeletonOffset = (std::numeric_limits<uint32_t>::max)();
 
 		SAILOR_API __forceinline TVector<MaterialPtr>& GetMaterials() { return m_materials; }
+		const TVector<MaterialPtr>& GetMaterials() const { return m_materials; }
+		const RHI::RHILodPolicy& GetLodPolicy() const { return m_lodPolicy; }
 
 		SAILOR_API __forceinline const ModelPtr& GetModel() const { return m_model; }
 		SAILOR_API __forceinline void SetModel(const ModelPtr& model)
@@ -67,9 +63,7 @@ namespace Sailor
 		RHI::RHIShadowCasterProxyPtr m_shadowCaster;
 		uint32_t m_skeletonOffset = InvalidSkeletonOffset;
 		int32_t m_meshIndex = -1;
-		uint32_t m_minLod = 0u;
-		uint32_t m_maxLod = 2u;
-		TVector<float> m_screenCoverageThresholds{ 0.25f, 0.05f };
+		RHI::RHILodPolicy m_lodPolicy{ true };
 		bool m_bInvalidMeshIndexReported = false;
 
 		friend class StaticMeshRendererECS;

@@ -3,6 +3,7 @@
 using System.Globalization;
 using System.Numerics;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text.Json;
 using YamlDotNet.RepresentationModel;
 using Map = YamlDotNet.RepresentationModel.YamlMappingNode;
@@ -11,9 +12,9 @@ using Sequence = YamlDotNet.RepresentationModel.YamlSequenceNode;
 namespace SailorEditor.Workspace;
 
 // The .world keeps the engine's prefab, instance ID and component semantics.
-// Draws and audio reference its object order, so repeated models share GPU storage.
+// Bind side data by owner or FileId, independently of prefab order.
 internal sealed partial class WebGpuAssets(string output, string content, string engineContent, Stream geometry,
-    Stream assets, Action<string> report, CancellationToken token)
+    Action<string> report, CancellationToken token)
 {
     [StructLayout(LayoutKind.Sequential)]
     readonly record struct WebVertex(WorldChunkGeometry.Vertex Vertex, Vector3 Tangent, Vector3 Bitangent);
@@ -24,18 +25,19 @@ internal sealed partial class WebGpuAssets(string output, string content, string
     sealed record Mesh(string? File, long Bytes, int Lods, float Reduction);
     sealed record Draw(int Source, long VertexOffset, long SkinOffset, long IndexOffset, int Count, int Material,
         float[] Bounds);
-    sealed record Texture(string File, bool Srgb, bool Mips, bool Repeat, bool Nearest, int Target = -1);
-    sealed record CameraTarget(string Name, int Width, int Height, string Format);
-    readonly Dictionary<Guid, int> _targetIds = [];
-    readonly List<CameraTarget> _targets = [];
+    sealed record Texture(string File, bool Srgb, bool Mips, bool Repeat, bool Nearest, bool Target = false, Guid FileId = default);
     readonly Dictionary<Guid, Asset> _assets = [];
+    readonly Dictionary<string, Guid> _shaderIds = [];
     readonly Dictionary<string, int> _models = [];
     readonly List<List<Draw>> _draws = [];
     readonly List<Mesh> _meshes = [];
     readonly Dictionary<(Guid Id, bool Skinned, int Landscape), int> _materialIds = [];
     readonly Map _package = new();
     readonly Dictionary<Guid, string> _files = [];
+    readonly Dictionary<string, string> _contentFiles = new(StringComparer.Ordinal);
+    static string Number<T>(T value) where T : IFormattable => value.ToString(null, CultureInfo.InvariantCulture);
     readonly List<object> _audio = [];
+    readonly Sequence _audioOwners = new();
     Texture? _clouds;
     int _objectCount;
     readonly Map _renderers = new();
@@ -57,8 +59,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         try
         {
             using var geometry = File.Create(Path.Combine(output, "geometry.bin"));
-            using var assets = File.Create(Path.Combine(output, "assets.bin"));
-            var exporter = new WebGpuAssets(output, content, engineContent, geometry, assets, report, token);
+            var exporter = new WebGpuAssets(output, content, engineContent, geometry, report, token);
             if (workspace != null)
             {
                 var path = WorkspacePathPolicy.ResolveOwnedPath(workspace, "ProjectSettings.yaml", "Graphics profile");
@@ -101,6 +102,10 @@ internal sealed partial class WebGpuAssets(string output, string content, string
             string name = Text(meta, "filename", Path.GetFileNameWithoutExtension(sidecar));
             var path = WorkspacePathPolicy.ResolveOwnedPath(Path.GetDirectoryName(sidecar)!, name, "Asset filename");
             _assets.Add(id, new(path, meta));
+            if (Text(meta, "assetInfoType") == "Sailor::ShaderAssetInfo")
+            {
+                _shaderIds.TryAdd(path, id);
+            }
         }
     }
 
@@ -112,6 +117,47 @@ internal sealed partial class WebGpuAssets(string output, string content, string
             throw new InvalidDataException($"Missing {type} asset {id}.");
         }
         return asset;
+    }
+
+    string ContentPath(string path)
+    {
+        var relative = Path.GetRelativePath(content, path);
+        if (relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+        {
+            relative = Path.GetRelativePath(engineContent, path);
+        }
+        return relative.Replace('\\', '/');
+    }
+
+    // Preserve engine paths in the virtual filesystem. Only opaque, flat names are served over HTTP.
+    string IncludeFile(string relative, string path)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!_contentFiles.ContainsKey(relative))
+        {
+            using var source = File.OpenRead(path);
+            string file = Convert.ToHexString(SHA256.HashData(source).AsSpan(0, 16)) + ".data";
+            string destination = Path.Combine(output, file);
+            if (!File.Exists(destination))
+            {
+                source.Position = 0;
+                using var copy = File.Create(destination);
+                source.CopyTo(copy);
+            }
+            _contentFiles.Add(relative, file);
+        }
+        return relative;
+    }
+
+    Map CatalogAsset(string type, Asset asset) => new()
+    {
+        { "type", type }, { "metadata", asset.Metadata }, { "path", ContentPath(asset.Path) }
+    };
+
+    Map SourceAsset(string type, Asset asset)
+    {
+        IncludeFile(ContentPath(asset.Path), asset.Path);
+        return CatalogAsset(type, asset);
     }
 
     void WriteWorld(Map world)
@@ -135,7 +181,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
                     var component = (Map)original[index];
                     var properties = Mapping(component, "overrideProperties");
                     var type = Text(component, "typename");
-                    if (PrepareComponent(type, properties))
+                    if (PrepareComponent(type, properties, Text(obj, "instanceId")))
                     {
                         indices.Add(runtime.Children.Count.ToString(CultureInfo.InvariantCulture));
                         runtime.Add(component);
@@ -154,22 +200,14 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         IncludeRuntimeModels();
         var materials = _materialIds.OrderBy(pair => pair.Value)
             .Select(pair => Material(pair.Key.Id, pair.Key.Skinned, pair.Key.Landscape, _particleMaterials.Contains(pair.Value))).ToArray();
-        var files = new Sequence();
-        void Pack(string relative, string path)
-        {
-            token.ThrowIfCancellationRequested();
-            using var input = File.OpenRead(path);
-            files.Add(new Map { { "path", relative }, { "offset", Number(assets.Position) }, { "size", Number(input.Length) } });
-            input.CopyTo(assets);
-        }
         if (_clouds != null)
         {
-            Pack("StarsColor.yaml", Find("StarsColor.yaml"));
-            Pack("BSC5", Find("BSC5"));
+            IncludeFile("StarsColor.yaml", Find("StarsColor.yaml"));
+            IncludeFile("BSC5", Find("BSC5"));
         }
         foreach (var file in _particleFiles)
         {
-            Pack(file, Find(file));
+            IncludeFile(file, Find(file));
         }
         var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
         foreach (var path in Directory.EnumerateFiles(content, "*", options).Order(StringComparer.Ordinal))
@@ -180,19 +218,28 @@ internal sealed partial class WebGpuAssets(string output, string content, string
             {
                 continue;
             }
-            Pack(relative, path);
+            IncludeFile(relative, path);
         }
-        using (var writer = File.CreateText(Path.Combine(output, "scene.world")))
+        // Repacking or reordering resources must leave the world and its FileIds intact.
+        Write("scene.world", new Map { { "name", name }, { "prefabs", prefabs } });
+        Write("assets.yaml", new Map
         {
-            var scene = new Map { { "name", name }, { "prefabs", prefabs }, { "assets", _package }, { "streams", _streams }, { "landscapes", _landscapes },
-                { "meshes", Number(_meshes.Count) }, { "quality", _quality }, { "graphics", _profile }, { "files", files }, { "renderers", _renderers } };
-            new YamlStream(new YamlDocument(scene)).Save(writer, false);
+            { "version", "2" }, { "assets", _package },
+            { "streams", _streams }, { "landscapes", _landscapes }, { "meshes", Number(_meshes.Count) }, { "audioOwners", _audioOwners },
+            { "quality", _quality }, { "graphics", _profile }, { "renderers", _renderers }
+        });
+
+        void Write(string file, Map document)
+        {
+            using var writer = File.CreateText(Path.Combine(output, file));
+            new YamlStream(new YamlDocument(document)).Save(writer, false);
         }
+
         var draws = _draws.SelectMany(model => model).ToArray();
         var manifest = new
         {
-            name, objects = _objectCount, draws, meshes = _meshes, materials, audio = _audio, assetBytes = assets.Length,
-            streams = _streamFiles, images = _images, terrainMaterials = _terrainMaterials, renderTargets = _targets,
+            name, objects = _objectCount, draws, meshes = _meshes, materials, audio = _audio, files = _contentFiles,
+            streams = _streamFiles, images = _images, terrainMaterials = _terrainMaterials,
             sky = _clouds, graphSamplers = _graphSamplers, particles = _particles, sceneDepth = _sceneDepth,
             textureBudgetMiB = _textureBudget, textureHysteresisMiB = _textureHysteresis
         };
@@ -390,7 +437,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         && value is not ("~" or "null") ? value.Split(' ', StringSplitOptions.RemoveEmptyEntries) : [];
 
     // Return true for components instantiated in WebAssembly. Browser-only data is cooked separately.
-    bool PrepareComponent(string type, Map properties)
+    bool PrepareComponent(string type, Map properties, string owner)
     {
         switch (type)
         {
@@ -418,19 +465,17 @@ internal sealed partial class WebGpuAssets(string output, string content, string
                 {
                     if (!_package.Children.ContainsKey(panorama.ToString()))
                     {
-                        using var source = File.OpenRead(Resolve(panorama, "Texture").Path);
-                        _package.Add(panorama.ToString(), new Map { { "type", "panorama" },
-                            { "offset", Number(assets.Position) }, { "size", Number(source.Length) } });
-                        source.CopyTo(assets);
+                        var asset = Resolve(panorama, "Texture");
+                        _package.Add(panorama.ToString(), SourceAsset("panorama", asset));
                     }
                     NormalizeReference(properties, "reflectionMap");
                 }
                 return true;
             case "Sailor::LandscapeComponent":
-                AddLandscape(properties);
+                AddLandscape(properties, owner);
                 return true;
             case "Sailor::WorldStreamingComponent":
-                _streamRequests.Add((_objectCount, Text(properties, "manifestPath")));
+                _streamRequests.Add((owner, Text(properties, "manifestPath")));
                 return true;
             case "Sailor::MeshRendererComponent":
                 if (Reference(properties, "model") != null)
@@ -454,9 +499,10 @@ internal sealed partial class WebGpuAssets(string output, string content, string
             case "Sailor::AudioSourceComponent":
                 if (Reference(properties, "clip") is { } clip && Bool(properties, "autoPlay"))
                 {
+                    _audioOwners.Add(owner);
                     _audio.Add(new
                     {
-                        node = _objectCount, file = CopyMedia(clip, true), loop = Bool(properties, "loop"),
+                        file = CopyMedia(clip, true), loop = Bool(properties, "loop"),
                         spatial = Bool(properties, "spatial"), volume = Float(properties, "volume", 1),
                         pitch = Float(properties, "pitch", 1), minDistance = Float(properties, "minDistance", 1),
                         maxDistance = Float(properties, "maxDistance", 100)
@@ -555,7 +601,6 @@ internal sealed partial class WebGpuAssets(string output, string content, string
                 ? Math.Clamp(Integer(asset.Metadata, "numGeneratedLods", 2), 0, 8) : 0;
             variant.Add("min", new Sequence(Number(lower.X), Number(lower.Y), Number(lower.Z)));
             variant.Add("max", new Sequence(Number(upper.X), Number(upper.Y), Number(upper.Z)));
-            variant.Add("lods", Number(lods));
             _meshes.Add(new(file, target.Position - start, lods,
                 Math.Clamp(Float(asset.Metadata, "lodReductionFactor", .5f), .05f, .95f)));
         }
@@ -565,7 +610,16 @@ internal sealed partial class WebGpuAssets(string output, string content, string
     object Material(Guid id, bool skinned, int landscape, bool particle)
     {
         token.ThrowIfCancellationRequested();
-        var data = id == Guid.Empty ? new Map() : Read(Resolve(id, "Material").Path);
+        var data = new Map();
+        if (id != Guid.Empty)
+        {
+            var material = Resolve(id, "Material");
+            if (!_package.Children.ContainsKey(id.ToString()))
+            {
+                _package.Add(id.ToString(), CatalogAsset("material", material));
+            }
+            data = Read(material.Path);
+        }
         var shader = Reference(data, "shaderUid") is { } uid ? Resolve(uid, "Shader").Path :
             Find(landscape >= 0 ? "Shaders/Landscape.shader" : "Shaders/Standard_glTF.shader");
         if (!_shaders.TryGetValue(shader, out var shaderData))
@@ -625,7 +679,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
             if (Reference(samplers, name) is { } texture)
             {
                 var image = ReadTexture(texture);
-                if (image.Target < 0)
+                if (!image.Target)
                 {
                     PrepareMipFiles(image);
                 }
@@ -687,7 +741,8 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         }
         return new
         {
-            program, shadow, depth, skinned, particle, uniforms, textures, queue, cull = Text(data, "cullMode", "Back"),
+            fileId = id == Guid.Empty ? "" : id.ToString(), program, shadow, depth, skinned, particle, uniforms, textures,
+            queue, cull = Text(data, "cullMode", "Back"),
             motion = defines.Contains("MOTIONS"), surface = defines.Contains("SSLR_SURFACE"),
             blend = Text(data, "blendMode", "None"), depthWrite, depthTest
         };
@@ -759,8 +814,11 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         {
             throw new InvalidDataException("Missing shader stage in " + name);
         }
-        var root = WorkspacePathPolicy.IsInsideRoot(content, path) ? content : engineContent;
-        string asset = Path.GetRelativePath(root, path).Replace('\\', '/');
+        string asset = ContentPath(path);
+        if (_shaderIds.TryGetValue(path, out var shaderId) && !_package.Children.ContainsKey(shaderId.ToString()))
+        {
+            _package.Add(shaderId.ToString(), CatalogAsset("shader", _assets[shaderId]));
+        }
         _jobs.Add(id, new { name, stages, asset, defines, supported, inputs });
     }
 
@@ -816,31 +874,20 @@ internal sealed partial class WebGpuAssets(string output, string content, string
     Guid FileIdAt(string path) => Reference(Read(Find(path + ".asset")), "fileId") ??
         throw new InvalidDataException("Missing fileId for " + path);
 
-    int AddTarget(Guid id)
+    void AddTarget(Guid id)
     {
-        if (_targetIds.TryGetValue(id, out int index))
+        if (_package.Children.ContainsKey(id.ToString()))
         {
-            return index;
+            return;
         }
         var asset = Resolve(id, "Texture");
         if (!asset.Path.EndsWith(".rendertexture", StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidDataException($"Camera output {id} must be a render texture.");
         }
-        var descriptor = Read(asset.Path);
-        string format = Text(descriptor, "format", "R8G8B8A8_UNORM") switch
-        {
-            "R8G8B8A8_UNORM" => "rgba8unorm",
-            "R8G8B8A8_SRGB" => "rgba8unorm-srgb",
-            "R16G16B16A16_SFLOAT" => "rgba16float",
-            _ => throw new InvalidDataException($"Unsupported render texture format in {asset.Path}.")
-        };
-        index = _targets.Count;
-        _targetIds.Add(id, index);
-        _targets.Add(new(Path.GetFileName(asset.Path), Integer(descriptor, "width", 512),
-            Integer(descriptor, "height", 512), format));
-        _package.Add(id.ToString(), new Map { { "type", "target" }, { "index", Number(index) }, { "descriptor", descriptor } });
-        return index;
+        var entry = CatalogAsset("target", asset);
+        entry.Add("descriptor", Read(asset.Path));
+        _package.Add(id.ToString(), entry);
     }
 
     Texture ReadTexture(Guid id)
@@ -848,12 +895,16 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         var asset = Resolve(id, "Texture");
         if (asset.Path.EndsWith(".rendertexture", StringComparison.OrdinalIgnoreCase))
         {
-            int index = AddTarget(id);
-            return new(_targets[index].Name, _targets[index].Format.EndsWith("-srgb"), false, false, false, index);
+            AddTarget(id);
+            return new(ContentPath(asset.Path), false, false, false, false, true, id);
+        }
+        if (!_package.Children.ContainsKey(id.ToString()))
+        {
+            _package.Add(id.ToString(), CatalogAsset("texture", asset));
         }
         var meta = asset.Metadata;
         return new(CopyMedia(id, false), Text(meta, "format", "R8G8B8A8_SRGB").Contains("SRGB", StringComparison.OrdinalIgnoreCase),
-            Bool(meta, "bShouldGenerateMips", true), Text(meta, "clamping", "Repeat") == "Repeat", Text(meta, "filtration") == "Nearest");
+            Bool(meta, "bShouldGenerateMips", true), Text(meta, "clamping", "Repeat") == "Repeat", Text(meta, "filtration") == "Nearest", FileId: id);
     }
 
     string CopyMedia(Guid id, bool audio)

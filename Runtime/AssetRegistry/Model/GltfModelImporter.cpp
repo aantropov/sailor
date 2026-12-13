@@ -192,42 +192,10 @@ bool ModelImporter::ImportModel(const std::string& assetFilepath,
 	}
 
 	TVector<glm::mat4> parsedInverseBind;
-	if (!gltfModel.skins.empty())
+	if (!GltfImporterUtils::ReadInverseBind(gltfModel, parsedInverseBind))
 	{
-		const auto& gltfSkin = gltfModel.skins[0];
-		const size_t numBones = gltfSkin.joints.size();
-		parsedInverseBind.Resize(numBones);
-		for (size_t i = 0; i < numBones; ++i)
-		{
-			parsedInverseBind[i] = glm::mat4(1.0f);
-		}
-
-		GltfAccessorView inverseBindView;
-		if (gltfSkin.inverseBindMatrices >= 0)
-		{
-			if (!TryGetAccessorView(
-					gltfModel, gltfSkin.inverseBindMatrices, TINYGLTF_TYPE_MAT4, numBones, inverseBindView) ||
-				!IsFloatAccessor(*inverseBindView.m_accessor))
-			{
-				SAILOR_LOG_ERROR("Cannot import invalid inverse-bind accessor: %s", assetFilepath.c_str());
-				return false;
-			}
-
-			for (size_t i = 0; i < numBones; ++i)
-			{
-				for (size_t component = 0; component < 16; ++component)
-				{
-					parsedInverseBind[i][static_cast<int32_t>(component / 4)][static_cast<int32_t>(component % 4)] =
-						ReadAccessorFloat(inverseBindView, i, component);
-				}
-
-				if (!Math::AllFinite(parsedInverseBind[i]))
-				{
-					SAILOR_LOG_ERROR("Cannot import non-finite inverse-bind matrix: %s", assetFilepath.c_str());
-					return false;
-				}
-			}
-		}
+		SAILOR_LOG_ERROR("Cannot import inverse bind matrices: %s", assetFilepath.c_str());
+		return false;
 	}
 
 	if (gltfModel.materials.size() == std::numeric_limits<size_t>::max())

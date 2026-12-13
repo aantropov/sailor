@@ -1,78 +1,34 @@
 #include "AssetRegistry/AssetRegistry.h"
 #include "AssetRegistry/Animation/AnimationImporter.h"
-#include "AssetRegistry/Animation/AnimationController.h"
-#include "AssetRegistry/Model/ModelImporter.h"
+#include "AssetRegistry/Animation/AnimationControllerImporter.h"
+#include "AssetRegistry/Model/GltfImporterUtils.h"
+#include "AssetRegistry/Shader/ShaderAssetInfo.h"
+#include <tiny_gltf.h>
+#include "Platform/Web/Assets.h"
 #include "AssetRegistry/Material/MaterialImporter.h"
 #include "AssetRegistry/Texture/RenderTextureDescriptor.h"
 #include "AssetRegistry/Texture/TextureDecode.h"
-#include "AssetRegistry/Texture/TextureImporter.h"
+#include "AssetRegistry/Texture/TextureStreamingInternal.h"
 #include "Math/Math.h"
 #include "RHI/Material.h"
 #include "RHI/Renderer.h"
+#include "RHI/RenderTarget.h"
+#include "RHI/VertexDescription.h"
 #include <glm/gtc/packing.hpp>
 #include "Workspace/WorkspacePathEncoding.h"
-#include <cstring>
 #include <stdexcept>
 
 using namespace Sailor;
+using namespace Sailor::Web;
 
 namespace
 {
-	// assets.bin uses little-endian glTF floats. Never reinterpret packed
-	// translation/rotation/scale as Transform, whose alignment is platform dependent.
-	struct Reader
-	{
-		const uint8_t* bytes;
-		size_t size;
-		size_t offset;
-
-		template<class T>
-		T Read()
-		{
-			if (offset > size || size - offset < sizeof(T))
-			{
-				throw std::runtime_error("Truncated WebGPU asset.");
-			}
-			T value;
-			std::memcpy(&value, bytes + offset, sizeof(T));
-			offset += sizeof(T);
-			return value;
-		}
-
-		void ReadPoses(size_t count, TVector<Math::Transform>& poses)
-		{
-			if (offset > size || count > (size - offset) / (10 * sizeof(float)))
-			{
-				throw std::runtime_error("Invalid animation size.");
-			}
-			poses.Resize(count);
-			for (auto& pose : poses)
-			{
-				pose.m_position = glm::vec4(Read<glm::vec3>(), 1.0f);
-				const auto rotation = Read<glm::vec4>();
-				pose.SetRotation({ rotation.w, rotation.x, rotation.y, rotation.z });
-				pose.m_scale = glm::vec4(Read<glm::vec3>(), 1.0f);
-			}
-		}
-	};
-
-	template<class T, class TAsset>
-	ObjectPtr ReadController(FileId id, const YAML::Node& record, const Memory::ObjectAllocatorPtr& allocator)
-	{
-		auto result = TObjectPtr<T>::Make(allocator, id);
-		TAsset asset;
-		asset.Deserialize(record);
-		TVector<std::string> errors;
-		if (!result->Initialize(asset, errors))
-		{
-			throw std::runtime_error("Invalid animation graph " + id.ToString() + " " +
-				(errors.IsEmpty() ? "" : errors[0]));
-		}
-		return result;
-	}
-
 	std::string ContentPath(std::string_view path)
 	{
+		if (path.starts_with("/Content/"))
+		{
+			path.remove_prefix(1);
+		}
 		if (path.starts_with("Content/"))
 		{
 			path.remove_prefix(8);
@@ -81,139 +37,121 @@ namespace
 	}
 }
 
-void AssetRegistry::LoadPackage(const YAML::Node& package, const Memory::ObjectAllocatorPtr& allocator,
-	const uint8_t* bytes, size_t byteCount)
+// Register metadata before deserializing any prefab. Asset instances are acquired
+// by their normal factories and can be released without losing the catalog.
+void AssetRegistry::Source::LoadPackage(const YAML::Node& package, const Memory::ObjectAllocatorPtr& allocator)
 {
+	m_allocator = allocator;
+	auto* registry = App::GetSubmodule<AssetRegistry>();
 	for (const auto& entry : package)
 	{
 		const auto id = entry.first.as<FileId>();
-		const auto& record = entry.second;
-		const auto type = record["type"].as<std::string>();
-		Reader source{ bytes, byteCount, record["offset"].as<size_t>(0) };
-		if (type == "model")
+		const auto& data = entry.second;
+		const auto type = data["type"].as<std::string>();
+		const auto path = data["path"].as<std::string>();
+		const auto relative = Workspace::PathFromUtf8(path);
+		if (!id || registry->m_loadedAssetInfo.ContainsKey(id) || relative.empty() || relative.is_absolute() ||
+			relative.lexically_normal() != relative || *relative.begin() == "..")
 		{
-			auto model = ModelPtr::Make(allocator, id);
-			for (const auto& variant : record["variants"])
-			{
-				Model::WebVariant selection{ variant["source"].as<uint32_t>(), variant["mesh"].as<int32_t>(), {} };
-				selection.bounds.m_min = variant["min"].as<glm::vec3>();
-				selection.bounds.m_max = variant["max"].as<glm::vec3>();
-				selection.lods = variant["lods"].as<uint32_t>();
-				model->m_boundsAabb.Extend(selection.bounds);
-				for (const auto& material : variant["overrides"])
-				{
-					selection.overrides.Add(material.as<FileId>());
-				}
-				model->m_webVariants.Add(std::move(selection));
-			}
-			auto& inverseBind = model->GetInverseBind();
-			const auto count = record["bones"].as<uint32_t>(0);
-			if (count > 65535)
-			{
-				throw std::runtime_error("Invalid skin size.");
-			}
-			inverseBind.Resize(count);
-			for (auto& matrix : inverseBind)
-			{
-				matrix = source.Read<glm::mat4>();
-			}
-			model->Flush();
-			auto* info = new ModelAssetInfo();
-			m_loadedAssetInfo.Add(id, info);
-			info->Deserialize(record["metadata"]);
-			m_fileIds.Add(record["path"].as<std::string>(), id);
-			m_packagedAssets.Add(id, model);
+			throw std::runtime_error("Invalid asset catalog entry " + path);
 		}
-		else if (type == "panorama")
+		const auto metadata = data["metadata"];
+		const auto handler = registry->m_assetInfoTypes.Find(metadata["assetInfoType"].as<std::string>());
+		if (handler == registry->m_assetInfoTypes.end() || !handler.Value()->GetFactory())
 		{
-			const auto size = record["size"].as<int>();
-			int width = 0;
-			int height = 0;
-			TVector<uint8_t> rgba;
-			if (size <= 0 || source.offset > byteCount || static_cast<size_t>(size) > byteCount - source.offset ||
-				!DecodeTextureBytes(bytes + source.offset, size, true, rgba, width, height) || width != height * 2)
-			{
-				throw std::runtime_error("Expected a 2:1 reflection panorama for " + id.ToString());
-			}
-			auto texture = TexturePtr::Make(allocator, id, UINT32_MAX, width, height);
-			texture->SetDecodedData(std::move(rgba));
-			m_packagedAssets.Add(id, texture);
+			throw std::runtime_error("Unregistered asset type for " + path);
 		}
-		else if (type == "target")
+		auto* info = handler.Value()->CreateAssetInfo();
+		registry->m_loadedAssetInfo.Add(id, info);
+		info->Deserialize(metadata);
+		if (info->GetFileId() != id)
 		{
-			RenderTextureDescriptor descriptor;
-			descriptor.Deserialize(record["descriptor"]);
-			m_packagedAssets.Add(id, TexturePtr::Make(allocator, id, record["index"].as<uint32_t>(),
-				descriptor.m_width, descriptor.m_height));
+			throw std::runtime_error("Mismatched asset ID for " + path);
 		}
-		else if (type == "material")
+		info->m_bWritable = false;
+		info->m_virtualAssetFilepath = path;
+		info->m_folder = "/Content/" + path.substr(0, path.find_last_of('/') + 1);
+		info->m_assetFilename = path.substr(path.find_last_of('/') + 1);
+		// An embedded animation is a secondary asset and must not shadow the model.
+		if ((type != "clip" && type != "texture") || !registry->m_fileIds.ContainsKey(path))
 		{
-			m_packagedAssets.Add(id, MaterialPtr::Make(allocator, id));
+			registry->m_fileIds[path] = id;
 		}
-		else if (type == "clip")
+		m_entries.Add(id, Entry{ handler.Value()->GetFactory(), data, {} });
+	}
+}
+
+template<typename T, typename Create>
+Tasks::TaskPtr<TObjectPtr<T>> AssetRegistry::Source::Load(FileId id, TObjectPtr<T>& out, IAssetFactory* factory, Create create)
+{
+	auto it = m_entries.Find(id);
+	if (it == m_entries.end() || it.Value().factory != factory)
+	{
+		out = nullptr;
+		return {};
+	}
+	auto& entry = it.Value();
+	if (!entry.cached)
+	{
+		entry.cached = create(entry.data, m_allocator);
+	}
+	out = entry.cached.DynamicCast<T>();
+	return Tasks::TaskPtr<TObjectPtr<T>>::Make(out);
+}
+
+bool AssetRegistry::Source::TryUnload(FileId id, IAssetFactory* factory)
+{
+	auto it = m_entries.Find(id);
+	if (it == m_entries.end() || it.Value().factory != factory || !it.Value().cached)
+	{
+		return true;
+	}
+	if (it.Value().cached.GetNumRetainedReferences() != 1)
+	{
+		return false;
+	}
+	it.Value().cached.Clear();
+	return true;
+}
+
+AssetRegistry::AssetRegistry() : m_source(TUniquePtr<Source>::Make()) {}
+
+void AssetRegistry::Source::InitializeTextures()
+{
+	// Node validates world deserialization without a graphics device.
+	m_deviceReady = true;
+	for (const auto& pair : m_entries)
+	{
+		auto texture = pair.m_second->cached.DynamicCast<PackagedTexture>();
+		if (texture)
 		{
-			auto clip = AnimationPtr::Make(allocator, id);
-			clip->m_numBones = record["bones"].as<uint32_t>();
-			clip->m_numFrames = record["frames"].as<uint32_t>();
-			clip->m_duration = record["duration"].as<float>();
-			if (!clip->m_numBones || clip->m_numBones > 65535 || !clip->m_numFrames ||
-				clip->m_numFrames > byteCount / clip->m_numBones / 40 || !std::isfinite(clip->m_duration) ||
-				clip->m_duration < 0.0f)
-			{
-				throw std::runtime_error("Invalid animation clip " + id.ToString());
-			}
-			clip->m_fps = clip->m_duration > 0 ? (clip->m_numFrames - 1) / clip->m_duration : 30.0f;
-			clip->m_skeletonSignature = record["signature"].as<uint64_t>();
-			clip->m_parentBoneIndices.Resize(clip->m_numBones);
-			for (auto& parent : clip->m_parentBoneIndices)
-			{
-				parent = source.Read<int32_t>();
-			}
-			source.ReadPoses(clip->m_numBones, clip->m_restPose);
-			source.ReadPoses(clip->m_numFrames * clip->m_numBones, clip->m_frames);
-			clip->m_revision = 1;
-			m_packagedAssets.Add(id, clip);
-		}
-		else if (type == "controller")
-		{
-			m_packagedAssets.Add(id, ReadController<AnimationController, AnimationControllerAsset>(id, record["data"], allocator));
-		}
-		else if (type == "set")
-		{
-			m_packagedAssets.Add(id, ReadController<AnimationSet, AnimationSetAsset>(id, record["data"], allocator));
-		}
-		else
-		{
-			throw std::runtime_error("Unknown WebGPU asset type " + type);
+			texture->Upload();
 		}
 	}
 }
 
-AssetRegistry::AssetRegistry() = default;
-
-void AssetRegistry::UploadPanoramas()
+void PackagedTexture::Upload()
 {
-	// Node validates scene deserialization without a device. Upload HDR data
-	// only once the player owns a queue, before ReflectionsECS starts ticking.
-	for (auto& asset : m_packagedAssets.GetValues())
+	if (m_targetFormat != RHI::ETextureFormat::UNDEFINED)
 	{
-		auto texture = asset.DynamicCast<Texture>();
-		if (!texture || !texture->HasCpuData())
-		{
-			continue;
-		}
-		const auto& bytes = texture->GetDecodedData();
-		const auto* rgba = reinterpret_cast<const float*>(bytes.GetData());
-		TVector<uint16_t> half;
-		half.Resize(bytes.Num() / sizeof(float));
-		for (size_t i = 0; i < half.Num(); ++i)
-		{
-			half[i] = glm::packHalf1x16(rgba[i]);
-		}
-		texture->m_rhiTexture = RHI::Renderer::GetDriver()->CreateTexture(half.GetData(), half.Num() * sizeof(uint16_t),
-			{ texture->GetWidth(), texture->GetHeight(), 1 }, 1, RHI::ETextureType::Texture2D, RHI::EFormat::R16G16B16A16_SFLOAT);
-		texture->SetDecodedData({});
+		m_rhiTexture = RHI::Renderer::GetDriver()->CreateRenderTarget({ m_width, m_height }, 1, m_targetFormat);
+		return;
 	}
+	if (!HasCpuData())
+	{
+		return;
+	}
+	const auto& bytes = GetDecodedData();
+	const auto* rgba = reinterpret_cast<const float*>(bytes.GetData());
+	TVector<uint16_t> half;
+	half.Resize(bytes.Num() / sizeof(float));
+	for (size_t i = 0; i < half.Num(); ++i)
+	{
+		half[i] = glm::packHalf1x16(rgba[i]);
+	}
+	m_rhiTexture = RHI::Renderer::GetDriver()->CreateTexture(half.GetData(), half.Num() * sizeof(uint16_t),
+		{ GetWidth(), GetHeight(), 1 }, 1, RHI::ETextureType::Texture2D, RHI::EFormat::R16G16B16A16_SFLOAT);
+	SetDecodedData({});
 }
 
 AssetRegistry::~AssetRegistry()
@@ -222,16 +160,6 @@ AssetRegistry::~AssetRegistry()
 	{
 		delete info;
 	}
-	for (auto& asset : m_packagedAssets.GetValues())
-	{
-		asset.ForcelyDestroyObject();
-	}
-}
-
-ObjectPtr AssetRegistry::LoadAsset(IAssetInfoHandler*, const FileId& id, bool)
-{
-	const ObjectPtr* asset = nullptr;
-	return m_packagedAssets.Find(id, asset) ? *asset : ObjectPtr{};
 }
 
 const FileId& AssetRegistry::GetOrLoadFile(std::string_view path)
@@ -254,66 +182,271 @@ AssetInfoPtr AssetRegistry::GetAssetInfoPtr_Internal(std::string_view path) cons
 
 RHI::RHITexturePtr Texture::GetRHI() const { return m_rhiTexture; }
 
-bool Texture::IsReady() const { return m_width > 0 && m_height > 0; }
-bool Material::IsReady() const { return static_cast<bool>(GetFileId()); }
+TextureImporter::TextureSamplerSlotSnapshot TextureImporter::GetTextureSamplerSnapshot(FileId uid)
+{
+	const auto texture = GetLoadedTexture(uid);
+	return texture ? TextureSamplerSlotSnapshot{ 0, 1, texture->GetRHI() } : TextureSamplerSlotSnapshot{};
+}
+
+namespace
+{
+	class PackagedMaterial final : public Material
+	{
+	public:
+		using Material::Material;
+
+		void Publish(const RHI::RHIMaterialPtr& material)
+		{
+			const auto bits = material->GetVertexDescription()->GetVertexAttributeBits();
+			m_rhiMaterials.Insert(bits, material);
+			if (!m_shader)
+			{
+				m_shader = material->GetSourceShader();
+				m_renderState = material->GetRenderState();
+				m_commonShaderBindings = material->GetBindings();
+				m_bIsInitialized.store(true, std::memory_order_release);
+			}
+		}
+	};
+}
+
+// Prefabs can acquire a material before the graphics device exists. Publish
+// the same cooked permutations to current owners and to later reloads.
+void AssetRegistry::Source::RegisterMaterial(FileId uid, const RHI::RHIMaterialPtr& material)
+{
+	m_materials[uid].Add(material);
+	if (auto loaded = m_entries[uid].cached.DynamicCast<PackagedMaterial>())
+	{
+		loaded->Publish(material);
+	}
+}
+
+RHI::RHIMaterialPtr Material::GetOrAddRHI(RHI::RHIVertexDescriptionPtr description)
+{
+	const RHI::RHIMaterialPtr* rhi = nullptr;
+	return description && m_rhiMaterials.Find(description->GetVertexAttributeBits(), rhi) ? *rhi : nullptr;
+}
+
 Tasks::ITaskPtr Material::OnHotReload() { return Object::OnHotReload(); }
 
-const Model::WebVariant* Model::GetWebVariant(int32_t mesh, const TVector<FileId>& overrides) const
+void PackagedModel::AddVariant(Variant&& variant)
 {
-	const WebVariant* fallback = nullptr;
-	for (const auto& variant : m_webVariants)
+	m_boundsAabb.Extend(variant.bounds);
+	m_variants.Add(std::move(variant));
+}
+
+void PackagedModel::Publish()
+{
+	// Geometry is uploaded independently of the model metadata.
+	RefreshSkeleton();
+	m_bIsReady = m_bGpuReady = !m_variants.IsEmpty();
+}
+
+const PackagedModel::Variant* PackagedModel::FindVariant(int32_t mesh, const TVector<MaterialPtr>& materials) const
+{
+	const Variant* best = nullptr;
+	size_t bestMatch = 0;
+	for (const auto& variant : m_variants)
 	{
-		if (variant.mesh == mesh && variant.overrides == overrides)
+		if (variant.mesh != mesh)
 		{
-			return &variant;
+			if (!best && variant.mesh == -1 && variant.overrides.IsEmpty())
+			{
+				best = &variant;
+			}
+			continue;
 		}
-		if (variant.overrides.IsEmpty() && (variant.mesh == mesh || (variant.mesh == -1 && !fallback)))
+		// A partial override can match several permutations. Prefer the most
+		// specific match, independent of the order of instances in the export.
+		size_t match = 1;
+		for (size_t i = 0; i < variant.overrides.Num(); ++i)
 		{
-			fallback = &variant;
+			const auto& id = variant.overrides[i];
+			if (!id)
+			{
+				continue;
+			}
+			if (i >= materials.Num() || !materials[i] || materials[i]->GetFileId() != id)
+			{
+				match = 0;
+				break;
+			}
+			++match;
+		}
+		if (match > bestMatch)
+		{
+			bestMatch = match;
+			best = &variant;
 		}
 	}
-	return fallback;
+	return best;
 }
 
-bool ModelImporter::LoadModel_Immediate(FileId uid, ModelPtr& model)
+ModelImporter::ModelImporter(ModelAssetInfoHandler*, Tasks::Scheduler* scheduler, AssetRegistry* registry)
+	: m_scheduler(scheduler), m_assetRegistry(registry) {}
+ModelImporter::~ModelImporter() = default;
+
+TextureImporter::TextureImporter(TextureAssetInfoHandler*)
+	: m_textureSamplersBindings(RHI::RHIShaderBindingSetPtr::Make()) {}
+TextureImporter::~TextureImporter() = default;
+
+Tasks::TaskPtr<ModelPtr> ModelImporter::LoadModel(FileId uid, ModelPtr& out)
 {
-	model = App::GetSubmodule<AssetRegistry>()->LoadAssetFromFile<Model>(uid);
-	return model.IsValid();
+	return AssetRegistry::Source::Get().Load(uid, out, this, [&](const YAML::Node& record, const auto& allocator)
+	{
+		auto model = TObjectPtr<PackagedModel>::Make(allocator, uid);
+		for (const auto& variant : record["variants"])
+		{
+			PackagedModel::Variant selection{ variant["source"].as<uint32_t>(), variant["mesh"].as<int32_t>(), {} };
+			selection.bounds.m_min = variant["min"].as<glm::vec3>();
+			selection.bounds.m_max = variant["max"].as<glm::vec3>();
+			for (const auto& material : variant["overrides"])
+			{
+				selection.overrides.Add(material.as<FileId>());
+			}
+			model->AddVariant(std::move(selection));
+		}
+		if (record["skinned"].as<bool>(false))
+		{
+			const auto file = m_assetRegistry->GetAssetInfoPtr(uid)->GetAssetFilepath();
+			tinygltf::Model gltf;
+			std::string error, warning;
+			if (!GltfImporterUtils::LoadModel(file, true, gltf, error, warning) ||
+				!GltfImporterUtils::ReadInverseBind(gltf, model->GetInverseBind()) || model->GetInverseBind().IsEmpty())
+			{
+				throw std::runtime_error("Invalid skin in " + file + " " + error);
+			}
+		}
+		model->Publish();
+		return model;
+	});
 }
 
-bool AnimationImporter::LoadAnimation_Immediate(FileId uid, AnimationPtr& clip)
+Tasks::TaskPtr<TexturePtr> TextureImporter::LoadTexture(FileId uid, TexturePtr& out, bool)
 {
-	clip = App::GetSubmodule<AssetRegistry>()->LoadAssetFromFile<Animation>(uid);
-	return clip.IsValid();
+	auto& source = AssetRegistry::Source::Get();
+	return source.Load(uid, out, this, [&](const YAML::Node& record, const auto& allocator)
+	{
+		const auto type = record["type"].as<std::string>();
+		auto texture = TObjectPtr<PackagedTexture>::Make(allocator, uid);
+		if (type == "target")
+		{
+			RenderTextureDescriptor descriptor;
+			descriptor.Deserialize(record["descriptor"]);
+			texture->m_targetFormat = descriptor.m_format;
+			texture->m_width = descriptor.m_width;
+			texture->m_height = descriptor.m_height;
+		}
+		else if (type == "panorama")
+		{
+			TVector<uint8_t> bytes, rgba;
+			if (!App::GetSubmodule<AssetRegistry>()->ReadContentBinary(record["path"].as<std::string>(), bytes) ||
+				bytes.IsEmpty() || bytes.Num() > INT32_MAX ||
+				!DecodeTextureBytes(bytes.GetData(), static_cast<int>(bytes.Num()), true, rgba, texture->m_width, texture->m_height) ||
+				texture->m_width != texture->m_height * 2)
+			{
+				throw std::runtime_error("Expected a 2:1 reflection panorama for " + uid.ToString());
+			}
+			texture->SetDecodedData(std::move(rgba));
+		}
+		if (source.m_deviceReady)
+		{
+			texture->Upload();
+		}
+		return texture;
+	});
 }
 
-// Browser metadata is read-only and has no filesystem handlers.
-AssetInfo::AssetInfo() : m_metaLoadTime(0), m_assetImportTime(0), m_bWritable(false) {}
-std::string AssetInfo::GetAssetInfoType() const { return GetTypeInfo().Name(); }
-YAML::Node AssetInfo::Serialize() const { return SerializeReflectedAssetInfo(*this); }
-void AssetInfo::Deserialize(const YAML::Node& node) { DeserializeReflectedAssetInfo(*this, node); }
-void AssetInfo::CopyMetadata(const AssetInfo& source) { CopyReflectedAssetInfo(*this, source); }
+MaterialImporter::MaterialImporter(MaterialAssetInfoHandler*) : m_allocator(Memory::ObjectAllocatorPtr::Make(EAllocationPolicy::SharedMemory_MultiThreaded)) {}
+MaterialImporter::~MaterialImporter() = default;
+void MaterialImporter::OnImportAsset(AssetInfoPtr) {}
+void MaterialImporter::OnUpdateAssetInfo(AssetInfoPtr, bool) {}
+
+TexturePtr TextureImporter::GetLoadedTexture(FileId uid)
+{
+	AssetRegistry::Source::Entry* entry = nullptr;
+	return AssetRegistry::Source::Get().m_entries.Find(uid, entry) ? entry->cached.DynamicCast<Texture>() : TexturePtr{};
+}
+
+Tasks::TaskPtr<TexturePtr> TextureImporter::GetLoadPromise(FileId uid)
+{
+	const auto asset = GetLoadedTexture(uid);
+	return asset ? Tasks::TaskPtr<TexturePtr>::Make(asset) : Tasks::TaskPtr<TexturePtr>{};
+}
+
+MaterialPtr MaterialImporter::GetLoadedMaterial(FileId uid)
+{
+	AssetRegistry::Source::Entry* entry = nullptr;
+	return AssetRegistry::Source::Get().m_entries.Find(uid, entry) ? entry->cached.DynamicCast<Material>() : MaterialPtr{};
+}
+
+Tasks::TaskPtr<MaterialPtr> MaterialImporter::GetLoadPromise(FileId uid)
+{
+	const auto asset = GetLoadedMaterial(uid);
+	return asset ? Tasks::TaskPtr<MaterialPtr>::Make(asset) : Tasks::TaskPtr<MaterialPtr>{};
+}
+
+Tasks::TaskPtr<MaterialPtr> MaterialImporter::LoadMaterial(FileId uid, MaterialPtr& out)
+{
+	auto& source = AssetRegistry::Source::Get();
+	return source.Load(uid, out, this, [&](const YAML::Node&, const auto& allocator)
+	{
+		auto material = TObjectPtr<PackagedMaterial>::Make(allocator, uid);
+		const TVector<RHI::RHIMaterialPtr>* variants = nullptr;
+		if (source.m_materials.Find(uid, variants))
+		{
+			for (const auto& variant : *variants)
+			{
+				material->Publish(variant);
+			}
+		}
+		return material;
+	});
+}
+
+// Cooked loads complete synchronously. The same ownership check applies to
+// deferred collection and Force, which has no pending worker to wait for here.
+bool ModelImporter::TryUnloadAsset(FileId uid, bool) { return AssetRegistry::Source::Get().TryUnload(uid, this); }
+bool TextureImporter::TryUnloadAsset(FileId uid, bool) { return AssetRegistry::Source::Get().TryUnload(uid, this); }
+bool MaterialImporter::TryUnloadAsset(FileId uid, bool) { return AssetRegistry::Source::Get().TryUnload(uid, this); }
+void ModelImporter::CollectGarbage() { CollectPendingUnloads(); }
+void TextureImporter::CollectGarbage() { CollectPendingUnloads(); }
+void MaterialImporter::CollectGarbage() { CollectPendingUnloads(); }
+void ShaderCompiler::CollectGarbage() {}
+
+// Packaged content is read-only. Sidecars have already been registered in memory.
 bool AssetInfo::SaveMetaFile() { return false; }
-IAssetInfoHandler* AssetInfo::GetHandler() { return nullptr; }
 
-FileId AssetRegistry::RegisterPackagedResource(std::string_view path, const TexturePtr& texture)
+AssetInfoPtr IAssetInfoHandler::LoadAssetInfo(const std::string& path, const std::string& virtualPath,
+	EAssetMountKind, bool, bool, bool) const
 {
+	std::string_view name = virtualPath.empty() ? path : virtualPath;
+	if (name.ends_with(".asset")) name.remove_suffix(6);
+	return App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr(name);
+}
+
+AssetInfoPtr IAssetInfoHandler::ImportAsset(const std::string& path, const std::string& virtualPath, bool, bool) const
+{
+	return App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr(virtualPath.empty() ? path : virtualPath);
+}
+
+bool IAssetInfoHandler::ReloadAssetInfo(AssetInfoPtr, bool, bool) const { return false; }
+
+FileId AssetRegistry::Source::RegisterShader(std::string_view path)
+{
+	auto* registry = App::GetSubmodule<AssetRegistry>();
 	const auto key = ContentPath(path);
-	if (const auto& registered = GetOrLoadFile(key))
+	if (const auto& registered = registry->GetOrLoadFile(key))
 	{
 		return registered;
 	}
-	const FileId uid = texture ? texture->GetFileId() : FileId(key);
-	AssetInfoPtr info = texture ? static_cast<AssetInfoPtr>(new TextureAssetInfo()) : new AssetInfo();
+	auto* info = new ShaderAssetInfo();
+	info->m_bWritable = false;
 	info->m_virtualAssetFilepath = key;
-	info->m_fileId = uid;
-	m_fileIds.Add(key, uid);
-	m_loadedAssetInfo.Add(uid, info);
-	if (texture)
-	{
-		m_packagedAssets.Add(uid, texture);
-	}
-	return uid;
+	info->m_fileId = FileId(key);
+	registry->m_fileIds.Add(key, info->m_fileId);
+	registry->m_loadedAssetInfo.Add(info->m_fileId, info);
+	return info->m_fileId;
 }
 
 std::string AssetRegistry::GetCacheFolder()
@@ -331,26 +464,6 @@ bool AssetRegistry::ResolveContentFile(std::string_view path, AssetReadLocation&
 	location.m_physicalPath = "/Content" / relative;
 	location.m_virtualPath = path;
 	return std::filesystem::is_regular_file(location.m_physicalPath);
-}
-
-bool AssetRegistry::ReadContentText(std::string_view path, std::string& text) const
-{
-	AssetReadLocation file;
-	return ResolveContentFile(path, file) && FileSystem::ReadText(file.m_physicalPath, text);
-}
-
-TextureImporter::TextureImporter() : m_textureSamplersBindings(RHI::RHIShaderBindingSetPtr::Make()) {}
-
-bool TextureImporter::LoadAsset(FileId uid, ObjectPtr& out, bool)
-{
-	out = App::GetSubmodule<AssetRegistry>()->LoadAssetFromFile<Texture>(uid);
-	return out.IsValid();
-}
-
-Tasks::TaskPtr<TexturePtr> TextureImporter::LoadTexture(FileId uid, TexturePtr& out)
-{
-	out = App::GetSubmodule<AssetRegistry>()->LoadAssetFromFile<Texture>(uid);
-	return Tasks::TaskPtr<TexturePtr>::Make(out);
 }
 
 bool TextureImporter::CaptureCpuDecodeRequest(const TextureAssetInfo& asset, CpuDecodeRequest& request)

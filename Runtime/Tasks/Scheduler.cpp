@@ -368,7 +368,7 @@ Scheduler::~Scheduler()
 	}
 
 	TaskSyncBlock* block = nullptr;
-	while (m_freeList.try_pop(block))
+	while (m_freeList.TryPop(block))
 	{
 		delete block;
 	}
@@ -764,7 +764,7 @@ bool Scheduler::HasThread(DWORD threadId) const
 TUniquePtr<TaskSyncBlock> Scheduler::AcquireTaskSyncBlock()
 {
 	TaskSyncBlock* block = nullptr;
-	if (m_freeList.try_pop(block))
+	if (m_freeList.TryPop(block))
 	{
 		block->m_bCompletionFlag = false;
 		return TUniquePtr<TaskSyncBlock>(block);
@@ -780,5 +780,5 @@ TaskSyncBlock& Scheduler::GetTaskSyncBlock(const ITask& task)
 
 void Scheduler::ReleaseTaskSyncBlock(TUniquePtr<TaskSyncBlock> block)
 {
-	m_freeList.push(block.Release());
+	m_freeList.Push(block.Release());
 }

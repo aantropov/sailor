@@ -131,12 +131,6 @@ void Material::SetRenderState(const RHI::RenderState& renderState)
 	AdvanceRenderMetadataRevision();
 }
 
-bool Material::IsReady() const
-{
-	return m_bIsInitialized.load(std::memory_order_acquire) && m_shader && m_shader->IsReady() &&
-		m_commonShaderBindings.IsValid() && m_commonShaderBindings->IsReady();
-}
-
 bool Material::HasGpuInitializationFailed() const
 {
 	bool failed = m_commonShaderBindings && m_commonShaderBindings->HasInitializationFailed();
@@ -830,19 +824,6 @@ const FileId& MaterialImporter::CreateMaterialAsset(const std::string& assetFile
 	return App::GetSubmodule<AssetRegistry>()->GetOrLoadFile(assetFilepath);
 }
 
-bool MaterialImporter::LoadMaterial_Immediate(FileId uid, MaterialPtr& outMaterial)
-{
-	SAILOR_PROFILE_FUNCTION();
-	auto task = LoadMaterial(uid, outMaterial);
-	if (!task)
-	{
-		return false;
-	}
-	task->Wait();
-
-	return task->GetResult().IsValid();
-}
-
 MaterialPtr MaterialImporter::GetLoadedMaterial(FileId uid)
 {
 	MaterialPtr material;
@@ -1031,21 +1012,6 @@ Tasks::TaskPtr<MaterialPtr> MaterialImporter::LoadMaterial(FileId uid, MaterialP
 	m_promises.Unlock(uid);
 	task->Run();
 	return task;
-}
-
-bool MaterialImporter::LoadAsset(FileId uid, TObjectPtr<Object>& out, bool bImmediate)
-{
-	MaterialPtr outAsset;
-	if (bImmediate)
-	{
-		bool bRes = LoadMaterial_Immediate(uid, outAsset);
-		out = outAsset;
-		return bRes;
-	}
-
-	auto task = LoadMaterial(uid, outAsset);
-	out = outAsset;
-	return task.IsValid();
 }
 
 void MaterialImporter::CollectGarbage()

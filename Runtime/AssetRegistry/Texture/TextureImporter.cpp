@@ -415,9 +415,6 @@ bool TextureImporter::DecodeTextureCpu(const CpuDecodeRequest& request, ByteCode
 	return true;
 }
 
-Texture::Texture(FileId uid) : Object(uid) {}
-Texture::~Texture() = default;
-
 RHI::RHITexturePtr Texture::GetRHI() const
 {
 	if (const auto slot = m_streamingSlot.load(std::memory_order_acquire))
@@ -432,15 +429,22 @@ RHI::RHITexturePtr Texture::GetRHI() const
 	return m_rhiTexture;
 }
 
-bool Texture::IsReady() const
+TextureImporter::TextureSamplerSlotSnapshot TextureImporter::GetTextureSamplerSnapshot(FileId uid)
 {
-	const auto image = GetRHI();
-	return image && image->IsReady();
+	TextureSamplerSlotSnapshot slot;
+	const auto index = GetTextureIndex(uid);
+	if (index && IsUserTextureSamplerIndexValid(index))
+	{
+		const uint32_t requested = static_cast<uint32_t>(index);
+		ReadTextureSamplers(&requested, &slot, 1);
+	}
+	return slot;
 }
 
 TextureImporter::TextureImporter(TextureAssetInfoHandler* infoHandler)
 {
 	SAILOR_PROFILE_FUNCTION();
+	m_source = TUniquePtr<Source>::Make(*this, *infoHandler);
 	m_allocator = ObjectAllocatorPtr::Make(EAllocationPolicy::SharedMemory_MultiThreaded);
 	const auto& quality = App::GetActiveGraphicsSettings();
 	if (quality.m_textureStreamingBudgetMiB)
@@ -449,7 +453,6 @@ TextureImporter::TextureImporter(TextureAssetInfoHandler* infoHandler)
 		m_streaming->m_stats.m_budgetBytes = uint64_t(quality.m_textureStreamingBudgetMiB) << 20u;
 		m_streaming->m_stats.m_hysteresisBytes = uint64_t(quality.m_textureStreamingHysteresisMiB) << 20u;
 	}
-	infoHandler->Subscribe(this);
 
 	auto& driver = RHI::Renderer::GetDriver();
 
@@ -484,7 +487,8 @@ TextureImporter::TextureImporter(TextureAssetInfoHandler* infoHandler)
 
 TextureImporter::~TextureImporter()
 {
-	for (auto& instance : m_textures)
+	m_source->Unsubscribe();
+	for (auto& instance : m_source->m_textures)
 	{
 		instance.m_second.m_texture.DestroyObject(m_allocator);
 	}
@@ -493,14 +497,14 @@ TextureImporter::~TextureImporter()
 TexturePtr TextureImporter::GetLoadedTexture(FileId uid)
 {
 	TextureEntry entry;
-	m_textures.TryGet(uid, entry);
+	m_source->m_textures.TryGet(uid, entry);
 	return entry.m_texture;
 }
 
 Tasks::TaskPtr<TexturePtr> TextureImporter::GetLoadPromise(FileId uid)
 {
 	TextureEntry entry;
-	m_textures.TryGet(uid, entry);
+	m_source->m_textures.TryGet(uid, entry);
 	return entry.m_load;
 }
 
@@ -512,14 +516,14 @@ Tasks::TaskPtr<TVector<TextureImporter::CpuTextureSnapshot>> TextureImporter::Ca
 		return Tasks::TaskPtr<TVector<CpuTextureSnapshot>>::Make(TVector<CpuTextureSnapshot>{});
 	}
 
-	m_textures.LockAll();
+	m_source->m_textures.LockAll();
 	TVector<TexturePtr> loaded;
 	TVector<Tasks::ITaskPtr> previous;
 	loaded.Reserve(textures.Num());
 	for (const auto& texture : textures)
 	{
 		TextureEntry* entry = nullptr;
-		if (texture && m_textures.Find(texture->GetFileId(), entry))
+		if (texture && m_source->m_textures.Find(texture->GetFileId(), entry))
 		{
 			loaded.Add(entry->m_texture);
 			previous.Add(entry->m_lastAccess);
@@ -564,12 +568,12 @@ Tasks::TaskPtr<TVector<TextureImporter::CpuTextureSnapshot>> TextureImporter::Ca
 	for (const auto& texture : textures)
 	{
 		TextureEntry* entry = nullptr;
-		if (texture && m_textures.Find(texture->GetFileId(), entry))
+		if (texture && m_source->m_textures.Find(texture->GetFileId(), entry))
 		{
 			entry->m_lastAccess = capture;
 		}
 	}
-	m_textures.UnlockAll();
+	m_source->m_textures.UnlockAll();
 	capture->Run();
 	return capture;
 }
@@ -585,7 +589,7 @@ TextureImporter::TextureSamplersSnapshot TextureImporter::GetTextureSamplersSnap
 uint64_t TextureImporter::ReadTextureSamplers(const uint32_t* indices, TextureSamplerSlotSnapshot* slots, size_t count) const
 {
 	uint64_t revision = 0;
-	m_textureSamplersLock.Lock();
+	m_source->m_textureSamplersLock.Lock();
 	if (m_textureSamplersBindings)
 	{
 		const auto& shaderBindings = m_textureSamplersBindings->GetShaderBindings();
@@ -613,7 +617,7 @@ uint64_t TextureImporter::ReadTextureSamplers(const uint32_t* indices, TextureSa
 		}
 		revision = m_textureSamplersBindings->GetDescriptorRevision();
 	}
-	m_textureSamplersLock.Unlock();
+	m_source->m_textureSamplersLock.Unlock();
 	return revision;
 }
 
@@ -621,10 +625,10 @@ uint64_t TextureImporter::CalculateTextureSamplersRevision(
 	const TVector<uint32_t>& requestedIndices) const
 {
 	size_t result = Fnv1aOffsetBasis;
-	m_textureSamplersLock.Lock();
+	m_source->m_textureSamplersLock.Lock();
 	if (!m_textureSamplersBindings)
 	{
-		m_textureSamplersLock.Unlock();
+		m_source->m_textureSamplersLock.Unlock();
 		return 0ull;
 	}
 
@@ -639,7 +643,7 @@ uint64_t TextureImporter::CalculateTextureSamplersRevision(
 			m_textureSamplerSlotRevisions[requestedIndex] : 0ull;
 		HashCombine(result, requestedIndex, contentRevision);
 	}
-	m_textureSamplersLock.Unlock();
+	m_source->m_textureSamplersLock.Unlock();
 	return static_cast<uint64_t>(result);
 }
 
@@ -651,7 +655,7 @@ bool TextureImporter::RegisterTextureSamplerBinding(RHI::RHITexturePtr texture, 
 		return false;
 	}
 
-	m_textureSamplersLock.Lock();
+	m_source->m_textureSamplersLock.Lock();
 	const size_t nextIndex = m_textureSamplersCurrentIndex.load(std::memory_order_relaxed);
 	const bool bCanRegister = IsUserTextureSamplerIndexValid(nextIndex);
 	bool bRegistered = false;
@@ -668,7 +672,7 @@ bool TextureImporter::RegisterTextureSamplerBinding(RHI::RHITexturePtr texture, 
 		}
 	}
 
-	m_textureSamplersLock.Unlock();
+	m_source->m_textureSamplersLock.Unlock();
 	return bRegistered;
 }
 
@@ -679,9 +683,9 @@ bool TextureImporter::UpdateTextureSamplerBinding(RHI::RHITexturePtr texture, ui
 		return false;
 	}
 
-	m_textureSamplersLock.Lock();
+	m_source->m_textureSamplersLock.Lock();
 	const bool bUpdated = UpdateTextureSamplerBindingLocked(std::move(texture), index);
-	m_textureSamplersLock.Unlock();
+	m_source->m_textureSamplersLock.Unlock();
 	return bUpdated;
 }
 
@@ -733,7 +737,7 @@ void TextureImporter::OnUpdateAssetInfo(AssetInfoPtr inAssetInfo, bool bWasExpir
 	const auto uid = assetInfo->GetFileId();
 	const bool bIsRenderTexture =
 		Utils::GetFileExtension(assetInfo->GetAssetFilename().c_str()) == "rendertexture";
-	auto& entry = m_textures.At_Lock(uid);
+	auto& entry = m_source->m_textures.At_Lock(uid);
 	entry.m_bCpuBuffersRequested = assetInfo->ShouldKeepCpuBuffers() && !bIsRenderTexture;
 	if (token)
 	{
@@ -747,7 +751,7 @@ void TextureImporter::OnUpdateAssetInfo(AssetInfoPtr inAssetInfo, bool bWasExpir
 	}
 	entry.m_lastAccess = entry.m_load;
 	auto task = entry.m_load;
-	m_textures.Unlock(uid);
+	m_source->m_textures.Unlock(uid);
 	auto acknowledge = Tasks::CreateTask<bool>("Acknowledge texture reload"_h, [registry, token, task]()
 		{
 			const bool succeeded = task->GetResult().IsValid();
@@ -766,7 +770,7 @@ void TextureImporter::OnImportAsset(AssetInfoPtr assetInfo)
 
 bool TextureImporter::IsTextureLoaded(FileId uid) const
 {
-	return m_textures.ContainsKey(uid);
+	return m_source->m_textures.ContainsKey(uid);
 }
 
 bool TextureImporter::ImportTexture(FileId uid, ByteCode& decodedData, int32_t& width, int32_t& height, uint32_t& mipLevels)
@@ -866,17 +870,17 @@ Tasks::TaskPtr<TextureImporter::CpuTextureSnapshot> TextureImporter::LoadCpuText
 	CpuDecodeRequest source;
 	if (!info || !CaptureCpuDecodeRequest(*info, source)) return {};
 	const auto clamping = info->GetClamping();
-	auto& entry = m_cpuTextures.At_Lock(uid);
+	auto& entry = m_source->m_cpuTextures.At_Lock(uid);
 	if (entry.m_load && entry.m_source == source && entry.m_clamping == clamping)
 	{
 		auto task = entry.m_load;
-		m_cpuTextures.Unlock(uid);
+		m_source->m_cpuTextures.Unlock(uid);
 		return task;
 	}
 	entry.m_source = source;
 	entry.m_clamping = clamping;
 	entry.m_load = Tasks::CreateTask<CpuTextureSnapshot>("Decode CPU texture"_h,
-		[source = std::move(source), clamping, decode = m_decodeTexture]()
+		[source = std::move(source), clamping, decode = m_source->m_decodeTexture]()
 		{
 			CpuTextureSnapshot result;
 			result.m_source = source;
@@ -894,22 +898,9 @@ Tasks::TaskPtr<TextureImporter::CpuTextureSnapshot> TextureImporter::LoadCpuText
 			return result;
 		});
 	auto task = entry.m_load;
-	m_cpuTextures.Unlock(uid);
+	m_source->m_cpuTextures.Unlock(uid);
 	task->Run();
 	return task;
-}
-
-bool TextureImporter::LoadTexture_Immediate(FileId uid, TexturePtr& outTexture)
-{
-	auto task = LoadTexture(uid, outTexture);
-	if (!task)
-	{
-		outTexture = nullptr;
-		return false;
-	}
-
-	task->Wait();
-	return task->GetResult().IsValid();
 }
 
 namespace
@@ -984,7 +975,7 @@ Tasks::TaskPtr<TexturePtr> TextureImporter::CreateTextureTask(
 		(format == RHI::ETextureFormat::R8G8B8A8_SRGB || format == RHI::ETextureFormat::R8G8B8A8_UNORM);
 	using Data = TextureStreaming::Image;
 	auto decode = Tasks::CreateTask<TSharedPtr<Data>>("Decode texture"_h,
-		[source, format, stream, decodeTexture = m_decodeTexture,
+		[source, format, stream, decodeTexture = m_source->m_decodeTexture,
 			preview = stream ? m_streaming->m_previewSize.load() : 0u]()
 		{
 			return ReadTextureLevel(source, format, stream ? TextureStreaming::NoMip : 0u, decodeTexture, preview);
@@ -1038,7 +1029,7 @@ Tasks::TaskPtr<TexturePtr> TextureImporter::CreateTextureTask(
 			driver->SetDebugName(rhi, source.m_filepath);
 
 			size_t index = 0;
-			m_textureSamplersIndices.TryGet(source.m_fileId, index);
+			m_source->m_textureSamplersIndices.TryGet(source.m_fileId, index);
 			if (IsUserTextureSamplerIndexValid(index))
 			{
 				if (!UpdateTextureSamplerBinding(rhi, static_cast<uint32_t>(index)))
@@ -1053,8 +1044,8 @@ Tasks::TaskPtr<TexturePtr> TextureImporter::CreateTextureTask(
 					SAILOR_LOG_ERROR("Cannot register texture sampler '%s'.", source.m_filepath.c_str());
 					return TexturePtr{};
 				}
-				m_textureSamplersIndices.At_Lock(source.m_fileId) = index;
-				m_textureSamplersIndices.Unlock(source.m_fileId);
+				m_source->m_textureSamplersIndices.At_Lock(source.m_fileId) = index;
+				m_source->m_textureSamplersIndices.Unlock(source.m_fileId);
 			}
 
 			texture->m_residency.Clear();
@@ -1106,7 +1097,7 @@ Tasks::TaskPtr<TexturePtr> TextureImporter::LoadTexture(FileId uid, TexturePtr& 
 	const bool bIsRenderTexture =
 		Utils::GetFileExtension(assetInfo->GetAssetFilename().c_str()) == "rendertexture";
 
-	auto& entry = m_textures.At_Lock(uid);
+	auto& entry = m_source->m_textures.At_Lock(uid);
 	auto& promise = entry.m_load;
 	auto& texture = entry.m_texture;
 	const bool bKeepCpu = assetInfo->ShouldKeepCpuBuffers() && !bIsRenderTexture;
@@ -1121,7 +1112,7 @@ Tasks::TaskPtr<TexturePtr> TextureImporter::LoadTexture(FileId uid, TexturePtr& 
 		{
 			outTexture = texture;
 			auto task = promise;
-			m_textures.Unlock(uid);
+			m_source->m_textures.Unlock(uid);
 			return task;
 		}
 		bCpuOnly = true;
@@ -1133,7 +1124,7 @@ Tasks::TaskPtr<TexturePtr> TextureImporter::LoadTexture(FileId uid, TexturePtr& 
 		{
 			outTexture = texture;
 			auto task = Tasks::TaskPtr<TexturePtr>::Make(texture);
-			m_textures.Unlock(uid);
+			m_source->m_textures.Unlock(uid);
 			return task;
 		}
 		bCpuOnly = true;
@@ -1148,7 +1139,7 @@ Tasks::TaskPtr<TexturePtr> TextureImporter::LoadTexture(FileId uid, TexturePtr& 
 	entry.m_lastAccess = promise;
 	outTexture = texture;
 	auto task = promise;
-	m_textures.Unlock(uid);
+	m_source->m_textures.Unlock(uid);
 	task->Run();
 	return task;
 }
@@ -1274,7 +1265,7 @@ Tasks::TaskPtr<TexturePtr> TextureImporter::CreateRenderTextureTask(
 			driver->SetDebugName(rhi, source.m_filepath);
 
 			size_t index = 0;
-			m_textureSamplersIndices.TryGet(source.m_fileId, index);
+			m_source->m_textureSamplersIndices.TryGet(source.m_fileId, index);
 			if (IsUserTextureSamplerIndexValid(index))
 			{
 				if (!UpdateTextureSamplerBinding(rhi, static_cast<uint32_t>(index)))
@@ -1290,8 +1281,8 @@ Tasks::TaskPtr<TexturePtr> TextureImporter::CreateRenderTextureTask(
 						source.m_filepath.c_str());
 					return TexturePtr{};
 				}
-				m_textureSamplersIndices.At_Lock(source.m_fileId) = index;
-				m_textureSamplersIndices.Unlock(source.m_fileId);
+				m_source->m_textureSamplersIndices.At_Lock(source.m_fileId) = index;
+				m_source->m_textureSamplersIndices.Unlock(source.m_fileId);
 			}
 
 			texture->m_rhiTexture = std::move(rhi);
@@ -1312,26 +1303,10 @@ Tasks::TaskPtr<TexturePtr> TextureImporter::CreateRenderTextureTask(
 
 size_t TextureImporter::GetTextureIndex(FileId uid)
 {
-	size_t res = m_textureSamplersIndices.At_Lock(uid);
-	m_textureSamplersIndices.Unlock(uid);
+	size_t res = m_source->m_textureSamplersIndices.At_Lock(uid);
+	m_source->m_textureSamplersIndices.Unlock(uid);
 
 	return res;
-}
-
-bool TextureImporter::LoadAsset(FileId uid, TObjectPtr<Object>& out, bool bImmediate)
-{
-	TexturePtr outAsset;
-	if (bImmediate)
-	{
-		bool bRes = LoadTexture_Immediate(uid, outAsset);
-		out = outAsset;
-		return bRes;
-	}
-
-	LoadTexture(uid, outAsset);
-	out = outAsset;
-
-	return true;
 }
 
 void TextureImporter::CollectGarbage()
@@ -1340,8 +1315,8 @@ void TextureImporter::CollectGarbage()
 	CollectPendingUnloads();
 	const bool sample = m_streaming && m_streaming->m_bSampled;
 	uint64_t pinnedBytes = 0;
-	m_textures.LockAll();
-	for (auto& entry : m_textures)
+	m_source->m_textures.LockAll();
+	for (auto& entry : m_source->m_textures)
 	{
 		if (entry.m_second.m_load && entry.m_second.m_load->IsFinished())
 		{
@@ -1364,7 +1339,7 @@ void TextureImporter::CollectGarbage()
 			}
 		}
 	}
-	m_textures.UnlockAll();
+	m_source->m_textures.UnlockAll();
 
 	if (sample)
 	{
@@ -1393,7 +1368,7 @@ void TextureImporter::ProcessStreaming()
 		{
 			const auto id = t.m_source.m_fileId;
 			TextureEntry* entry = nullptr;
-			if (m_textures.Find_Lock(id, entry) && !entry->m_load && !entry->m_bPinned &&
+			if (m_source->m_textures.Find_Lock(id, entry) && !entry->m_load && !entry->m_bPinned &&
 				entry->m_texture && entry->m_texture->m_residency.GetRawPtr() == &t)
 			{
 				auto previous = entry->m_texture->GetRHI();
@@ -1416,7 +1391,7 @@ void TextureImporter::ProcessStreaming()
 					++stats.m_failures;
 				}
 			}
-			m_textures.Unlock(id);
+			m_source->m_textures.Unlock(id);
 		};
 
 	for (const auto& active : c.m_active)
@@ -1477,15 +1452,15 @@ void TextureImporter::ProcessStreaming()
 
 		const auto id = t.m_source.m_fileId;
 		TextureEntry* entry = nullptr;
-		if (!m_textures.Find_Lock(id, entry) || entry->m_lastAccess || entry->m_bPinned ||
+		if (!m_source->m_textures.Find_Lock(id, entry) || entry->m_lastAccess || entry->m_bPinned ||
 			!entry->m_texture || entry->m_texture->m_residency.GetRawPtr() != &t)
 		{
-			m_textures.Unlock(id);
+			m_source->m_textures.Unlock(id);
 			continue;
 		}
 		const auto source = t.m_source;
 		auto decode = Tasks::CreateTask<TSharedPtr<Image>>("Read texture mip"_h,
-			[source, format = t.m_format, mip, decodeTexture = m_decodeTexture]()
+			[source, format = t.m_format, mip, decodeTexture = m_source->m_decodeTexture]()
 			{
 				auto image = ReadTextureLevel(source, format, mip, decodeTexture);
 				return image && HasCurrentTextureSources(source) ? image : TSharedPtr<Image>{};
@@ -1508,7 +1483,7 @@ void TextureImporter::ProcessStreaming()
 		t.m_pendingMip = mip;
 		t.m_upload = upload->ToTaskWithResult();
 		entry->m_lastAccess = t.m_upload;
-		m_textures.Unlock(id);
+		m_source->m_textures.Unlock(id);
 		t.m_upload->Run();
 		stats.m_pendingBytes += reservation;
 		++stats.m_pending;
@@ -1522,9 +1497,9 @@ bool TextureImporter::TryUnloadAsset(FileId uid, bool bForce)
 		Tasks::ITaskPtr inFlight;
 		TexturePtr retired;
 		TextureEntry* entry = nullptr;
-		if (!m_textures.Find_Lock(uid, entry))
+		if (!m_source->m_textures.Find_Lock(uid, entry))
 		{
-			m_textures.Unlock(uid);
+			m_source->m_textures.Unlock(uid);
 			return true;
 		}
 		if (entry->m_lastAccess && !entry->m_lastAccess->IsFinished())
@@ -1539,7 +1514,7 @@ bool TextureImporter::TryUnloadAsset(FileId uid, bool bForce)
 			if (bUnloaded)
 			{
 				size_t index = 0;
-				m_textureSamplersIndices.TryGet(uid, index);
+				m_source->m_textureSamplersIndices.TryGet(uid, index);
 				if (IsUserTextureSamplerIndexValid(index))
 				{
 					const bool evict = !bForce && m_streaming && entry->m_texture && entry->m_texture->IsStreamed();
@@ -1555,13 +1530,13 @@ bool TextureImporter::TryUnloadAsset(FileId uid, bool bForce)
 				if (bUnloaded)
 				{
 					retired = std::move(entry->m_texture);
-					m_textures.ForcelyRemove(uid);
+					m_source->m_textures.ForcelyRemove(uid);
 				}
 			}
-			m_textures.Unlock(uid);
+			m_source->m_textures.Unlock(uid);
 			return bUnloaded;
 		}
-		m_textures.Unlock(uid);
+		m_source->m_textures.Unlock(uid);
 		if (!bForce)
 		{
 			return false;

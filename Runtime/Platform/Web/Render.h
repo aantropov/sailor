@@ -14,8 +14,6 @@ namespace Sailor::Web
 		const FrameState& time;
 		const TVector<uint32_t>& sources;
 		const TVector<glm::mat4>& transforms;
-		const TVector<uint32_t>& skeletons;
-		const TVector<const StaticMeshRendererData*>& components;
 		const TVector<TerrainMesh>& terrain;
 		const Overlay::Frame* ui;
 	};

@@ -27,8 +27,7 @@ namespace Sailor
 		SAILOR_API uint64_t GetGlobalIlluminationGeometryRevision() const noexcept;
 		virtual uint32_t GetOrder() const override { return 990u; }
 #if defined(SAILOR_WEBGPU)
-		void Configure(size_t index, const YAML::Node& record, const uint8_t* bytes, size_t size);
-		void SelectLods(const glm::vec3& camera, TVector<uint8_t>& lods) const;
+		void Configure(size_t index, const YAML::Node& record);
 		const TVector<Web::TerrainMesh>& Collect(const glm::vec3& camera, uint32_t sourceBase,
 			TVector<uint32_t>& sources, TVector<glm::mat4>& transforms);
 #endif

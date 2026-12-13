@@ -1,7 +1,7 @@
 #include "Platform/Web/Package.h"
 #include "AssetRegistry/FrameGraph/FrameGraphParser.h"
 #include "AssetRegistry/Shader/ShaderCompiler.h"
-#include "AssetRegistry/Texture/TextureImporter.h"
+#include "Platform/Web/Assets.h"
 #include "Components/SkyComponent.h"
 #include "ECS/AnimationECS.h"
 #include "ECS/CameraECS.h"
@@ -38,7 +38,7 @@ namespace
 			auto* commands = Renderer::GetDriverCommands();
 			if (!material)
 			{
-				const auto shader = App::GetSubmodule<ShaderCompiler>()->GetProgram("ui"_h);
+				const auto shader = ShaderCompiler::Source::Get().GetProgram("ui"_h);
 				material = driver->CreateMaterial(driver->GetOrAddVertexDescription<VertexP2UV2C1>(),
 					EPrimitiveTopology::TriangleList,
 					RenderState(false, false, 0, false, ECullMode::None, EBlendMode::AlphaBlendingPreserveAlpha), shader);
@@ -192,8 +192,8 @@ void Web::Initialize(World& world, const uint8_t* data, size_t length, const uin
 	const auto samples = App::GetActiveGraphicsSettings().m_msaaSamples > 1 ? EMsaaSamples::Samples_4 : EMsaaSamples::Samples_1;
 	App::AddSubmodule(TSubmodule<Renderer>::Make(App::GetMainWindowPlatform(), samples, false));
 	const auto config = Json::parse(data, data + length);
-	App::GetSubmodule<ShaderCompiler>()->LoadPackage(config.at("programs"), world.GetAllocator());
-	App::GetSubmodule<AssetRegistry>()->UploadPanoramas();
+	ShaderCompiler::Source::Get().LoadPackage(config.at("programs"), world.GetAllocator());
+	AssetRegistry::Source::Get().InitializeTextures();
 	package.Load(config.at("manifest"), geometry, bytes, clouds, cloudBytes);
 	view = RHISceneViewPtr::Make();
 }
@@ -281,9 +281,9 @@ void Web::Render(const Frame& frame)
 	for (uint32_t pass = 1; pass < view->m_cameras.Num(); ++pass)
 	{
 		const uint32_t i = (main + pass) % view->m_cameras.Num();
-		if (const auto target = view->m_cameras[i].GetRenderTarget())
+		if (const auto target = view->m_cameras[i].GetResolvedRenderTarget().DynamicCast<RHIRenderTarget>())
 		{
-			DrawCamera(frame, i, package.Target(target->m_webIndex));
+			DrawCamera(frame, i, target);
 		}
 	}
 	if (!driver.AcquireNextImage())

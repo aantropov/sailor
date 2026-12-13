@@ -12,19 +12,15 @@ internal sealed partial class WebGpuAssets
     readonly List<int> _terrainMaterials = [];
     readonly List<Sequence> _layers = [];
 
-    void AddLandscape(Map properties)
+    void AddLandscape(Map properties, string owner)
     {
         int material = _materialIds.Count;
         var id = Reference(properties, "material") ?? Guid.Empty;
         _materialIds.Add((id, false, _layers.Count), material);
         _layers.Add(Items(properties, "layerTextures"));
         _terrainMaterials.Add(material);
-        if (id != Guid.Empty && !_package.Children.ContainsKey(id.ToString()))
-        {
-            _package.Add(id.ToString(), new Map { { "type", "material" } });
-        }
         NormalizeReference(properties, "material");
-        var record = new Map { { "object", Number(_objectCount) }, { "material", Number(material) } };
+        var record = new Map { { "owner", owner }, { "material", Number(material) } };
         if (Reference(properties, "heightmapTexture") is { } height)
         {
             record.Add("height", LandscapeMap(height));
@@ -37,10 +33,8 @@ internal sealed partial class WebGpuAssets
         record.Add("masks", masks);
         if (Reference(properties, "vegetation") is { } vegetation)
         {
-            using var source = File.OpenRead(Resolve(vegetation, "LandscapeVegetation").Path);
-            record.Add("offset", Number(assets.Position));
-            record.Add("length", Number(source.Length));
-            source.CopyTo(assets);
+            var path = Resolve(vegetation, "LandscapeVegetation").Path;
+            record.Add("vegetation", IncludeFile(ContentPath(path), path));
         }
         var sources = new Sequence();
         foreach (Map profile in Items(properties, "vegetationProfiles"))
@@ -66,12 +60,8 @@ internal sealed partial class WebGpuAssets
     Map LandscapeMap(Guid id)
     {
         var asset = Resolve(id, "Texture");
-        using var source = File.OpenRead(asset.Path);
         string format = Text(asset.Metadata, "format");
         bool high = format.StartsWith("R16", StringComparison.Ordinal) || format.Contains("SFLOAT", StringComparison.Ordinal);
-        var result = new Map { { "length", Number(source.Length) },
-            { "float", high ? "true" : "false" }, { "offset", Number(assets.Position) } };
-        source.CopyTo(assets);
-        return result;
+        return new Map { { "path", IncludeFile(ContentPath(asset.Path), asset.Path) }, { "float", high ? "true" : "false" } };
     }
 }

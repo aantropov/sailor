@@ -59,6 +59,18 @@ namespace Sailor::RHI
 		TVector<float> m_cameraDistanceThresholds{};
 		float m_maxCameraDistance = (std::numeric_limits<float>::infinity)();
 
+		bool operator==(const RHILodPolicy&) const = default;
+		void SetDistanceLods(const TVector<float>& distances, uint32_t levels)
+		{
+			m_bEnabled = levels > 1;
+			m_maxLod = levels ? levels - 1 : 0;
+			m_cameraDistanceThresholds = distances;
+			if (m_cameraDistanceThresholds.Num() > m_maxLod)
+			{
+				m_cameraDistanceThresholds.Resize(m_maxLod);
+			}
+		}
+
 		SAILOR_API uint32_t Resolve(float screenCoverage, uint32_t numAvailableLods) const;
 		SAILOR_API uint32_t Resolve(
 			float screenCoverage,

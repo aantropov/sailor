@@ -21,6 +21,36 @@ export function withBytes(game, bytes, receive) {
     }
 }
 
+// Node validation and the player mount identical, read-only content before BeginPlay.
+export async function startGame(game, scene, catalog, files, read, width, height) {
+    if (!game._SailorStartPackage || !game.FS || !files)
+    {
+        throw new Error("Rebuild the WebAssembly runtime for the asset catalog.");
+    }
+    game.FS.mkdirTree("/Cache");
+    game.FS.mkdirTree("/Content");
+    const entries = Object.entries(files);
+    const queue = entries.values();
+    async function mount() {
+        for (const [path, file] of queue)
+        {
+            if (!/^[a-f0-9]{32}\.data$/i.test(file) || /[\\:\0]/.test(path) ||
+                path.split("/").some(part => !part || part === "." || part === ".."))
+            {
+                throw new Error("Invalid content entry " + path);
+            }
+            const dest = "/Content/" + path;
+            const bytes = await read(file);
+            game.FS.mkdirTree(dest.slice(0, dest.lastIndexOf("/")));
+            game.FS.writeFile(dest, bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), { canOwn: true });
+        }
+    }
+    await Promise.all(Array.from({ length: Math.min(6, entries.length) }, mount));
+    return withBytes(game, scene, (world, length) =>
+        withBytes(game, catalog, (index, size) =>
+            game._SailorStartPackage(world, length, width, height, index, size)));
+}
+
 export function assets(game, scene, load, fail, limit) {
     const pending = new Set();
     function track(promise) {

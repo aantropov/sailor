@@ -141,12 +141,6 @@ void CameraComponent::EditorTick(float deltaTime)
 void CameraComponent::UpdateProjectionMatrix()
 {
 	float aspect = CalculateAspect();
-#if defined(SAILOR_WEBGPU)
-	if (m_renderTarget && m_renderTarget->GetHeight() > 0)
-	{
-		aspect = float(m_renderTarget->GetWidth()) / float(m_renderTarget->GetHeight());
-	}
-#else
 	CaptureRenderTarget();
 	auto resolved = GetData().GetResolvedRenderTarget();
 	if (resolved)
@@ -157,8 +151,6 @@ void CameraComponent::UpdateProjectionMatrix()
 			aspect = (float)ext.x / (float)ext.y;
 		}
 	}
-
-#endif
 	if (GetAspect() != aspect)
 	{
 		GetData().SetAspect(aspect);
@@ -166,49 +158,20 @@ void CameraComponent::UpdateProjectionMatrix()
 	}
 }
 
-#if !defined(SAILOR_WEBGPU)
 void CameraComponent::CaptureRenderTarget()
 {
-	if (!m_renderTarget)
+	auto* importer = App::GetSubmodule<TextureImporter>();
+	if (m_renderTarget && importer)
 	{
-		GetData().SetResolvedRenderTarget(RHI::RHITexturePtr{}, 0ull);
-		return;
+		const auto slot = importer->GetTextureSamplerSnapshot(m_renderTarget->GetFileId());
+		if (auto target = slot.m_texture.DynamicCast<RHI::RHIRenderTarget>())
+		{
+			GetData().SetResolvedRenderTarget(target, slot.m_contentRevision);
+			return;
+		}
 	}
-
-	auto importer = Sailor::App::GetSubmodule<TextureImporter>();
-	if (!importer)
-	{
-		GetData().SetResolvedRenderTarget(RHI::RHITexturePtr{}, 0ull);
-		return;
-	}
-
-	const size_t index = importer->GetTextureIndex(m_renderTarget->GetFileId());
-	if (index == 0 || !TextureImporter::IsUserTextureSamplerIndexValid(index))
-	{
-		GetData().SetResolvedRenderTarget(RHI::RHITexturePtr{}, 0ull);
-		return;
-	}
-
-	TVector<uint32_t> req;
-	req.Emplace(static_cast<uint32_t>(index));
-	auto snapshot = importer->GetTextureSamplersSnapshot(req);
-
-	if (snapshot.m_slots.Num() == 0 || !snapshot.m_slots[0].m_texture)
-	{
-		GetData().SetResolvedRenderTarget(RHI::RHITexturePtr{}, 0ull);
-		return;
-	}
-
-	auto rt = snapshot.m_slots[0].m_texture.DynamicCast<RHI::RHIRenderTarget>();
-	if (!rt)
-	{
-		GetData().SetResolvedRenderTarget(RHI::RHITexturePtr{}, 0ull);
-		return;
-	}
-
-	GetData().SetResolvedRenderTarget(snapshot.m_slots[0].m_texture, snapshot.m_slots[0].m_contentRevision);
+	GetData().SetResolvedRenderTarget({}, 0);
 }
-#endif
 
 void CameraComponent::EndPlay()
 {

@@ -1,36 +1,8 @@
-#include "Platform/Web/FileSystem.h"
 #include "Platform/FileSystem.h"
 #include <fstream>
-#include <stdexcept>
 
 using namespace Sailor;
 namespace fs = std::filesystem;
-
-// MEMFS belongs to the current game instance. Publish the packed user data
-// before any component enters BeginPlay, including in offline validation.
-void Web::MountFiles(const YAML::Node& files, const uint8_t* bytes, size_t size)
-{
-	fs::create_directories("/Cache");
-	fs::create_directories("/Content");
-	for (const auto& file : files)
-	{
-		const auto offset = file["offset"].as<size_t>();
-		const auto length = file["size"].as<size_t>();
-		const fs::path path = file["path"].as<std::string>();
-		if (path.empty() || path.is_absolute() || path.lexically_normal() != path ||
-			*path.begin() == ".." || offset > size || length > size - offset)
-		{
-			throw std::runtime_error("Invalid game file entry.");
-		}
-		const auto dest = "/Content" / path;
-		fs::create_directories(dest.parent_path());
-		std::ofstream output(dest, std::ios::binary);
-		if (!output.write(reinterpret_cast<const char*>(bytes + offset), length))
-		{
-			throw std::runtime_error("Cannot mount " + path.string());
-		}
-	}
-}
 
 TUniquePtr<std::istream> FileSystem::OpenRead(const fs::path& path)
 {

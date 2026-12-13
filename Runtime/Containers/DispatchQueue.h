@@ -1,21 +1,27 @@
 #pragma once
+#include <utility>
 
 #if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
 #include "Containers/List.h"
+#elif __has_include(<concurrent_queue.h>)
+#include <concurrent_queue.h>
+#else
+#include <tbb/concurrent_queue.h>
+#endif
 
 namespace Sailor
 {
-	// The browser event loop and Jolt run on the same thread.
 	template<typename T>
-	class TDispatchQueue
+	class TDispatchQueue final
 	{
-	public:
-		void push(T value)
-		{
-			m_queue.PushBack(std::move(value));
-		}
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+		// The browser event loop and Jolt run on the same thread.
+		TList<T> m_queue;
 
-		bool try_pop(T& value)
+	public:
+		void Push(T value) { m_queue.PushBack(std::move(value)); }
+
+		bool TryPop(T& value)
 		{
 			if (m_queue.IsEmpty())
 			{
@@ -26,21 +32,16 @@ namespace Sailor
 			return true;
 		}
 
-	private:
-		TList<T> m_queue;
-	};
-}
 #else
 #if __has_include(<concurrent_queue.h>)
-#include <concurrent_queue.h>
+		concurrency::concurrent_queue<T> m_queue;
 #else
-#include <tbb/concurrent_queue.h>
-namespace concurrency = tbb;
+		tbb::concurrent_queue<T> m_queue;
 #endif
 
-namespace Sailor
-{
-	template<typename T>
-	using TDispatchQueue = concurrency::concurrent_queue<T>;
-}
+	public:
+		void Push(T value) { m_queue.push(std::move(value)); }
+		bool TryPop(T& value) { return m_queue.try_pop(value); }
 #endif
+	};
+}

@@ -67,12 +67,16 @@ internal static class WorldChunkGeometry
             }
             return Convert.FromBase64String(uri[(separator + 1)..]);
         }
+        return File.ReadAllBytes(ResolveGltfUri(directory, uri));
+    }
+
+    internal static string ResolveGltfUri(string directory, string? uri)
+    {
         if (string.IsNullOrEmpty(uri) || uri.Contains(':') || Path.IsPathRooted(uri))
         {
             throw new InvalidDataException("GLTF resource must be a contained file.");
         }
-        var source = WorkspacePathPolicy.ResolveOwnedPath(directory, Uri.UnescapeDataString(uri), "glTF resource");
-        return File.ReadAllBytes(source);
+        return WorkspacePathPolicy.ResolveOwnedPath(directory, Uri.UnescapeDataString(uri), "glTF resource");
     }
 
     internal static IReadOnlyList<Surface> Read(string path, Matrix4x4 world, IReadOnlyList<string> materials,
@@ -164,7 +168,20 @@ internal static class WorldChunkGeometry
                 // already include the joints' ancestors, including the armature.
                 matrix = world;
                 normalMatrix = Matrix4x4.Identity;
-                var bones = root.GetProperty("skins")[skin].GetProperty("joints").GetArrayLength();
+                var skeleton = root.GetProperty("skins")[skin];
+                int bones = skeleton.GetProperty("joints").GetArrayLength();
+                if (bones is < 1 or > ushort.MaxValue)
+                {
+                    throw new InvalidDataException("Invalid glTF skin joint count.");
+                }
+                if (skeleton.TryGetProperty("inverseBindMatrices", out var index))
+                {
+                    var bind = gltf.GetAccessor(index.GetInt32(), 16);
+                    if (bind.Type != 5126 || bind.Count != bones)
+                    {
+                        throw new InvalidDataException("Invalid inverse bind matrices.");
+                    }
+                }
                 influences = new Influences[positions.Count];
                 for (int i = 0; i < positions.Count; ++i)
                 {

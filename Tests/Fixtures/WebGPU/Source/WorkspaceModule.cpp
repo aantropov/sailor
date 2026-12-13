@@ -1,3 +1,6 @@
+#include "AssetRegistry/AssetRegistry.h"
+#include "AssetRegistry/Material/MaterialImporter.h"
+#include "AssetRegistry/Model/ModelImporter.h"
 #include "Components/Component.h"
 #include "Components/MeshRendererComponent.h"
 #include "ECS/TransformECS.h"
@@ -5,6 +8,7 @@
 #include "Platform/Window.h"
 #include "Workspace/WorkspaceTypeRegistration.h"
 #include <cstdio>
+#include <stdexcept>
 #include <imgui.h>
 
 namespace WebProbe
@@ -16,6 +20,30 @@ namespace WebProbe
 		SAILOR_WORKSPACE_REFLECTABLE(Streaming)
 
 	public:
+		void BeginPlay() override
+		{
+			auto* registry = App::GetSubmodule<AssetRegistry>();
+			auto* importer = App::GetSubmodule<ModelImporter>();
+			const auto id = registry->GetOrLoadFile("Content/Runtime.gltf");
+			auto model = registry->LoadAssetFromFile<Model>(id);
+			ModelPtr async;
+			const auto task = importer->LoadModel(id, async);
+			if (!model || !model->IsStructurallyReady() || !task || !task->IsFinished() ||
+				task->GetResult() != model || async != model || registry->LoadAssetFromFile<Material>(id))
+			{
+				throw std::runtime_error("The registry and typed model factory disagree");
+			}
+			if (!importer->UnloadAsset(id) || importer->UnloadAssetForce(id))
+			{
+				throw std::runtime_error("A retained model cannot be evicted");
+			}
+			importer->CollectGarbage();
+			if (registry->LoadAssetFromFile<Model>(id, false) != model)
+			{
+				throw std::runtime_error("A queued unload lost a retained model");
+			}
+		}
+
 		void Tick(float) override
 		{
 			const auto& input = GetWorld()->GetInput();
@@ -53,8 +81,27 @@ namespace WebProbe
 		SAILOR_WORKSPACE_REFLECTABLE(Spinner)
 
 	public:
+		void BeginPlay() override
+		{
+			auto* registry = App::GetSubmodule<AssetRegistry>();
+			auto renderer = GetOwner()->GetComponent<MeshRendererComponent>();
+			const auto& model = renderer->GetModel();
+			const auto& materials = renderer->GetMaterials();
+			if (!model || registry->LoadAssetFromFile<Model>(model->GetFileId()) != model ||
+				materials.IsEmpty() || !materials[0] ||
+				registry->LoadAssetFromFile<Material>(materials[0]->GetFileId()) != materials[0])
+			{
+				throw std::runtime_error("A component must use the registered model and material");
+			}
+		}
+
 		void Tick(float dt) override
 		{
+			const auto& material = GetOwner()->GetComponent<MeshRendererComponent>()->GetMaterials()[0];
+			if (!material->IsReady() || !material->GetShader() || !material->GetShaderBindings())
+			{
+				throw std::runtime_error("Web material has no published shader or bindings");
+			}
 			ImGui::SetNextWindowPos(ImVec2(16, 16), ImGuiCond_FirstUseEver);
 			ImGui::SetNextWindowSize(ImVec2(180, 110));
 			char title[48];

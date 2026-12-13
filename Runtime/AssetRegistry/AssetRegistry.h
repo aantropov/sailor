@@ -1,12 +1,8 @@
 #pragma once
 #include <string>
 #include <string_view>
-#include <fstream>
 #include <filesystem>
 #include <functional>
-#include <map>
-#include <mutex>
-#include <vector>
 #include <type_traits>
 #include "Sailor.h"
 #include "Containers/Containers.h"
@@ -15,7 +11,7 @@
 #include "AssetRegistry/AssetInfo.h"
 #include "Core/Singleton.hpp"
 #include "Engine/Object.h"
-#include "AssetRegistry/AssetCache.h"
+#include "Core/FileRevision.h"
 #include "Tasks/Tasks.h"
 #include "Workspace/WorkspacePathEncoding.h"
 #include "Platform/FileSystem.h"
@@ -41,6 +37,7 @@ namespace Sailor
 	class AssetRegistry final : public TSubmodule<AssetRegistry>
 	{
 	public:
+		struct Source;
 		struct AssetReadLocation final
 		{
 			std::filesystem::path m_physicalPath;
@@ -232,7 +229,7 @@ namespace Sailor
 		SAILOR_API bool CompleteScanProcessing();
 
 #if defined(SAILOR_FILE_IO_TEST_HOOKS)
-		uint64_t TakeManifestWritesForTests() { return m_assetCache.TakeManifestWriteCountForTests(); }
+		SAILOR_API uint64_t TakeManifestWritesForTests();
 		using TextReadObserver = std::function<void(const std::filesystem::path&)>;
 		SAILOR_API static TextReadObserver ExchangeTextReadObserverForTests(TextReadObserver observer);
 #endif
@@ -240,32 +237,16 @@ namespace Sailor
 		template<typename T>
 		TObjectPtr<T> LoadAssetFromFile(const FileId& id, bool bImmediate = true)
 		{
-#if defined(SAILOR_WEBGPU)
-			return LoadAsset(nullptr, id, bImmediate).DynamicCast<T>();
-#else
-			TObjectPtr<Object> out;
-			if (const auto& info = GetAssetInfoPtr(id))
-			{
-				out = LoadAsset(info->GetHandler(), id, bImmediate);
-			}
-
-			return out.DynamicCast<T>();
-#endif
+			return LoadAsset(id, bImmediate).DynamicCast<T>();
 		}
 
-#if defined(SAILOR_WEBGPU)
-		void UploadPanoramas();
-		FileId RegisterPackagedResource(std::string_view path, const TexturePtr& texture = {});
-		void LoadPackage(const YAML::Node& package, const Memory::ObjectAllocatorPtr& allocator,
-			const uint8_t* bytes, size_t byteCount);
-#endif
 	protected:
 
 #if defined(SAILOR_FILE_IO_TEST_HOOKS)
 		SAILOR_API static void NotifyTextReadForTests(const std::filesystem::path& path);
 #endif
 
-		SAILOR_API TObjectPtr<Object> LoadAsset(IAssetInfoHandler* assetInfoHandler, const FileId& id, bool bImmediate);
+		SAILOR_API TObjectPtr<Object> LoadAsset(const FileId& id, bool bImmediate);
 
 		SAILOR_API const FileId& LoadFile(std::string_view filepath);
 		void RequestAssetUpdate(const FileId& fileId);
@@ -300,45 +281,10 @@ namespace Sailor
 		Workspace::WorkspaceContext m_workspaceContext;
 		TMap<FileId, AssetInfoPtr> m_loadedAssetInfo;
 		TMap<std::string, FileId> m_fileIds;
-#if defined(SAILOR_WEBGPU)
-		TMap<FileId, TObjectPtr<Object>> m_packagedAssets;
-#else
-		TMap<std::string, FileId> m_physicalFileIds;
-		TMap<std::string, class IAssetInfoHandler*> m_assetInfoHandlers;
-		TVector<AssetMountDescriptor> m_contentMounts;
-		TMap<std::string, AssetReadLocation> m_contentFileWinners;
-		TVector<IAssetRegistryContentListener*> m_contentListeners;
-		struct LazyAssetInfoRecord final
-		{
-			std::string m_sourcePath;
-			FileRevision m_sourceRevision{};
-			std::string m_metadataFilename;
-			FileRevision m_metadataRevision{};
-			std::string m_assetInfoType;
-		};
-		mutable std::recursive_mutex m_lazyAssetInfoMutex;
-		mutable TMap<FileId, LazyAssetInfoRecord> m_lazyAssetInfos;
-		struct AssetProcessingState final
-		{
-			AssetProcessingToken m_token;
-			std::string m_metadataFilename;
-			std::string m_assetInfoType;
-			bool m_bRejected = false;
-			FileRevision m_completedMetadataRevision{};
-		};
-		std::mutex m_assetProcessingMutex;
-		TMap<FileId, AssetProcessingState> m_assetProcessingStates;
-		TSet<FileId> m_pendingAssetUpdates;
-		TVector<Tasks::TaskPtr<bool>> m_scanProcessingTasks;
-		TSet<FileId> m_scanInvalidatedAssets;
-		bool m_bCollectScanProcessingTasks = false;
-		bool m_bScanProcessingActive = false;
-		bool m_bScanProcessingFailed = false;
+		TMap<std::string, IAssetInfoHandler*> m_assetInfoHandlers;
+		TMap<std::string, IAssetInfoHandler*> m_assetInfoTypes;
+		TUniquePtr<Source> m_source;
 		Tasks::Scheduler* m_scheduler = nullptr;
-
-		AssetCache m_assetCache;
-
-#endif
 	private:
 
 		template<typename TFilepath>

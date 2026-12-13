@@ -218,12 +218,8 @@ void AnimationECS::RefreshController(size_t componentIndex, bool bResetInstance)
 			}
 			if (importer)
 			{
-#if defined(SAILOR_WEBGPU)
-				importer->LoadAnimation_Immediate(*animationId, data.m_pendingControllerAnimations[stateIndex]);
-#else
 				AnimationPtr animation;
 				data.m_pendingControllerAnimations[stateIndex] = importer->LoadAnimation(*animationId, animation);
-#endif
 			}
 		}
 	}
@@ -233,12 +229,10 @@ void AnimationECS::FinishControllerRefresh(size_t componentIndex)
 {
 	auto& data = GetComponentData(componentIndex);
 	if (!data.m_bIsControllerRefreshPending) return;
-#if !defined(SAILOR_WEBGPU)
 	for (const auto& task : data.m_pendingControllerAnimations)
 	{
 		if (task && !task->IsFinished()) return;
 	}
-#endif
 	data.m_controllerInstance.SynchronizeController();
 
 	const uint32_t previousBonesCount = data.GetBonesCount();
@@ -248,12 +242,8 @@ void AnimationECS::FinishControllerRefresh(size_t componentIndex)
 	data.m_controllerAnimationRevisions.Resize(data.m_pendingControllerAnimations.Num());
 	for (size_t stateIndex = 0; stateIndex < data.m_pendingControllerAnimations.Num(); ++stateIndex)
 	{
-#if defined(SAILOR_WEBGPU)
-		AnimationPtr animation = data.m_pendingControllerAnimations[stateIndex];
-#else
 		const auto& task = data.m_pendingControllerAnimations[stateIndex];
 		AnimationPtr animation = task ? task->GetResult() : AnimationPtr{};
-#endif
 		if (animation && (animation->m_numBones == 0 ||
 			animation->m_parentBoneIndices.Num() != animation->m_numBones ||
 			animation->m_restPose.Num() != animation->m_numBones))

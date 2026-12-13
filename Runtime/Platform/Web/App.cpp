@@ -1,6 +1,10 @@
 #include "Sailor.h"
 #include "FrameGraph/FrameGraphNode.h"
-#include "AssetRegistry/Texture/TextureImporter.h"
+#include "Platform/Web/Assets.h"
+#include "AssetRegistry/Animation/AnimationControllerImporter.h"
+#include "AssetRegistry/Animation/AnimationImporter.h"
+#include "AssetRegistry/Material/MaterialImporter.h"
+#include "AssetRegistry/Shader/ShaderAssetInfo.h"
 #include "AssetRegistry/Prefab/PrefabImporter.h"
 #include "Engine/GameObject.h"
 #include "Components/CameraComponent.h"
@@ -20,7 +24,6 @@
 #include "Raytracing/SkyEnvironmentGenerator.h"
 #include "Workspace/WorkspaceModuleApi.h"
 #include "Platform/Web/Overlay.h"
-#include "Platform/Web/FileSystem.h"
 #include "Platform/Web/Render.h"
 #include "Settings/GraphicsSettingsReflection.h"
 #include <cstdarg>
@@ -61,9 +64,9 @@ namespace
 {
 	Settings::GraphicsQualityProfile profile;
 
-	void LoadGraphics(const YAML::Node& scene)
+	void LoadGraphics(const YAML::Node& catalog)
 	{
-		const auto quality = magic_enum::enum_cast<Settings::EGraphicsQuality>(scene["quality"].Scalar());
+		const auto quality = magic_enum::enum_cast<Settings::EGraphicsQuality>(catalog["quality"].Scalar());
 		if (!quality)
 		{
 			throw std::runtime_error("Unknown graphics quality preset.");
@@ -76,7 +79,7 @@ namespace
 		auto values = Preset::encode(profile);
 		// The shared decoder derives an omitted hysteresis from the texture budget.
 		values.remove("textureStreamingHysteresisMiB");
-		for (const auto& entry : scene["graphics"])
+		for (const auto& entry : catalog["graphics"])
 		{
 			const auto& name = entry.first.Scalar();
 			if (name != "runtimeGIProbes" && name != "maxGiProbeStatesPerSnapshot")
@@ -86,7 +89,7 @@ namespace
 		}
 		Preset::decode(values, profile);
 		profile.m_bEnableGlobalIllumination = false;
-		Web::SetRenderers(scene["renderers"], *quality);
+		Web::SetRenderers(catalog["renderers"], *quality);
 		if (profile.m_shadowCascadeCount > 4u)
 		{
 			throw std::runtime_error("WebGPU supports up to four shadow cascades.");
@@ -118,10 +121,21 @@ EAppInitializationResult App::Initialize(const char**, int32_t)
 	AddSubmodule(TSubmodule<ECS::ECSFactory>::Make());
 	AddSubmodule(TSubmodule<AssetRegistry>::Make());
 	AddSubmodule(TSubmodule<Framegraph::FrameGraphBuilder>::Make());
-	AddSubmodule(TSubmodule<ShaderCompiler>::Make());
-	AddSubmodule(TSubmodule<TextureImporter>::Make());
-	AddSubmodule(TSubmodule<AnimationImporter>::Make());
-	AddSubmodule(TSubmodule<ModelImporter>::Make());
+	auto* registry = GetSubmodule<AssetRegistry>();
+	AddSubmodule(TSubmodule<ShaderAssetInfoHandler>::Make(registry));
+	AddSubmodule(TSubmodule<TextureAssetInfoHandler>::Make(registry));
+	AddSubmodule(TSubmodule<ModelAssetInfoHandler>::Make(registry));
+	AddSubmodule(TSubmodule<MaterialAssetInfoHandler>::Make(registry));
+	AddSubmodule(TSubmodule<AnimationAssetInfoHandler>::Make(registry));
+	AddSubmodule(TSubmodule<AnimationControllerAssetInfoHandler>::Make(registry));
+	AddSubmodule(TSubmodule<AnimationSetAssetInfoHandler>::Make(registry));
+	AddSubmodule(TSubmodule<ShaderCompiler>::Make(GetSubmodule<ShaderAssetInfoHandler>()));
+	AddSubmodule(TSubmodule<TextureImporter>::Make(GetSubmodule<TextureAssetInfoHandler>()));
+	AddSubmodule(TSubmodule<MaterialImporter>::Make(GetSubmodule<MaterialAssetInfoHandler>()));
+	AddSubmodule(TSubmodule<AnimationImporter>::Make(GetSubmodule<AnimationAssetInfoHandler>()));
+	AddSubmodule(TSubmodule<AnimationControllerImporter>::Make(GetSubmodule<AnimationControllerAssetInfoHandler>(),
+		GetSubmodule<AnimationSetAssetInfoHandler>()));
+	AddSubmodule(TSubmodule<ModelImporter>::Make(GetSubmodule<ModelAssetInfoHandler>(), GetSubmodule<Tasks::Scheduler>(), registry));
 	AddSubmodule(TSubmodule<Physics::JoltRuntime>::Make());
 	s_pInstance->m_initializationResult = EAppInitializationResult::Ready;
 	return s_pInstance->m_initializationResult;
@@ -134,15 +148,15 @@ extern "C" const Workspace::WorkspaceModuleApiV1* SailorGetWorkspaceModuleApiV1(
 namespace
 {
 	TUniquePtr<World> world;
-	TVector<GameObjectPtr> objects;
+	uint32_t objectCount = 0;
+	TVector<GameObjectPtr> speakers;
+	TVector<glm::mat4> speakerTransforms;
 	TVector<glm::mat4> transforms;
-	TVector<uint32_t> skeletonOffsets;
 	TVector<uint32_t> sources;
 	TVector<TObjectPtr<WorldStreamingComponent>> streams;
 	uint32_t meshCount = 0;
 	FrameState previous;
 	Web::Overlay overlay;
-	TVector<const StaticMeshRendererData*> components;
 	glm::mat4 cameraWorld{ 1.0f };
 
 	struct AudioTransforms
@@ -197,14 +211,8 @@ namespace
 	}
 #endif
 
-	void LoadWorld(const YAML::Node& scene, const uint8_t* bytes, size_t byteCount)
+	void LoadWorld(const YAML::Node& scene)
 	{
-		Web::MountFiles(scene["files"], bytes, byteCount);
-		LoadGraphics(scene);
-		constexpr EWorldBehaviourMask mask = static_cast<uint8_t>(EWorldBehaviourBit::Tickable)
-			| static_cast<uint8_t>(EWorldBehaviourBit::CallBeginPlay) | static_cast<uint8_t>(EWorldBehaviourBit::EcsTickable);
-		world = TUniquePtr<World>::Make(scene["name"].as<std::string>("Sailor"), mask);
-		App::GetSubmodule<AssetRegistry>()->LoadPackage(scene["assets"], world->GetAllocator(), bytes, byteCount);
 		TVector<TPair<GameObjectPtr, InstanceId>> parents;
 		for (const auto& record : scene["prefabs"])
 		{
@@ -233,11 +241,7 @@ namespace
 				{
 					throw std::runtime_error("Cannot load object " + source.m_name);
 				}
-				if (auto mesh = object->GetComponent<MeshRendererComponent>())
-				{
-					mesh->GetData().m_webObject = objects.Num();
-				}
-				objects.Add(std::move(object));
+				++objectCount;
 			}
 			prefab.ForcelyDestroyObject();
 		}
@@ -255,25 +259,40 @@ namespace
 			}
 		}
 		world->ResolveExternalDependencies();
-		meshCount = scene["meshes"].as<uint32_t>(0);
-		for (const auto& record : scene["landscapes"])
+	}
+
+	void StartGame(const YAML::Node& scene, const YAML::Node& catalog)
+	{
+		if (catalog["version"].as<uint32_t>(0) != 2)
 		{
-			const size_t index = record["object"].as<size_t>();
-			if (index >= objects.Num() || !objects[index]->GetComponent<LandscapeComponent>())
+			throw std::runtime_error("Unsupported asset catalog version.");
+		}
+		LoadGraphics(catalog);
+		constexpr EWorldBehaviourMask mask = static_cast<uint8_t>(EWorldBehaviourBit::Tickable)
+			| static_cast<uint8_t>(EWorldBehaviourBit::CallBeginPlay) | static_cast<uint8_t>(EWorldBehaviourBit::EcsTickable);
+		world = TUniquePtr<World>::Make(scene["name"].as<std::string>("Sailor"), mask);
+		AssetRegistry::Source::Get().LoadPackage(catalog["assets"], world->GetAllocator());
+		LoadWorld(scene);
+		for (const auto& owner : catalog["audioOwners"])
+		{
+			speakers.Add(world->GetObjectByInstanceId(owner.as<InstanceId>()).DynamicCast<GameObject>());
+		}
+		speakerTransforms.Resize(speakers.Num());
+		meshCount = catalog["meshes"].as<uint32_t>();
+		for (const auto& record : catalog["landscapes"])
+		{
+			auto owner = world->GetObjectByInstanceId(record["owner"].as<InstanceId>()).DynamicCast<GameObject>();
+			auto component = owner ? owner->GetComponent<LandscapeComponent>() : TObjectPtr<LandscapeComponent>{};
+			if (!component)
 			{
 				throw std::runtime_error("Missing landscape component.");
 			}
-			const auto component = objects[index]->GetComponent<LandscapeComponent>();
-			world->GetECS<LandscapeECS>()->Configure(component->GetComponentIndex(), record, bytes, byteCount);
+			world->GetECS<LandscapeECS>()->Configure(component->GetComponentIndex(), record);
 		}
-		for (const auto& stream : scene["streams"])
+		for (const auto& stream : catalog["streams"])
 		{
-			const auto index = stream["object"].as<size_t>();
-			if (index >= objects.Num())
-			{
-				throw std::runtime_error("Missing world chunk owner.");
-			}
-			auto component = objects[index]->GetComponent<WorldStreamingComponent>();
+			auto owner = world->GetObjectByInstanceId(stream["owner"].as<InstanceId>()).DynamicCast<GameObject>();
+			auto component = owner ? owner->GetComponent<WorldStreamingComponent>() : TObjectPtr<WorldStreamingComponent>{};
 			if (!component)
 			{
 				throw std::runtime_error("Missing world streaming component.");
@@ -284,59 +303,10 @@ namespace
 		world->GetECS<TransformECS>()->Tick(0.0f);
 	}
 
-	void CollectMeshes(bool hasAnimation)
-	{
-		// Startup slots also drive positional audio. Extra renderers are created by
-		// game code or streamed prefabs and keep their ECS slot across frames.
-		const auto& meshes = world->GetECS<StaticMeshRendererECS>()->GetMeshes();
-		size_t count = objects.Num();
-		for (size_t i = 0; i < meshes.Num(); ++i)
-		{
-			if (meshes[i].GetOwner() && meshes[i].m_webObject == UINT32_MAX)
-			{
-				count = objects.Num() + i + 1;
-			}
-		}
-		transforms.Resize(count);
-		skeletonOffsets.Resize(count);
-		sources.Resize(count);
-		components.Resize(count);
-		for (size_t i = 0; i < count; ++i)
-		{
-			components[i] = nullptr;
-			sources[i] = UINT32_MAX;
-			skeletonOffsets[i] = AnimatorComponentData::InvalidGpuOffset;
-			transforms[i] = i < objects.Num() && objects[i]
-				? objects[i]->GetTransformComponent().GetCachedWorldMatrix() : glm::mat4(0.0f);
-		}
-		for (size_t i = 0; i < meshes.Num(); ++i)
-		{
-			const auto& mesh = meshes[i];
-			if (!mesh.GetOwner() || mesh.m_webSource == UINT32_MAX)
-			{
-				continue;
-			}
-			const size_t index = mesh.m_webObject == UINT32_MAX ? objects.Num() + i : mesh.m_webObject;
-			auto* owner = static_cast<GameObject*>(mesh.GetOwner().GetRawPtr());
-			components[index] = &mesh;
-			sources[index] = mesh.m_webSource;
-			if (index >= objects.Num())
-			{
-				transforms[index] = owner->GetTransformComponent().GetCachedWorldMatrix();
-			}
-			if (hasAnimation)
-			{
-				if (auto animator = owner->GetComponent<AnimatorComponent>())
-				{
-					skeletonOffsets[index] = animator->GetSkeletonOffset();
-				}
-			}
-		}
-	}
 }
 
-extern "C" EMSCRIPTEN_KEEPALIVE int SailorStart(const char* data, size_t length, int width, int height,
-	const uint8_t* bytes, size_t byteCount)
+extern "C" EMSCRIPTEN_KEEPALIVE int SailorStartPackage(const char* data, size_t length, int width, int height,
+	const char* catalog, size_t catalogLength)
 {
 	try
 	{
@@ -346,8 +316,8 @@ extern "C" EMSCRIPTEN_KEEPALIVE int SailorStart(const char* data, size_t length,
 #if defined(SAILOR_WORKSPACE_MODULE)
 		RegisterProject();
 #endif
-		LoadWorld(YAML::Load(std::string(data, length)), bytes, byteCount);
-		return objects.Num();
+		StartGame(YAML::Load(std::string(data, length)), YAML::Load(std::string(catalog, catalogLength)));
+		return objectCount;
 	}
 	catch (const std::exception& error)
 	{
@@ -419,6 +389,10 @@ extern "C" EMSCRIPTEN_KEEPALIVE const AudioTransforms* SailorTick(int time, int 
 		{
 			return nullptr;
 		}
+		App::GetSubmodule<ModelImporter>()->CollectGarbage();
+		App::GetSubmodule<MaterialImporter>()->CollectGarbage();
+		App::GetSubmodule<TextureImporter>()->CollectGarbage();
+		App::GetSubmodule<AnimationImporter>()->CollectGarbage();
 		previous = std::move(current);
 		if (warming)
 		{
@@ -433,10 +407,15 @@ extern "C" EMSCRIPTEN_KEEPALIVE const AudioTransforms* SailorTick(int time, int 
 		}
 
 		cameraWorld = camera.GetInvViewMatrix();
-		CollectMeshes(!world->GetECS<AnimationECS>()->GetBoneMatrices().IsEmpty());
+		sources.Clear(false);
+		transforms.Clear(false);
 		const auto& terrain = world->GetECS<LandscapeECS>()->Collect(glm::vec3(cameraWorld[3]), meshCount, sources, transforms);
-		Web::Render({ *world, previous, sources, transforms, skeletonOffsets, components, terrain, ui });
-		audio = { &cameraWorld, transforms.GetData() };
+		Web::Render({ *world, previous, sources, transforms, terrain, ui });
+		for (size_t i = 0; i < speakers.Num(); ++i)
+		{
+			speakerTransforms[i] = speakers[i] ? speakers[i]->GetTransformComponent().GetCachedWorldMatrix() : glm::mat4(0.0f);
+		}
+		audio = { &cameraWorld, speakerTransforms.GetData() };
 		return &audio;
 	}
 	catch (const std::exception& error)

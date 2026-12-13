@@ -1,8 +1,11 @@
 #include "RHI/Cubemap.h"
 #include "Platform/Web/Package.h"
 #include "AssetRegistry/Shader/ShaderCompiler.h"
-#include "AssetRegistry/Texture/TextureImporter.h"
+#include "Platform/Web/Assets.h"
 #include "ECS/StaticMeshRendererECS.h"
+#include "ECS/AnimationECS.h"
+#include "ECS/TransformECS.h"
+#include "Components/AnimatorComponent.h"
 #include "ECS/ReflectionsECS.h"
 #include "Engine/GameObject.h"
 #include "FrameGraph/ParticlesNode.h"
@@ -67,7 +70,7 @@ namespace
 void Package::LoadMaterial(const Json& entry, const Json& catalog)
 {
 	auto& driver = Renderer::GetDriver();
-	const auto shader = App::GetSubmodule<ShaderCompiler>()->GetProgram(StringHash::Runtime(Text(entry, "program")));
+	const auto shader = ShaderCompiler::Source::Get().GetProgram(StringHash::Runtime(Text(entry, "program")));
 	const RenderState state(entry.at("depthTest"), entry.at("depthWrite"), 0, entry.at("depth"),
 		magic_enum::enum_cast<ECullMode>(Text(entry, "cull")).value(),
 		magic_enum::enum_cast<EBlendMode>(Text(entry, "blend")).value(),
@@ -89,10 +92,16 @@ void Package::LoadMaterial(const Json& entry, const Json& catalog)
 			auto found = textures.find(field.m_name.ToString());
 			if (found != textures.end())
 			{
-				const int target = found->at("target");
-				if (target >= 0)
+				if (found->at("target").get<bool>())
 				{
-					texture = Target(target);
+					const FileId id(Text(*found, "fileId"));
+					auto target = App::GetSubmodule<AssetRegistry>()->LoadAssetFromFile<Texture>(id);
+					if (!target || !target->GetRHI())
+					{
+						throw std::runtime_error("Missing render texture " + id.ToString());
+					}
+					texture = target->GetRHI();
+					material.targets.Add(std::move(target));
 				}
 				else
 				{
@@ -143,10 +152,14 @@ void Package::LoadMaterial(const Json& entry, const Json& catalog)
 		}
 	}
 	bindings->RecalculateCompatibility();
+	if (const auto& id = Text(entry, "fileId"); !id.empty())
+	{
+		AssetRegistry::Source::Get().RegisterMaterial(FileId(id), material.rhi);
+	}
 	m_materials.Add(std::move(material));
 }
 
-void Package::Upload(Model& model, const uint8_t* bytes, size_t size)
+void Package::Upload(Model& model, const uint8_t* bytes, size_t size, const TerrainMesh* terrain)
 {
 	auto& driver = Renderer::GetDriver();
 	RHISceneViewProxy proxy;
@@ -232,6 +245,11 @@ void Package::Upload(Model& model, const uint8_t* bytes, size_t size)
 	{
 		proxy.m_shadowCaster = shadow;
 	}
+	if (terrain)
+	{
+		model.bounds = terrain->bounds;
+		proxy.m_lodPolicy.SetDistanceLods(*terrain->distances, terrain->levels);
+	}
 	model.topology = TRefPtr<RHISceneProxyResource>::Make(std::move(proxy));
 	model.pending = false;
 }
@@ -240,13 +258,6 @@ void Package::Load(const Json& manifest, const uint8_t* geometry, size_t length,
 {
 	m_budget = uint64_t(manifest.at("textureBudgetMiB").get<double>() * 1048576.0);
 	m_hysteresis = uint64_t(manifest.at("textureHysteresisMiB").get<double>() * 1048576.0);
-	for (const auto& target : manifest.at("renderTargets"))
-	{
-		const auto& format = Text(target, "format");
-		m_targets.Add(Renderer::GetDriver()->CreateRenderTarget({ target.at("width"), target.at("height") }, 1,
-			format == "rgba16float" ? EFormat::R16G16B16A16_SFLOAT :
-			format == "rgba8unorm-srgb" ? EFormat::R8G8B8A8_SRGB : EFormat::R8G8B8A8_UNORM));
-	}
 	const auto& catalog = manifest.at("images");
 	for (const auto& [key, bindings] : manifest.at("graphSamplers").items())
 	{
@@ -434,14 +445,14 @@ void Package::Publish(const Frame& frame)
 		}
 		model.revision = terrain.revision;
 		Draw draw{ terrain.material, 0, terrain.vertexBytes, terrain.vertexBytes };
-		draw.bounds = { glm::vec3(terrain.sphere), terrain.sphere.w };
+		draw.bounds = { terrain.bounds.GetCenter(), glm::length(terrain.bounds.GetExtents()) };
 		for (uint32_t level = 0; level < terrain.levels; ++level)
 		{
 			draw.lods.Add({ terrain.vertexBytes + terrain.first[level] * 4, terrain.counts[level] });
 		}
 		model.draws.Clear(false);
 		model.draws.Add(std::move(draw));
-		Upload(model, terrain.bytes, terrain.length);
+		Upload(model, terrain.bytes, terrain.length, &terrain);
 	}
 
 	const auto reflections = frame.world.GetECS<ReflectionsECS>()->GetSpatialSnapshot();
@@ -459,12 +470,26 @@ void Package::Publish(const Frame& frame)
 			frustums.Emplace(camera.GetProjectionMatrix() * camera.GetViewMatrix());
 		}
 	}
-	m_active.Resize((std::max)(m_active.Num(), frame.sources.Num()));
+	// A renderer's slot belongs to the ECS. Scene order and queued media do not
+	// define its identity, including when a streaming cell replaces its occupants.
+	const auto& components = meshes->GetMeshes();
+	const bool animated = !frame.world.GetECS<AnimationECS>()->GetBoneMatrices().IsEmpty();
+	const size_t count = components.Num() + frame.sources.Num();
+	m_active.Resize((std::max)(m_active.Num(), count));
 	for (size_t i = 0; i < m_active.Num(); ++i)
 	{
-		const uint32_t code = i < frame.sources.Num() ? frame.sources[i] : UINT32_MAX;
-		const auto* component = i < frame.components.Num() ? frame.components[i] : nullptr;
-		const auto* owner = component ? static_cast<const GameObject*>(component->GetOwner().GetRawPtr()) : nullptr;
+		const size_t terrain = i < components.Num() ? SIZE_MAX : i - components.Num();
+		const auto* component = i < components.Num() ? &components[i] : nullptr;
+		auto* owner = component && component->GetOwner() ? static_cast<GameObject*>(component->GetOwner().GetRawPtr()) : nullptr;
+		const PackagedModel::Variant* variant = nullptr;
+		if (owner && component->GetModel())
+		{
+			if (const auto* model = dynamic_cast<const PackagedModel*>(component->GetModel().GetRawPtr()))
+			{
+				variant = model->FindVariant(component->GetMeshIndex(), component->GetMaterials());
+			}
+		}
+		const uint32_t code = variant ? variant->source : terrain < frame.sources.Num() ? frame.sources[terrain] : UINT32_MAX;
 		const auto identity = owner ? owner->GetInstanceId().GetHash() : i;
 		auto& live = m_active[i];
 		uint32_t source = code & 0x3fffffffu;
@@ -476,7 +501,10 @@ void Package::Publish(const Frame& frame)
 		}
 		if (Request(source))
 		{
-			live = { identity, source };
+			if (live.identity != identity || live.source != source)
+			{
+				live = { identity, source, {} };
+			}
 		}
 		else if (live.identity == identity && live.source < m_sourceCount && Request(live.source))
 		{
@@ -492,20 +520,35 @@ void Package::Publish(const Frame& frame)
 		const auto& model = m_models[source];
 		RHISceneInstanceRecord record;
 		record.m_producerKey = identity;
-		record.m_topology = model.topology;
-		record.m_topologyRevision = model.topology->m_geometryRevision;
-		record.m_materialRevision = model.topology->m_mainRevision;
-		record.m_shadowRevision = model.topology->m_shadowRevision;
-		record.m_worldMatrix = frame.transforms[i];
-		record.m_worldBounds = component && component->m_webBounds.IsValid() ? component->m_webBounds : model.bounds;
+		auto topology = model.topology;
+		// Instances sharing the same geometry can have different authoring limits.
+		if (component && model.topology->m_bHasLods && component->GetLodPolicy() != model.topology->m_proxy.m_lodPolicy)
+		{
+			if (!live.overrideLods || live.overrideLods->m_proxy.m_lodPolicy != component->GetLodPolicy())
+			{
+				auto proxy = model.topology->m_proxy;
+				proxy.m_lodPolicy = component->GetLodPolicy();
+				live.overrideLods = TRefPtr<RHISceneProxyResource>::Make(std::move(proxy));
+			}
+			topology = live.overrideLods;
+		}
+		record.m_topologyRevision = topology->m_geometryRevision;
+		record.m_materialRevision = topology->m_mainRevision;
+		record.m_shadowRevision = topology->m_shadowRevision;
+		record.m_topology = std::move(topology);
+		record.m_worldMatrix = owner ? owner->GetTransformComponent().GetCachedWorldMatrix() : frame.transforms[terrain];
+		record.m_worldBounds = variant && source == variant->source ? variant->bounds : model.bounds;
 		record.m_worldBounds.Apply(record.m_worldMatrix);
 		record.m_reflectionProbeIndex = reflections->FindNearest(record.m_worldBounds.GetCenter());
 		record.m_mobility = owner ? owner->GetMobilityType() :
 			(code & 0x40000000u) ? EMobilityType::Dynamic : EMobilityType::Static;
 		record.m_renderFlags = (code & 0x80000000u) ? 0u : 1u;
-		if (i < frame.skeletons.Num())
+		if (animated && owner)
 		{
-			record.m_skeletonOffset = frame.skeletons[i];
+			if (const auto animator = owner->GetComponent<AnimatorComponent>())
+			{
+				record.m_skeletonOffset = animator->GetSkeletonOffset();
+			}
 		}
 		meshes->SetPackagedInstance(i, &record);
 
@@ -551,7 +594,7 @@ void Package::Publish(const Frame& frame)
 			}
 		}
 	}
-	m_active.Resize(frame.sources.Num());
+	m_active.Resize(count);
 	for (auto& model : m_models)
 	{
 		if (!model.file.empty() && model.used != m_frame)

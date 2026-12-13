@@ -1,4 +1,4 @@
-#include "AssetRegistry/Shader/ShaderCompiler.h"
+#include "Platform/Web/Assets.h"
 #include "GraphicsDriver/WebGPU/WebGPUGraphicsDriver.h"
 #include "RHI/Renderer.h"
 #include <algorithm>
@@ -98,14 +98,17 @@ namespace
 	}
 }
 
-void ShaderCompiler::LoadPackage(const Json& programs, const Memory::ObjectAllocatorPtr& allocator)
+ShaderCompiler::ShaderCompiler(ShaderAssetInfoHandler*) : m_source(TUniquePtr<Source>::Make()) {}
+ShaderCompiler::~ShaderCompiler() = default;
+
+void ShaderCompiler::Source::LoadPackage(const Json& programs, const Memory::ObjectAllocatorPtr& allocator)
 {
 	auto& driver = *static_cast<WebGPUGraphicsDriver*>(Renderer::GetDriver().GetRawPtr());
-	auto* registry = App::GetSubmodule<AssetRegistry>();
+	auto& registry = AssetRegistry::Source::Get();
 	for (const auto& [key, program] : programs.items())
 	{
 		const auto& path = program.at("asset").get_ref<const std::string&>();
-		const auto uid = registry->RegisterPackagedResource(path);
+		const auto uid = registry.RegisterShader(path);
 		const auto id = StringHash::Runtime(key);
 		const auto& name = program.at("name").get_ref<const std::string&>();
 		const auto load = [&](const char* code, EShaderStage kind)
@@ -163,7 +166,7 @@ void ShaderCompiler::LoadPackage(const Json& programs, const Memory::ObjectAlloc
 	}
 }
 
-ShaderSetPtr ShaderCompiler::GetProgram(StringHash id) const
+ShaderSetPtr ShaderCompiler::Source::GetProgram(StringHash id) const
 {
 	const ShaderSetPtr* program = nullptr;
 	if (!m_programs.Find(id, program))
@@ -176,13 +179,17 @@ ShaderSetPtr ShaderCompiler::GetProgram(StringHash id) const
 TSharedPtr<ShaderAsset> ShaderCompiler::LoadShaderAsset(const FileId& uid)
 {
 	const TSharedPtr<ShaderAsset>* asset = nullptr;
-	return m_assets.Find(uid, asset) ? *asset : TSharedPtr<ShaderAsset>{};
+	return m_source->m_assets.Find(uid, asset) ? *asset : TSharedPtr<ShaderAsset>{};
 }
 
 Tasks::TaskPtr<ShaderSetPtr> ShaderCompiler::LoadShader(FileId uid, ShaderSetPtr& outShader, const TVector<std::string>& defines)
 {
+	outShader = nullptr;
 	const auto asset = LoadShaderAsset(uid);
-	if (asset)
+	if (!asset)
+	{
+		return {};
+	}
 	{
 		const auto& supported = asset->GetSupportedDefines();
 		TVector<std::string> requested;
@@ -193,7 +200,7 @@ Tasks::TaskPtr<ShaderSetPtr> ShaderCompiler::LoadShader(FileId uid, ShaderSetPtr
 				requested.AddUnique(keyword);
 			}
 		}
-		for (const auto& variant : m_variants[uid])
+		for (const auto& variant : m_source->m_variants[uid])
 		{
 			const auto& keywords = variant->GetDefines();
 			if (keywords.Num() == requested.Num() && std::all_of(keywords.begin(), keywords.end(),

@@ -29,15 +29,6 @@ namespace Sailor::AssetRegistryInternal
 		return result;
 	}
 
-	std::string Lowercase(std::string value)
-	{
-		std::transform(value.begin(),
-			value.end(),
-			value.begin(),
-			[](unsigned char character) { return static_cast<char>(std::tolower(character)); });
-		return value;
-	}
-
 	std::string PathKey(const std::filesystem::path& path)
 	{
 		std::string value = PathToUtf8(path.lexically_normal());

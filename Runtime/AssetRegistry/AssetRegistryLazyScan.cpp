@@ -17,14 +17,14 @@ bool AssetRegistry::ScanContentFolderLazy()
 {
 	SAILOR_PROFILE_FUNCTION();
 	{
-		std::lock_guard<std::mutex> lock(m_assetProcessingMutex);
-		m_scanProcessingTasks.Clear();
-		m_bCollectScanProcessingTasks = false;
-		m_bScanProcessingActive = false;
-		m_bScanProcessingFailed = false;
+		std::lock_guard<std::mutex> lock(m_source->m_assetProcessingMutex);
+		m_source->m_scanProcessingTasks.Clear();
+		m_source->m_bCollectScanProcessingTasks = false;
+		m_source->m_bScanProcessingActive = false;
+		m_source->m_bScanProcessingFailed = false;
 	}
 
-	const AssetMountDiscoveryResult discovery = DiscoverAssetMountFiles(m_contentMounts);
+	const AssetMountDiscoveryResult discovery = DiscoverAssetMountFiles(m_source->m_contentMounts);
 	for (const AssetMountDiagnostic& diagnostic : discovery.m_diagnostics)
 	{
 		if (diagnostic.m_code == EAssetMountDiagnosticCode::InvalidMountRoot ||
@@ -39,9 +39,9 @@ bool AssetRegistry::ScanContentFolderLazy()
 	}
 	if (discovery.HasFatalErrors())
 	{
-		std::lock_guard<std::mutex> lock(m_assetProcessingMutex);
-		m_bCollectScanProcessingTasks = false;
-		m_bScanProcessingFailed = true;
+		std::lock_guard<std::mutex> lock(m_source->m_assetProcessingMutex);
+		m_source->m_bCollectScanProcessingTasks = false;
+		m_source->m_bScanProcessingFailed = true;
 		return false;
 	}
 
@@ -85,9 +85,9 @@ bool AssetRegistry::ScanContentFolderLazy()
 		effectiveVirtualPathsByPhysicalPath[PathKey(location.m_physicalPath)] = virtualPathKey;
 	}
 	TMap<std::string, std::string> effectiveContentChanges;
-	if (!m_contentFileWinners.IsEmpty())
+	if (!m_source->m_contentFileWinners.IsEmpty())
 	{
-		for (const auto& previousWinner : m_contentFileWinners)
+		for (const auto& previousWinner : m_source->m_contentFileWinners)
 		{
 			const auto stagedWinner = stagedContentWinners.Find(previousWinner.m_first);
 			if (stagedWinner == stagedContentWinners.end() ||
@@ -98,8 +98,8 @@ bool AssetRegistry::ScanContentFolderLazy()
 		}
 		for (const auto& stagedWinner : stagedContentWinners)
 		{
-			const auto previousWinner = m_contentFileWinners.Find(stagedWinner.m_first);
-			if (previousWinner == m_contentFileWinners.end() ||
+			const auto previousWinner = m_source->m_contentFileWinners.Find(stagedWinner.m_first);
+			if (previousWinner == m_source->m_contentFileWinners.end() ||
 				!SameEffectiveContent(previousWinner.Value(), *stagedWinner.m_second))
 			{
 				effectiveContentChanges[stagedWinner.m_first] = stagedWinner.m_second->m_virtualPath;
@@ -107,15 +107,15 @@ bool AssetRegistry::ScanContentFolderLazy()
 		}
 	}
 
-	TVector<std::pair<FileId, LazyAssetInfoRecord>> cachedRecords;
+	TVector<std::pair<FileId, Source::LazyAssetInfoRecord>> cachedRecords;
 	{
-		std::lock_guard<std::mutex> cacheLock(m_assetCache.m_cacheMutex);
-		cachedRecords.Reserve(m_assetCache.m_cache.m_assets.Num());
-		for (const auto& cached : m_assetCache.m_cache.m_assets)
+		std::lock_guard<std::mutex> cacheLock(m_source->m_assetCache.m_cacheMutex);
+		cachedRecords.Reserve(m_source->m_assetCache.m_cache.m_assets.Num());
+		for (const auto& cached : m_source->m_assetCache.m_cache.m_assets)
 		{
 			const AssetCache::AssetCacheData::Entry& entry = *cached.m_second;
 			cachedRecords.Emplace(cached.m_first,
-				LazyAssetInfoRecord{entry.m_sourcePath,
+				Source::LazyAssetInfoRecord{entry.m_sourcePath,
 					entry.m_sourceRevision,
 					entry.m_metadataFilename,
 					entry.m_metadataRevision,
@@ -123,7 +123,7 @@ bool AssetRegistry::ScanContentFolderLazy()
 		}
 	}
 
-	TMap<FileId, LazyAssetInfoRecord> stagedLazyAssetInfos;
+	TMap<FileId, Source::LazyAssetInfoRecord> stagedLazyAssetInfos;
 	TVector<FileId> expiredAssetIds;
 	TSet<std::string> indexedPrimarySourcePaths;
 	TSet<std::string> indexedMetadataPaths;
@@ -131,7 +131,7 @@ bool AssetRegistry::ScanContentFolderLazy()
 	for (const auto& cached : cachedRecords)
 	{
 		const FileId& fileId = cached.first;
-		const LazyAssetInfoRecord& record = cached.second;
+		const Source::LazyAssetInfoRecord& record = cached.second;
 		const std::string sourcePathKey = PathKey(PathFromUtf8(record.m_sourcePath));
 		if (!activeSourcePaths.Contains(sourcePathKey))
 		{
@@ -206,16 +206,16 @@ bool AssetRegistry::ScanContentFolderLazy()
 	}
 
 	{
-		std::lock_guard<std::recursive_mutex> lazyLock(m_lazyAssetInfoMutex);
-		m_lazyAssetInfos = std::move(stagedLazyAssetInfos);
-		m_contentMounts = discovery.m_mounts;
-		m_contentFileWinners = std::move(stagedContentWinners);
+		std::lock_guard<std::recursive_mutex> lazyLock(m_source->m_lazyAssetInfoMutex);
+		m_source->m_lazyAssetInfos = std::move(stagedLazyAssetInfos);
+		m_source->m_contentMounts = discovery.m_mounts;
+		m_source->m_contentFileWinners = std::move(stagedContentWinners);
 		m_fileIds.Clear();
-		m_physicalFileIds.Clear();
+		m_source->m_physicalFileIds.Clear();
 
-		for (const auto& lazy : m_lazyAssetInfos)
+		for (const auto& lazy : m_source->m_lazyAssetInfos)
 		{
-			const LazyAssetInfoRecord& record = *lazy.m_second;
+			const Source::LazyAssetInfoRecord& record = *lazy.m_second;
 			const std::filesystem::path metadataPath =
 				PathFromUtf8(record.m_sourcePath).parent_path() / PathFromUtf8(record.m_metadataFilename);
 			if (record.m_metadataFilename.empty() ||
@@ -227,7 +227,7 @@ bool AssetRegistry::ScanContentFolderLazy()
 			if (virtualPath != effectiveVirtualPathsByPhysicalPath.end())
 			{
 				m_fileIds[virtualPath.Value()] = lazy.m_first;
-				m_physicalFileIds[PathKey(PathFromUtf8(record.m_sourcePath))] = lazy.m_first;
+				m_source->m_physicalFileIds[PathKey(PathFromUtf8(record.m_sourcePath))] = lazy.m_first;
 			}
 		}
 		for (const auto& loaded : m_loadedAssetInfo)
@@ -242,7 +242,7 @@ bool AssetRegistry::ScanContentFolderLazy()
 				const auto virtualPath = effectiveVirtualPathsByPhysicalPath.Find(PathKey(PathFromUtf8(info->GetAssetFilepath())));
 				if (virtualPath != effectiveVirtualPathsByPhysicalPath.end())
 				{
-					m_physicalFileIds[PathKey(PathFromUtf8(info->GetAssetFilepath()))] = loaded.m_first;
+					m_source->m_physicalFileIds[PathKey(PathFromUtf8(info->GetAssetFilepath()))] = loaded.m_first;
 					m_fileIds[virtualPath.Value()] = loaded.m_first;
 				}
 			}
@@ -341,7 +341,7 @@ bool AssetRegistry::ScanContentFolderLazy()
 		{
 			indexedPrimarySourcePaths.Insert(PathKey(sourcePath));
 			m_fileIds[virtualSource.Value()] = fileId;
-			m_physicalFileIds[PathKey(sourcePath)] = fileId;
+			m_source->m_physicalFileIds[PathKey(sourcePath)] = fileId;
 		}
 	}
 	if (!BeginScanProcessing(expiredAssetIds))
@@ -361,8 +361,8 @@ bool AssetRegistry::ScanContentFolderLazy()
 			if (!bWasLoaded)
 			{
 				liveAssetIds.Remove(expiredAssetId);
-				std::lock_guard<std::recursive_mutex> lazyLock(m_lazyAssetInfoMutex);
-				m_lazyAssetInfos.Remove(expiredAssetId);
+				std::lock_guard<std::recursive_mutex> lazyLock(m_source->m_lazyAssetInfoMutex);
+				m_source->m_lazyAssetInfos.Remove(expiredAssetId);
 			}
 			continue;
 		}
@@ -382,7 +382,7 @@ bool AssetRegistry::ScanContentFolderLazy()
 		}
 	}
 
-	for (const auto& winner : m_contentFileWinners)
+	for (const auto& winner : m_source->m_contentFileWinners)
 	{
 		const AssetReadLocation& location = *winner.m_second;
 		if (indexedPrimarySourcePaths.Contains(PathKey(location.m_physicalPath)))
@@ -421,7 +421,7 @@ bool AssetRegistry::ScanContentFolderLazy()
 		{
 			continue;
 		}
-		for (IAssetRegistryContentListener* listener : m_contentListeners)
+		for (IAssetRegistryContentListener* listener : m_source->m_contentListeners)
 		{
 			if (listener != nullptr)
 			{
@@ -429,7 +429,7 @@ bool AssetRegistry::ScanContentFolderLazy()
 			}
 		}
 	}
-	m_assetCache.Prune(liveAssetIds);
+	m_source->m_assetCache.Prune(liveAssetIds);
 	FinishScanProcessing();
 	return bSucceeded;
 }

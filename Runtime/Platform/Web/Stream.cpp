@@ -1,4 +1,5 @@
 #include "Platform/Web/Package.h"
+#include "Platform/Web/Assets.h"
 #include "RHI/Renderer.h"
 #include "RHI/Texture.h"
 #include <algorithm>
@@ -33,6 +34,7 @@ uint32_t Package::RegisterImage(const Json& info, const Json& catalog, bool pinn
 	{
 		return *existing;
 	}
+	image.fileId = FileId(info.at("fileId").get_ref<const std::string&>());
 	const auto& file = image.key.file;
 	image.pinned = pinned;
 	if (pinned)
@@ -108,6 +110,11 @@ void Package::ImageReady(uint32_t id, uint32_t width, uint32_t height)
 	image.levels[level].bytes = ImageBytes(width, height, image.key.mips);
 	image.resident = level;
 	image.texture = std::move(texture);
+	if (!image.asset && !App::GetSubmodule<TextureImporter>()->LoadTexture_Immediate(image.fileId, image.asset))
+	{
+		throw std::runtime_error("Missing texture metadata for " + image.key.file);
+	}
+	image.asset.DynamicCast<PackagedTexture>()->SetResident(image.texture, width, height);
 	for (const auto& user : image.users)
 	{
 		driver->UpdateShaderBinding(user.m_first, user.m_second, image.texture);
@@ -169,7 +176,7 @@ void Package::Stream(double now)
 			{
 				break;
 			}
-			if (m_frame - image.held > 2 && image.pending == UINT32_MAX)
+			if (m_frame - image.held > 2 && image.pending == UINT32_MAX && image.asset.GetNumRetainedReferences() == 2)
 			{
 				wanted -= image.levels[image.target].bytes;
 				used -= image.levels[image.resident].bytes;
@@ -177,6 +184,9 @@ void Package::Stream(double now)
 				{
 					Renderer::GetDriver()->UpdateShaderBinding(user.m_first, user.m_second, Renderer::GetDriver()->GetDefaultTexture());
 				}
+				image.asset.DynamicCast<PackagedTexture>()->SetResident({}, 0, 0);
+				image.asset.Clear();
+				App::GetSubmodule<TextureImporter>()->UnloadAsset(image.fileId);
 				image.texture.Clear();
 				image.target = image.resident = UINT32_MAX;
 				continue;

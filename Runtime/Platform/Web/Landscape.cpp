@@ -1,3 +1,4 @@
+#include "AssetRegistry/AssetRegistry.h"
 #include "ECS/LandscapeECS.h"
 #include "ECS/TransformECS.h"
 #include "Engine/GameObject.h"
@@ -43,29 +44,19 @@ namespace
 	}
 }
 
-void LandscapeECS::Configure(size_t index, const YAML::Node& record, const uint8_t* bytes, size_t size)
+void LandscapeECS::Configure(size_t index, const YAML::Node& record)
 {
-	auto copy = [&](const YAML::Node& item, size_t length, TVector<uint8_t>& dest)
-	{
-		const size_t offset = item["offset"].as<size_t>();
-		if (offset > size || length > size - offset)
-		{
-			throw std::runtime_error("Invalid landscape data range.");
-		}
-		dest.Resize(length);
-		std::memcpy(dest.GetData(), bytes + offset, length);
-	};
+	auto* registry = App::GetSubmodule<AssetRegistry>();
 	auto texture = [&](const YAML::Node& item)
 	{
 		LandscapeCpuTexture result;
-		if (item && item["offset"])
+		if (item && item["path"])
 		{
-			const size_t offset = item["offset"].as<size_t>();
-			const size_t length = item["length"].as<size_t>();
+			TVector<uint8_t> bytes;
 			result.m_bFloat = item["float"].as<bool>();
 			auto pixels = TSharedPtr<TextureImporter::ByteCode>::Make();
-			if (offset > size || !length || length > size - offset || length > INT32_MAX ||
-				!DecodeTextureBytes(bytes + offset, static_cast<int>(length), result.m_bFloat, *pixels, result.m_width, result.m_height))
+			if (!registry->ReadContentBinary(item["path"].as<std::string>(), bytes) || bytes.IsEmpty() || bytes.Num() > INT32_MAX ||
+				!DecodeTextureBytes(bytes.GetData(), static_cast<int>(bytes.Num()), result.m_bFloat, *pixels, result.m_width, result.m_height))
 			{
 				throw std::runtime_error("Invalid landscape texture.");
 			}
@@ -86,12 +77,12 @@ void LandscapeECS::Configure(size_t index, const YAML::Node& record, const uint8
 		terrain.sources.Add(source.as<uint32_t>());
 	}
 	auto& data = m_components[index];
-	if (record["length"])
+	if (record["vegetation"])
 	{
 		TVector<uint8_t> vegetation;
-		copy(record, record["length"].as<size_t>(), vegetation);
 		std::string error;
-		if (!data.m_vegetationAssetData.LoadBytes(vegetation, error))
+		if (!registry->ReadContentBinary(record["vegetation"].as<std::string>(), vegetation) ||
+			!data.m_vegetationAssetData.LoadBytes(vegetation, error))
 		{
 			throw std::runtime_error(error);
 		}
@@ -216,16 +207,14 @@ const TVector<Web::TerrainMesh>& LandscapeECS::Collect(const glm::vec3& camera, 
 		{
 			auto& part = terrain.chunks[j];
 			const auto& chunk = data.m_chunks[j];
-			part.slot = sources.Num();
-			part.bounds = chunk.m_localBounds;
-			part.bounds.Apply(terrain.transform);
-			const float distance = glm::distance(camera, glm::clamp(camera, part.bounds.m_min, part.bounds.m_max));
+			auto bounds = chunk.m_localBounds;
+			bounds.Apply(terrain.transform);
+			const float distance = glm::distance(camera, glm::clamp(camera, bounds.m_min, bounds.m_max));
 			sources.Add(sourceBase + m_meshes.Num());
 			transforms.Add(terrain.transform);
 			m_meshes.Add({ part.bytes.GetData(), static_cast<uint32_t>(part.bytes.Num()), part.vertexBytes,
 				part.first.GetData(), part.counts.GetData(), terrain.material, part.revision,
-				{ chunk.m_localBounds.GetCenter(), glm::length(chunk.m_localBounds.GetExtents()) },
-				static_cast<uint32_t>(part.first.Num()) });
+				chunk.m_localBounds, static_cast<uint32_t>(part.first.Num()), &data.m_lodDistances });
 			for (const auto& item : chunk.m_bakeVegetation)
 			{
 				append(i, item.m_profileIndex, item.m_transform, item.m_cullDistanceScale, item.m_shadowDistanceScale);
@@ -267,27 +256,6 @@ const TVector<Web::TerrainMesh>& LandscapeECS::Collect(const glm::vec3& camera, 
 		}
 	}
 	return m_meshes;
-}
-
-void LandscapeECS::SelectLods(const glm::vec3& camera, TVector<uint8_t>& lods) const
-{
-	const auto bias = App::GetActiveGraphicsSettings().m_lodBias;
-	for (size_t i = 0; i < m_terrain.Num(); ++i)
-	{
-		if (!IsComponentRegistered(i) || m_terrain[i].material == UINT32_MAX)
-		{
-			continue;
-		}
-		const auto& distances = m_components[i].m_lodDistances;
-		for (const auto& part : m_terrain[i].chunks)
-		{
-			const auto& bounds = part.bounds;
-			const float distance = glm::distance(camera, glm::clamp(camera, bounds.m_min, bounds.m_max));
-			const auto lod = std::upper_bound(distances.begin(), distances.end(), distance) - distances.begin();
-			lods[part.slot] = static_cast<uint8_t>(Settings::ApplyLodBias(
-				static_cast<uint32_t>(lod), static_cast<uint32_t>(part.first.Num()), 0u, UINT32_MAX, bias));
-		}
-	}
 }
 
 void LandscapeECS::EndPlay()

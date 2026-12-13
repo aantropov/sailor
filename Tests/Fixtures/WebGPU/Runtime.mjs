@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
-import { assets, withBytes } from "../../../Runtime/Platform/Web/Assets.mjs";
+import { assets, startGame, withBytes } from "../../../Runtime/Platform/Web/Assets.mjs";
 
 function wasm() {
     const memory = new WebAssembly.Memory({ initial: 1 });
@@ -29,6 +29,37 @@ test("The upload borrows a subrange after WASM memory growth and frees it on fai
     assert.throws(() => withBytes(game, range, assert.fail), /Insufficient memory/);
     assert.equal(withBytes(game, new ArrayBuffer(0), (ptr, size) => ptr + size), 0);
     assert.deepEqual(game.freed, [1024]);
+});
+
+test("Content is mounted by virtual path before game startup, without a packed byte stream", async () => {
+    const file = "0234567890abcdef0123456789abcdef.data";
+    const data = new Uint8Array([0, 1, 2, 0]).subarray(1, 3);
+    const files = new Map();
+    const game = wasm();
+    let running = 0, peak = 0;
+    game.FS = { mkdirTree() {}, writeFile(path, bytes) { files.set(path, [...bytes]); } };
+    game._SailorStartPackage = () => {
+        assert.equal(files.size, 9);
+        assert.deepEqual(files.get("/Content/StreamingAssets/таблица.txt"), [1, 2]);
+        return 3;
+    };
+    const content = Object.fromEntries(Array.from({ length: 8 }, (_, i) => ["actors/" + i + ".glb", file]));
+    content["StreamingAssets/таблица.txt"] = file;
+    const read = async id => {
+        assert.equal(id, file);
+        peak = Math.max(peak, ++running);
+        await setImmediate();
+        --running;
+        return data;
+    };
+    assert.equal(await startGame(game, data, data, content, read, 10, 10), 3);
+    assert.ok(peak > 1 && peak <= 6);
+    for (const bad of ["../escape", "/Content/bad", "a/./b", "C:/bad", "a\\b", "a//b", "x\0y"])
+    {
+        await assert.rejects(startGame(game, data, data, { [bad]: file }, assert.fail), /Invalid content entry/);
+    }
+    await assert.rejects(startGame(game, data, data, { valid: "../x.data" }, assert.fail), /Invalid content entry/);
+    await assert.rejects(startGame(game, data, data, { valid: file }, async () => { throw new Error("missing file"); }), /missing file/);
 });
 
 function stream(count, maxConcurrentLoads = count) {

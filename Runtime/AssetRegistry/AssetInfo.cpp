@@ -115,26 +115,6 @@ namespace
 	}
 }
 
-std::string AssetInfo::GetAssetInfoType() const
-{
-	return GetTypeInfo().Name();
-}
-
-YAML::Node AssetInfo::Serialize() const
-{
-	return SerializeReflectedAssetInfo(*this);
-}
-
-void AssetInfo::Deserialize(const YAML::Node& inData)
-{
-	DeserializeReflectedAssetInfo(*this, inData);
-}
-
-void AssetInfo::CopyMetadata(const AssetInfo& source)
-{
-	CopyReflectedAssetInfo(*this, source);
-}
-
 bool AssetInfo::SaveMetaFile()
 {
 	const std::string filepath = GetMetaFilepath();
@@ -163,12 +143,6 @@ bool AssetInfo::SaveMetaFile()
 	m_metaLoadTime = metadataLoadTime;
 	m_metadataRevision = metadataRevision;
 	return true;
-}
-
-AssetInfo::AssetInfo()
-{
-	m_metaLoadTime = std::time(nullptr);
-	m_assetImportTime = 0;
 }
 
 bool AssetInfo::IsAssetExpired() const
@@ -250,11 +224,6 @@ std::string AssetInfo::GetRelativeMetaFilepath() const
 	}
 
 	return RemoveContentPrefix(GetMetaFilepath());
-}
-
-IAssetInfoHandler* AssetInfo::GetHandler()
-{
-	return App::GetSubmodule<DefaultAssetInfoHandler>();
 }
 
 AssetInfoPtr IAssetInfoHandler::ImportAsset(
