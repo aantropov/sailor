@@ -91,6 +91,37 @@ public sealed class AssetRefreshTests
         }
     }
 
+    [Fact]
+    public async Task ReplacingProjectRootWhileIndexLoads_KeepsLastWorkspace()
+    {
+        var directory = Directory.CreateTempSubdirectory("sailor-index-reload-");
+        try
+        {
+            var serializer = new WorkspaceManifestSerializer();
+            var lifecycle = new WorkspaceLifecycleService(serializer, new WorkspaceTemplateService(serializer),
+                new RecentWorkspaceStore(Path.Combine(directory.FullName, "Recent.yaml")));
+            await using var engine = new EngineService(lifecycle);
+            MauiProgram.SetService(engine);
+            using var assets = new AssetsService();
+            var first = MakeContext(directory.FullName, "First");
+            var second = MakeContext(directory.FullName, "Second");
+
+            for (var i = 0; i < 128; ++i)
+            {
+                assets.AddProjectRoot(first);
+            }
+            assets.AddProjectRoot(second);
+
+            Assert.Null(await assets.ResolveAssetAsync(new SailorEngine.FileId(Guid.NewGuid().ToString())));
+            Assert.True(ProjectContentPathPolicy.IsSamePath(second.ContentDirectory, assets.CurrentProjectRootPath));
+        }
+        finally
+        {
+            MauiProgram.ClearServices();
+            directory.Delete(true);
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
