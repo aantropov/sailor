@@ -58,14 +58,6 @@ namespace
 		return Renderer::GetDriver()->CreateBuffer_Immediate(packed.GetData(), count * sizeof(T), VertexBuffer_Bit);
 	}
 
-	Math::AABB Bounds(glm::vec4 sphere)
-	{
-		Math::AABB result;
-		result.m_min = glm::vec3(sphere) - sphere.w;
-		result.m_max = glm::vec3(sphere) + sphere.w;
-		return result;
-	}
-
 	const std::string& Text(const Json& object, const char* key)
 	{
 		return object.at(key).get_ref<const std::string&>();
@@ -181,6 +173,7 @@ void Package::Upload(Model& model, const uint8_t* bytes, size_t size)
 		{
 			driver->SetDebugName(vertices, "Landscape"_h);
 		}
+		const Math::AABB bounds(draw.bounds.m_center, glm::vec3(draw.bounds.m_radius));
 		RHIMeshPtr base;
 		for (auto range : draw.lods)
 		{
@@ -189,7 +182,7 @@ void Package::Upload(Model& model, const uint8_t* bytes, size_t size)
 				throw std::runtime_error("Invalid packaged index range.");
 			}
 			auto mesh = RHIMeshPtr::Make();
-			mesh->m_bounds = draw.bounds;
+			mesh->m_bounds = bounds;
 			mesh->m_vertexBuffer = vertices;
 			mesh->m_vertexDescription = skinned ? driver->GetOrAddVertexDescription<VertexP3N3T3B3UV2C4I4W4>() :
 				driver->GetOrAddVertexDescription<VertexP3N3T3B3UV2C4>();
@@ -212,7 +205,7 @@ void Package::Upload(Model& model, const uint8_t* bytes, size_t size)
 				base = mesh;
 			}
 		}
-		model.bounds.Extend(draw.bounds);
+		model.bounds.Extend(bounds);
 		const auto tag = material.rhi->GetRenderState().GetTag();
 		proxy.m_meshes.Add(base);
 		proxy.m_meshModelMatrices.Add(glm::mat4(1.0f));
@@ -280,7 +273,7 @@ void Package::Load(const Json& manifest, const uint8_t* geometry, size_t length,
 	{
 		const auto& b = entry.at("bounds");
 		Draw draw{ entry.at("material"), entry.at("vertexOffset"), entry.at("skinOffset"), entry.at("indexOffset") };
-		draw.bounds = Bounds({ b[0], b[1], b[2], b[3] });
+		draw.bounds = { { b[0], b[1], b[2] }, b[3] };
 		if (entry.contains("lods"))
 		{
 			for (const auto& level : entry.at("lods"))
@@ -441,7 +434,7 @@ void Package::Publish(const Frame& frame)
 		}
 		model.revision = terrain.revision;
 		Draw draw{ terrain.material, 0, terrain.vertexBytes, terrain.vertexBytes };
-		draw.bounds = Bounds(terrain.sphere);
+		draw.bounds = { glm::vec3(terrain.sphere), terrain.sphere.w };
 		for (uint32_t level = 0; level < terrain.levels; ++level)
 		{
 			draw.lods.Add({ terrain.vertexBytes + terrain.first[level] * 4, terrain.counts[level] });
@@ -455,7 +448,7 @@ void Package::Publish(const Frame& frame)
 	const auto& cameras = frame.world.GetECS<CameraECS>()->GetActiveCameras();
 	auto viewport = App::GetMainWindow()->GetRenderArea();
 	const auto extent = App::GetActiveGraphicsSettings().GetRenderExtent({ uint32_t(viewport.x), uint32_t(viewport.y) });
-	const float pixels = float((std::max)(extent.m_width, extent.m_height)) * std::exp2(-App::GetActiveGraphicsSettings().m_lodBias);
+	const float pixels = float(extent.m_height) * std::exp2(-App::GetActiveGraphicsSettings().m_lodBias);
 	TVector<Math::Frustum> frustums;
 	const auto now = emscripten_get_now();
 	const bool sample = m_budget && now >= m_nextSample;
@@ -516,31 +509,44 @@ void Package::Publish(const Frame& frame)
 		}
 		meshes->SetPackagedInstance(i, &record);
 
-		if (sample)
+		if (!sample)
 		{
-			float coverage = 0;
+			continue;
+		}
+
+		// A chunk can contain both a road under the camera and distant walls.
+		// Project each draw before clipping to preserve detail on long atlases.
+		const auto& world = record.m_worldMatrix;
+		float scale = (std::max)({ glm::length(glm::vec3(world[0])), glm::length(glm::vec3(world[1])),
+			glm::length(glm::vec3(world[2])) });
+		if (record.m_skeletonOffset != UINT32_MAX)
+		{
+			// Animated vertices can extend beyond bind-pose bounds.
+			scale *= 2.0f;
+		}
+		for (const auto& draw : model.draws)
+		{
+			const auto& images = m_materials[draw.material].images;
+			if (images.IsEmpty())
+			{
+				continue;
+			}
+			const Math::Sphere sphere(world * glm::vec4(draw.bounds.m_center, 1.0f), draw.bounds.m_radius * scale);
 			for (size_t c = 0; c < cameras.Num(); ++c)
 			{
-				if (!frustums[c].OverlapsAABB(record.m_worldBounds))
+				if (!frustums[c].OverlapsSphere(sphere))
 				{
 					continue;
 				}
 				const auto& camera = cameras[c];
-				coverage = (std::max)(coverage, CalculateScreenCoverage(record.m_worldBounds,
-					camera.GetViewMatrix(), camera.GetProjectionMatrix()));
-			}
-			if (coverage > 0)
-			{
-				// Screen coverage is an area fraction. Texture levels are selected by edge length.
-				const float edge = pixels * std::sqrt(coverage);
-				for (const auto& draw : model.draws)
+				const auto& projection = camera.GetProjectionMatrix();
+				const auto clip = projection * (camera.GetViewMatrix() * glm::vec4(sphere.m_center, 1.0f));
+				const float edge = pixels * std::abs(projection[1][1]) * sphere.m_radius / (std::max)(clip.w, 0.01f);
+				for (uint32_t id : images)
 				{
-					for (uint32_t id : m_materials[draw.material].images)
-					{
-						auto& image = m_images[id];
-						image.pixels = (std::max)(image.seen == m_frame ? image.pixels : 0.0f, edge);
-						image.seen = m_frame;
-					}
+					auto& image = m_images[id];
+					image.pixels = (std::max)(image.seen == m_frame ? image.pixels : 0.0f, edge);
+					image.seen = m_frame;
 				}
 			}
 		}

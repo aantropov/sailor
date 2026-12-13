@@ -130,6 +130,7 @@ PipelineCache::PipelineCache(const wgpu::Device& gpu) : device(gpu), queue(gpu.G
 		{
 			desc.magFilter = desc.minFilter = wgpu::FilterMode::Linear;
 			desc.mipmapFilter = wgpu::MipmapFilterMode::Linear;
+			desc.maxAnisotropy = (i & 1) ? 4 : 1;
 		}
 		samplers[i] = device.CreateSampler(&desc);
 	}

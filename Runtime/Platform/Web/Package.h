@@ -69,7 +69,7 @@ namespace Sailor::Web
 			uint32_t material;
 			uint32_t vertices, skin, indices;
 			TVector<glm::uvec2> lods;
-			Math::AABB bounds;
+			Math::Sphere bounds;
 		};
 		struct Model
 		{

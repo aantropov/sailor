@@ -116,7 +116,6 @@ void Package::ImageReady(uint32_t id, uint32_t width, uint32_t height)
 
 void Package::Stream(double now)
 {
-	m_nextSample = now + 100.0;
 	struct Reduction
 	{
 		float cost;
@@ -227,4 +226,5 @@ void Package::Stream(double now)
 			}
 		}
 	}
+	m_nextSample = now + (m_pending ? 25.0 : 100.0);
 }

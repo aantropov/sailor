@@ -713,6 +713,8 @@ async function verifyMipBudget(page, directory, address) {
         }
         await route.fulfill({ contentType: "image/png", body: Buffer.from(pixels[levels.indexOf(size)], "base64") });
     });
+    // At a distance of 3 m a 2 m radius requests the top mip at this resolution.
+    game.draws[0].bounds[3] = 2;
     game.textureBudgetMiB = 2;
     game.textureHysteresisMiB = 1;
     await page.route("**/game.json", route => route.fulfill({ json: game }));
@@ -736,7 +738,14 @@ async function verifyMipBudget(page, directory, address) {
     await page.waitForFunction(() => window.boundMips?.some(pair => pair.includes(512)));
     assert.deepEqual(await page.evaluate(() => window.boundMips.at(-1).sort((a, b) => a - b)), [256, 512]);
     assert.equal(requested.filter(size => size === 512).length, 1);
-    console.log("Held both 64 px previews during delayed fetches and verified the 2 MiB budget with and without hysteresis.");
+    // A surface extending beyond the viewport still needs its full texture.
+    game.draws[0].bounds[3] = 12;
+    game.textureBudgetMiB = 4;
+    await page.setViewportSize({ width: 192, height: 128 });
+    await page.reload();
+    await page.waitForFunction(() => window.boundMips?.some(pair => Math.min(...pair) === 512));
+    assert.ok(await page.evaluate(() => Math.max(...window.sceneSize) < 256));
+    console.log("Verified delayed mip previews, the 2 MiB budget with and without hysteresis, and full detail on a clipped surface.");
 }
 
 async function verify(browser, directory, channel) {
