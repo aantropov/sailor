@@ -3,6 +3,7 @@
 #include "AssetRegistry/Model/ModelImporter.h"
 #include "AssetRegistry/Texture/TextureImporter.h"
 #include "Settings/GraphicsSettings.h"
+#include "RHI/Mesh.h"
 #include "Components/Component.h"
 #include "Components/MeshRendererComponent.h"
 #include "ECS/TransformECS.h"
@@ -30,7 +31,8 @@ namespace WebProbe
 			auto model = registry->LoadAssetFromFile<Model>(id);
 			ModelPtr async;
 			const auto task = importer->LoadModel(id, async);
-			if (!model || !model->IsStructurallyReady() || !task || !task->IsFinished() ||
+			if (!model || !model->IsStructurallyReady() || model->GetMeshes().IsEmpty() || model->IsReady() ||
+				!model->IsSourceMeshIndexValid(0) || !task || !task->IsFinished() ||
 				task->GetResult() != model || async != model || registry->LoadAssetFromFile<Material>(id))
 			{
 				throw std::runtime_error("The registry and typed model factory disagree");
@@ -108,7 +110,16 @@ namespace WebProbe
 
 		void Tick(float dt) override
 		{
-			const auto& material = GetOwner()->GetComponent<MeshRendererComponent>()->GetMaterials()[0];
+			auto renderer = GetOwner()->GetComponent<MeshRendererComponent>();
+			const auto& model = renderer->GetModel();
+			if (!model->IsReady() || model->GetMeshes().Num() != 1 || !model->GetMeshes()[0]->IsReady() ||
+				model->GetMeshes()[0]->m_materialIndex != 0 || model->GetMeshes()[0]->GetIndexCount() != 36 ||
+				model->GetRenderInstances().Num() != 1 || !model->IsSourceMeshIndexValid(0) ||
+				!model->GetBoundsAABB(0).IsValid() || model->GetBoundsSphere().m_radius <= 0.f)
+			{
+				throw std::runtime_error("The model must expose the uploaded mesh and its source material slot");
+			}
+			const auto& material = renderer->GetMaterials()[0];
 			if (!material->IsReady() || !material->GetShader() || !material->GetShaderBindings())
 			{
 				throw std::runtime_error("Web material has no published shader or bindings");

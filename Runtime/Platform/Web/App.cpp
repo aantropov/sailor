@@ -24,7 +24,7 @@
 #include "Raytracing/SkyEnvironmentGenerator.h"
 #include "Workspace/WorkspaceModuleApi.h"
 #include "Platform/Web/Overlay.h"
-#include "Platform/Web/Render.h"
+#include "Platform/Web/Package.h"
 #include "Settings/GraphicsSettingsReflection.h"
 #include <cstdarg>
 #include <emscripten.h>
@@ -154,7 +154,6 @@ namespace
 	TVector<glm::mat4> transforms;
 	TVector<uint32_t> sources;
 	TVector<TObjectPtr<WorldStreamingComponent>> streams;
-	uint32_t meshCount = 0;
 	FrameState previous;
 	Web::Overlay overlay;
 	glm::mat4 cameraWorld{ 1.0f };
@@ -273,7 +272,6 @@ namespace
 			speakers.Add(world->GetObjectByInstanceId(owner.as<InstanceId>()).DynamicCast<GameObject>());
 		}
 		speakerTransforms.Resize(speakers.Num());
-		meshCount = catalog["meshes"].as<uint32_t>();
 		for (const auto& record : catalog["landscapes"])
 		{
 			auto owner = world->GetObjectByInstanceId(record["owner"].as<InstanceId>()).DynamicCast<GameObject>();
@@ -301,17 +299,18 @@ namespace
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE int SailorStartPackage(const char* data, size_t length, int width, int height,
-	const char* catalog, size_t catalogLength)
+	const char* catalog, size_t catalogLength, const char* resources, size_t resourceLength)
 {
 	try
 	{
 		const auto manifest = YAML::Load(std::string(catalog, catalogLength));
-		if (manifest["version"].as<uint32_t>(0) != 2)
+		if (manifest["version"].as<uint32_t>(0) != 3)
 		{
 			throw std::runtime_error("Unsupported asset catalog version.");
 		}
 		const auto preset = LoadGraphics(manifest);
 		App::Initialize();
+		Web::Package::Get().Prepare(Web::Json::parse(resources, resources + resourceLength));
 		Web::SetRenderers(manifest["renderers"], preset);
 		App::GetMainWindow()->SetRenderArea({ width, height });
 		overlay.Initialize();
@@ -411,7 +410,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE const AudioTransforms* SailorTick(int time, int 
 		cameraWorld = camera.GetInvViewMatrix();
 		sources.Clear(false);
 		transforms.Clear(false);
-		const auto& terrain = world->GetECS<LandscapeECS>()->Collect(glm::vec3(cameraWorld[3]), meshCount, sources, transforms);
+		const auto& terrain = world->GetECS<LandscapeECS>()->Collect(glm::vec3(cameraWorld[3]), Web::Package::Get().GetModelCount(), sources, transforms);
 		Web::Render({ *world, previous, sources, transforms, terrain, ui });
 		for (size_t i = 0; i < speakers.Num(); ++i)
 		{

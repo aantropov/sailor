@@ -94,7 +94,7 @@ internal sealed partial class WebGpuAssets
                     throw new InvalidDataException($"Unexpected component or undeclared model in {path}.");
                 }
                 int source = AddModel(properties, true);
-                if (_draws[source].Any(draw => draw.IndexOffset != draw.SkinOffset))
+                if (_draws[_models[source].Geometry].Any(draw => draw.IndexOffset != draw.SkinOffset))
                 {
                     throw new InvalidDataException($"Skinned models cannot be streamed as static world chunks. {path}");
                 }

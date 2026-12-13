@@ -115,8 +115,11 @@ outstanding work and reports failure while a consumer still holds the object.
 The browser reads `game.json` to locate the startup geometry in `geometry.bin`,
 the mesh and texture files, and content files named by hash. The player
 mounts the latter at their original virtual paths before deserialization.
-Mesh ranges and material permutations stay in the build output. Rebuild and
-deploy all files together when changing the package format.
+The cooker writes vertex data and LOD indices once per model and mesh selection.
+Material overrides share those buffers. Before a graphics device exists, the
+model factory already exposes the mesh handles, material slots and bounds.
+The upload fills those same handles and the usual `Model::IsReady()` reports GPU
+readiness. Rebuild and deploy all files together for catalog version 3.
 
 ## World and texture streaming
 
@@ -160,7 +163,9 @@ The following three settings control texture residency and sky caching.
 | `textureStreamingHysteresisMiB` | Under pressure, trim toward the budget minus this amount. It must be smaller than an enabled budget. The default is 64 MiB, or zero for a budget of 64 MiB or less. |
 | `cacheSkyEnvironmentMaps` | Disabled by default. Enable to reuse up to four filtered sets of sky maps. Lighting refreshes after 30 solar minutes or 5 degrees of sun motion. Changes in radiance take effect immediately. |
 
-The texture budget tracks material textures and pinned images. An active mesh
+The native and web players use the same visibility samples, mip planner and
+budget hysteresis. The web player limits each choice to the levels available
+over HTTP. The budget includes material textures and pinned images. An active mesh
 keeps its lowest available mip even if this minimum exceeds the budget.
 Render targets, shadow atlases and reflection probes allocate separately.
 Texture promotion and eviction update bindings without redrawing static shadows.

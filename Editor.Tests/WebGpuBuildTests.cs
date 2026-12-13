@@ -102,6 +102,34 @@ public sealed class WebGpuBuildTests : IDisposable
         }
     }
 
+    [Fact]
+    public void MaterialOverridesReuseTheGeometryAndAllItsLods()
+    {
+        var engine = PrepareProbe();
+        var scene = Path.Combine(Content, "Probe.world");
+        var world = File.ReadAllText(scene);
+        const string original = "29CB5BF7-2FDC-42CD-ADC4-5F47ED26BC44";
+        const string second = "55031254-8DA6-4243-AF21-C1417053303F";
+        File.Copy(Path.Combine(Content, "Probe.mat"), Path.Combine(Content, "Second.mat"));
+        File.WriteAllText(Path.Combine(Content, "Second.mat.asset"), File.ReadAllText(Path.Combine(Content, "Probe.mat.asset"))
+            .Replace(original, second).Replace("Probe.mat", "Second.mat"));
+        var copy = world[world.LastIndexOf("- gameObjects:", StringComparison.Ordinal)..];
+        File.AppendAllText(scene, Environment.NewLine + copy.Replace(original, second)
+            .Replace("382D847023214C53910F", "DEAD847023214C53910F"));
+
+        Export(engine);
+        using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(Output, "game.json")));
+        var game = manifest.RootElement;
+        var mesh = Assert.Single(game.GetProperty("meshes").EnumerateArray());
+        Assert.Equal(new FileInfo(Path.Combine(Output, "geometry.bin")).Length, mesh.GetProperty("bytes").GetInt64());
+        Assert.Single(game.GetProperty("draws").EnumerateArray());
+        var models = game.GetProperty("models");
+        Assert.Equal(2, models.GetArrayLength());
+        Assert.Equal(0, models[0].GetProperty("geometry").GetInt32());
+        Assert.Equal(0, models[1].GetProperty("geometry").GetInt32());
+        Assert.NotEqual(models[0].GetProperty("materials")[0].GetInt32(), models[1].GetProperty("materials")[0].GetInt32());
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -153,8 +181,12 @@ public sealed class WebGpuBuildTests : IDisposable
         var box = world["prefabs"][1];
         var components = (YamlSequenceNode)box["components"];
         var model = Guid.Parse(components[0]["overrideProperties"]["model"]["fileId"].ToString());
-        var variant = catalog["assets"][model.ToString()]["variants"][0];
-        Assert.Equal(draw.GetProperty("source").GetInt32().ToString(), variant["source"].ToString());
+        Assert.False(((YamlMappingNode)catalog["assets"][model.ToString()]).Children.ContainsKey("variants"));
+        var variant = game.GetProperty("models")[0];
+        int geometry = variant.GetProperty("geometry").GetInt32();
+        Assert.Equal(model, game.GetProperty("meshes")[geometry].GetProperty("fileId").GetGuid());
+        Assert.Equal(geometry, draw.GetProperty("source").GetInt32());
+        Assert.Equal(0, draw.GetProperty("slot").GetInt32());
         Assert.Equal(new[] { "Sailor::MeshRendererComponent", "WebProbe::Spinner" },
             components.Children.Select(component => component["typename"].ToString()));
         Assert.Equal(new[] { "0", "1" }, ((YamlSequenceNode)box["gameObjects"][0]["components"]).Children.Select(i => i.ToString()));

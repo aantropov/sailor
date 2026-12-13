@@ -259,13 +259,13 @@ async function start() {
     progress.value = 3;
     message.textContent = "Starting world…";
     bindInput(game);
-    const objects = await startGame(game, scene, catalog, manifest.files,
+    const objects = await startGame(game, scene, catalog, manifest,
         file => load(file).then(response => response.arrayBuffer()), canvas.width, canvas.height);
     if (objects !== manifest.objects)
     {
         throw new Error(diagnostic || "The scene does not match the build.");
     }
-    const data = new TextEncoder().encode(JSON.stringify({ manifest, programs }));
+    const data = new TextEncoder().encode(JSON.stringify(programs));
     const initialized = withBytes(game, data, (pointer, length) =>
         withBytes(game, geometry, (mesh, bytes) =>
             withBytes(game, clouds, (volume, size) =>

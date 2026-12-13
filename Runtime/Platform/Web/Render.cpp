@@ -187,15 +187,19 @@ void Web::SetRenderers(const YAML::Node& renderers, Settings::EGraphicsQuality p
 	}
 }
 
+Package& Package::Get()
+{
+	return package;
+}
+
 void Web::Initialize(World& world, const uint8_t* data, size_t length, const uint8_t* geometry, size_t bytes,
 	const uint8_t* clouds, size_t cloudBytes)
 {
 	const auto samples = App::GetActiveGraphicsSettings().m_msaaSamples > 1 ? EMsaaSamples::Samples_4 : EMsaaSamples::Samples_1;
 	App::AddSubmodule(TSubmodule<Renderer>::Make(App::GetMainWindowPlatform(), samples, false));
-	const auto config = Json::parse(data, data + length);
-	ShaderCompiler::Source::Get().LoadPackage(config.at("programs"), world.GetAllocator());
+	ShaderCompiler::Source::Get().LoadPackage(Json::parse(data, data + length), world.GetAllocator());
 	AssetRegistry::Source::Get().InitializeTextures();
-	package.Load(config.at("manifest"), geometry, bytes, clouds, cloudBytes);
+	package.Load(geometry, bytes, clouds, cloudBytes);
 	view = RHISceneViewPtr::Make();
 }
 

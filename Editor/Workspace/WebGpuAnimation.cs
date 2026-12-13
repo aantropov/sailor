@@ -15,7 +15,6 @@ internal sealed partial class WebGpuAssets
             return;
         }
         var entry = CatalogAsset("model", model);
-        entry.Add("variants", new YamlSequenceNode());
         _package.Add(id.ToString(), entry);
         if (!gltf.Root.TryGetProperty("skins", out var skins) || skins.GetArrayLength() == 0)
         {

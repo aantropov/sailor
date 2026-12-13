@@ -82,7 +82,7 @@ function writeTarget(content, original, scenePath) {
     const source = original.slice(0,original.indexOf("    // Emissive")) + `    const uint base = ResolveTextureSamplerIndex(material.instance[index].baseColorSampler);
     vec3 pixel = texture(textureSamplers[nonuniformEXT(base)], vec2(.5)).rgb;
     bool ok = pixel.r > .1 && pixel.g < .05;
-    color = vec4((frame.viewportSize.x == 256 ? vec3(1,0,0) : ok ? vec3(0,1,0) : vec3(0,0,1)) * 15000.,1.);
+    color = vec4((ok ? vec3(0,1,0) : vec3(0,0,1)) * 15000.,1.);
   #endif
   }
 `;
@@ -91,8 +91,10 @@ function writeTarget(content, original, scenePath) {
     const [camera, box] = world.prefabs;
     box.gameObjects[0].components = [0];
     box.components.length = 1;
-    box.components[0].overrideProperties.overrideMaterials = [mat];
+    // One mesh, two simultaneous material overrides. Only the offscreen
+    // camera sees the original red material. The display must sample it.
     const second = structuredClone(camera), other = structuredClone(box);
+    box.components[0].overrideProperties.overrideMaterials = [mat];
     for (const [p,id] of [[second,"CAFEBABE012345678901"],[other,"CCFEBABE012345678902"]])
     {
         p.gameObjects[0].instanceId = id;
@@ -119,7 +121,11 @@ function publishCamera(scene, original) {
     publish("partial-resolution-limit", /maxResolution/);
     low({ textureStreamingBudgetMiB: 32 });
     const output = publish("camera");
-    const { graphics } = JSON.parse(readFileSync(join(output, "game.json")));
+    const { graphics, models, meshes } = JSON.parse(readFileSync(join(output, "game.json")));
+    assert.equal(meshes.length, 1);
+    assert.equal(models.length, 2);
+    assert.equal(models[0].geometry, models[1].geometry);
+    assert.notDeepEqual(models[0].materials, models[1].materials);
     const { graphics: profile } = parse(readFileSync(join(output, "assets.yaml"), "utf8"));
     assert.equal(Number(profile.textureStreamingBudgetMiB), 32);
     assert.equal(profile.textureStreamingHysteresisMiB, undefined);
@@ -254,8 +260,8 @@ function publishStreaming(scene) {
 }
 
 async function observeStreaming(page, site) {
-    const { meshes, streams } = JSON.parse(readFileSync(join(site, "game.json")));
-    const files = [2, 1, 3].map(detail => meshes[streams[0].chunks[0][detail].sources[0]].file);
+    const { meshes, models, streams } = JSON.parse(readFileSync(join(site, "game.json")));
+    const files = [2, 1, 3].map(detail => meshes[models[streams[0].chunks[0][detail].sources[0]].geometry].file);
     const dynamic = meshes.find(mesh => !files.includes(mesh.file)).file;
     const move = async (key, x) => {
         await page.keyboard.down(key);
@@ -745,7 +751,7 @@ async function verifyMipBudget(page, directory, address) {
         await route.fulfill({ contentType: "image/png", body: Buffer.from(pixels[levels.indexOf(size)], "base64") });
     });
     // At a distance of 3 m a 2 m radius requests the top mip at this resolution.
-    game.draws[0].bounds[3] = 2;
+    game.draws[0].bounds.fill(2, 3);
     const catalog = parse(readFileSync(join(directory, "assets.yaml"), "utf8"));
     catalog.graphics.textureStreamingBudgetMiB = 2;
     catalog.graphics.textureStreamingHysteresisMiB = 1;
@@ -772,7 +778,7 @@ async function verifyMipBudget(page, directory, address) {
     assert.deepEqual(await page.evaluate(() => window.boundMips.at(-1).sort((a, b) => a - b)), [256, 512]);
     assert.equal(requested.filter(size => size === 512).length, 1);
     // A surface extending beyond the viewport still needs its full texture.
-    game.draws[0].bounds[3] = 12;
+    game.draws[0].bounds.fill(12, 3);
     catalog.graphics.textureStreamingBudgetMiB = 4;
     await page.setViewportSize({ width: 192, height: 128 });
     await page.reload();

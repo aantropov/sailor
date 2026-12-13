@@ -6,28 +6,6 @@
 
 namespace Sailor::Web
 {
-	// The same model can be baked several times with different material overrides.
-	class PackagedModel final : public Model
-	{
-	public:
-		using Model::Model;
-
-		struct Variant
-		{
-			uint32_t source;
-			int32_t mesh;
-			TVector<FileId> overrides;
-			Math::AABB bounds;
-		};
-
-		void AddVariant(Variant&& variant);
-		const Variant* FindVariant(int32_t mesh, const TVector<MaterialPtr>& materials) const;
-		void Publish();
-
-	private:
-		TVector<Variant> m_variants;
-	};
-
 	class PackagedTexture final : public Texture
 	{
 	public:

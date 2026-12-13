@@ -5,6 +5,7 @@
 #include "AssetRegistry/Shader/ShaderAssetInfo.h"
 #include <tiny_gltf.h>
 #include "Platform/Web/Assets.h"
+#include "Platform/Web/Package.h"
 #include "AssetRegistry/Material/MaterialImporter.h"
 #include "AssetRegistry/Texture/RenderTextureDescriptor.h"
 #include "AssetRegistry/Texture/TextureDecode.h"
@@ -236,59 +237,6 @@ RHI::RHIMaterialPtr Material::GetOrAddRHI(RHI::RHIVertexDescriptionPtr descripti
 
 Tasks::ITaskPtr Material::OnHotReload() { return Object::OnHotReload(); }
 
-void PackagedModel::AddVariant(Variant&& variant)
-{
-	m_boundsAabb.Extend(variant.bounds);
-	m_variants.Add(std::move(variant));
-}
-
-void PackagedModel::Publish()
-{
-	// Geometry is uploaded independently of the model metadata.
-	RefreshSkeleton();
-	m_bIsReady = m_bGpuReady = !m_variants.IsEmpty();
-}
-
-const PackagedModel::Variant* PackagedModel::FindVariant(int32_t mesh, const TVector<MaterialPtr>& materials) const
-{
-	const Variant* best = nullptr;
-	size_t bestMatch = 0;
-	for (const auto& variant : m_variants)
-	{
-		if (variant.mesh != mesh)
-		{
-			if (!best && variant.mesh == -1 && variant.overrides.IsEmpty())
-			{
-				best = &variant;
-			}
-			continue;
-		}
-		// A partial override can match several permutations. Prefer the most
-		// specific match, independent of the order of instances in the export.
-		size_t match = 1;
-		for (size_t i = 0; i < variant.overrides.Num(); ++i)
-		{
-			const auto& id = variant.overrides[i];
-			if (!id)
-			{
-				continue;
-			}
-			if (i >= materials.Num() || !materials[i] || materials[i]->GetFileId() != id)
-			{
-				match = 0;
-				break;
-			}
-			++match;
-		}
-		if (match > bestMatch)
-		{
-			bestMatch = match;
-			best = &variant;
-		}
-	}
-	return best;
-}
-
 ModelImporter::ModelImporter(ModelAssetInfoHandler*, Tasks::Scheduler* scheduler, AssetRegistry* registry)
 	: m_scheduler(scheduler), m_assetRegistry(registry) {}
 ModelImporter::~ModelImporter() = default;
@@ -299,20 +247,42 @@ TextureImporter::~TextureImporter() = default;
 
 Tasks::TaskPtr<ModelPtr> ModelImporter::LoadModel(FileId uid, ModelPtr& out)
 {
-	return AssetRegistry::Source::Get().Load(uid, out, this, [&](const YAML::Node& record, const auto& allocator)
+	auto& source = AssetRegistry::Source::Get();
+	auto& package = Package::Get();
+	auto task = source.Load(uid, out, this, [&](const YAML::Node& record, const auto& allocator)
 	{
-		auto model = TObjectPtr<PackagedModel>::Make(allocator, uid);
-		for (const auto& variant : record["variants"])
+		const auto& indices = package.m_geometryById[uid];
+		if (indices.IsEmpty())
 		{
-			PackagedModel::Variant selection{ variant["source"].as<uint32_t>(), variant["mesh"].as<int32_t>(), {} };
-			selection.bounds.m_min = variant["min"].as<glm::vec3>();
-			selection.bounds.m_max = variant["max"].as<glm::vec3>();
-			for (const auto& material : variant["overrides"])
-			{
-				selection.overrides.Add(material.as<FileId>());
-			}
-			model->AddVariant(std::move(selection));
+			throw std::runtime_error("Missing geometry for " + uid.ToString());
 		}
+		auto model = ModelPtr::Make(allocator, uid);
+		// Draw vertices already include the glTF node transform. The importer
+		// and the scene share each RHIMesh, including its pending GPU upload.
+		model->m_bSupportsEditableHierarchy = false;
+		for (const auto index : indices)
+		{
+			auto& geometry = package.m_geometry[index];
+			for (auto& draw : geometry.draws)
+			{
+				const auto part = static_cast<uint32_t>(model->m_meshes.Num());
+				model->m_meshes.Add(draw.GetMesh());
+				model->m_renderInstances.Add({ part });
+				if (draw.meshIndex >= model->m_sourceMeshes.Num())
+				{
+					model->m_sourceMeshes.Resize(draw.meshIndex + 1);
+				}
+				auto& mesh = model->m_sourceMeshes[draw.meshIndex];
+				mesh.m_renderMeshIndices.Add(part);
+				mesh.m_bounds.Extend(draw.bounds);
+			}
+			model->m_boundsAabb.Extend(geometry.bounds);
+			if (geometry.meshIndex == Model::AllMeshes)
+			{
+				break;
+			}
+		}
+		model->m_boundsSphere = model->m_boundsAabb.ToSphere();
 		if (record["skinned"].as<bool>(false))
 		{
 			const auto file = m_assetRegistry->GetAssetInfoPtr(uid)->GetAssetFilepath();
@@ -324,9 +294,21 @@ Tasks::TaskPtr<ModelPtr> ModelImporter::LoadModel(FileId uid, ModelPtr& out)
 				throw std::runtime_error("Invalid skin in " + file + " " + error);
 			}
 		}
-		model->Publish();
+		model->Flush();
 		return model;
 	});
+	if (out && source.m_deviceReady && !out->IsReady())
+	{
+		for (const auto index : package.m_geometryById[uid])
+		{
+			package.RequestGeometry(index);
+			if (package.m_geometry[index].meshIndex == Model::AllMeshes)
+			{
+				break;
+			}
+		}
+	}
+	return task;
 }
 
 Tasks::TaskPtr<TexturePtr> TextureImporter::LoadTexture(FileId uid, TexturePtr& out, bool)

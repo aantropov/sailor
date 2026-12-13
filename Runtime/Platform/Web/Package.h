@@ -6,6 +6,8 @@
 #include "FrameGraph/RHIFrameGraph.h"
 #include <nlohmann/json.hpp>
 
+namespace Sailor { class ModelImporter; }
+
 namespace Sailor::Web
 {
 	using Json = nlohmann::json;
@@ -14,7 +16,10 @@ namespace Sailor::Web
 	class Package
 	{
 	public:
-		void Load(const Json& manifest, const uint8_t* geometry, size_t length, const uint8_t* noise, size_t noiseLength);
+		static Package& Get();
+		void Prepare(Json manifest);
+		uint32_t GetModelCount() const { return m_sourceCount; }
+		void Load(const uint8_t* geometry, size_t length, const uint8_t* noise, size_t noiseLength);
 		void BuildGraph(RHIFrameGraph& graph, const FrameGraphAsset& asset, const std::string& key);
 		void Publish(const Frame& frame);
 		bool Request(uint32_t source);
@@ -64,26 +69,44 @@ namespace Sailor::Web
 		};
 		struct Draw
 		{
-			uint32_t material;
+			uint32_t slot, meshIndex;
 			uint32_t vertices, skin, indices;
 			TVector<glm::uvec2> lods;
-			Math::Sphere bounds;
+			Math::AABB bounds;
+			RHIMeshPtr mesh;
+
+			RHIMeshPtr& GetMesh();
 		};
-		struct Model
+		struct Geometry
 		{
+			FileId fileId;
+			int32_t meshIndex = -1;
 			std::string file;
 			TVector<Draw> draws;
-			RHISceneProxyResourcePtr topology;
 			Math::AABB bounds;
+			TVector<uint32_t> variants;
 			uint32_t revision = 0;
 			uint32_t used = 0;
 			bool pending = false;
+			bool resident = false;
 		};
+		struct Model
+		{
+			uint32_t geometry;
+			TVector<uint32_t> materials;
+			TVector<FileId> overrides;
+			RHISceneProxyResourcePtr topology;
+		};
+
+		uint32_t FindModel(FileId id, int32_t mesh, const TVector<MaterialPtr>& materials) const;
+		bool RequestGeometry(uint32_t index);
+		void Bind(Model& model, const TerrainMesh* terrain = nullptr);
+		friend class Sailor::ModelImporter;
 
 		uint32_t RegisterImage(const Json& info, const Json& catalog, bool pinned);
 		void Fetch(uint32_t image, uint32_t level);
 		void LoadMaterial(const Json& material, const Json& catalog);
-		void Upload(Model& model, const uint8_t* bytes, size_t size, const TerrainMesh* terrain = nullptr);
+		void Upload(Geometry& geometry, const uint8_t* bytes, size_t size);
 		void LoadClouds(const uint8_t* noise, size_t length);
 
 		struct ParticlePass
@@ -99,7 +122,11 @@ namespace Sailor::Web
 			RHISceneProxyResourcePtr overrideLods;
 		};
 		TVector<Instance> m_active;
+		Json m_manifest;
+		TMap<FileId, TVector<uint32_t>> m_geometryById;
+		TVector<Geometry> m_geometry;
 		TVector<Model> m_models;
+		uint32_t m_geometryCount = 0;
 		TVector<Material> m_materials;
 		TVector<Image> m_images;
 		TMap<ImageKey, uint32_t> m_files;

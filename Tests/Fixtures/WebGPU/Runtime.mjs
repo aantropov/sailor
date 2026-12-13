@@ -38,7 +38,9 @@ test("Content is mounted by virtual path before game startup, without a packed b
     const game = wasm();
     let running = 0, peak = 0;
     game.FS = { mkdirTree() {}, writeFile(path, bytes) { files.set(path, [...bytes]); } };
-    game._SailorStartPackage = () => {
+    game._SailorStartPackage = (world, length, width, height, catalog, size, address, bytes) => {
+        const manifest = JSON.parse(new TextDecoder().decode(game.HEAPU8.subarray(address, address + bytes)));
+        assert.deepEqual(manifest.files, content);
         assert.equal(files.size, 9);
         assert.deepEqual(files.get("/Content/StreamingAssets/таблица.txt"), [1, 2]);
         return 3;
@@ -52,14 +54,14 @@ test("Content is mounted by virtual path before game startup, without a packed b
         --running;
         return data;
     };
-    assert.equal(await startGame(game, data, data, content, read, 10, 10), 3);
+    assert.equal(await startGame(game, data, data, { files: content }, read, 10, 10), 3);
     assert.ok(peak > 1 && peak <= 6);
     for (const bad of ["../escape", "/Content/bad", "a/./b", "C:/bad", "a\\b", "a//b", "x\0y"])
     {
-        await assert.rejects(startGame(game, data, data, { [bad]: file }, assert.fail), /Invalid content entry/);
+        await assert.rejects(startGame(game, data, data, { files: { [bad]: file } }, assert.fail), /Invalid content entry/);
     }
-    await assert.rejects(startGame(game, data, data, { valid: "../x.data" }, assert.fail), /Invalid content entry/);
-    await assert.rejects(startGame(game, data, data, { valid: file }, async () => { throw new Error("missing file"); }), /missing file/);
+    await assert.rejects(startGame(game, data, data, { files: { valid: "../x.data" } }, assert.fail), /Invalid content entry/);
+    await assert.rejects(startGame(game, data, data, { files: { valid: file } }, async () => { throw new Error("missing file"); }), /missing file/);
 });
 
 function stream(count, maxConcurrentLoads = count) {

@@ -2,6 +2,7 @@
 #include "Platform/Web/Package.h"
 #include "AssetRegistry/Shader/ShaderCompiler.h"
 #include "Platform/Web/Assets.h"
+#include "AssetRegistry/Material/MaterialImporter.h"
 #include "ECS/StaticMeshRendererECS.h"
 #include "ECS/AnimationECS.h"
 #include "ECS/TransformECS.h"
@@ -159,16 +160,22 @@ void Package::LoadMaterial(const Json& entry, const Json& catalog)
 	m_materials.Add(std::move(material));
 }
 
-void Package::Upload(Model& model, const uint8_t* bytes, size_t size, const TerrainMesh* terrain)
+RHIMeshPtr& Package::Draw::GetMesh()
+{
+	if (!mesh)
+	{
+		mesh = RHIMeshPtr::Make();
+		mesh->m_bounds = bounds;
+		mesh->m_materialIndex = slot;
+	}
+	return mesh;
+}
+
+void Package::Upload(Geometry& geometry, const uint8_t* bytes, size_t size)
 {
 	auto& driver = Renderer::GetDriver();
-	RHISceneViewProxy proxy;
-	auto shadow = TSharedPtr<RHIShadowCasterProxy>::Make();
-	proxy.m_lodPolicy.m_bEnabled = true;
-	model.bounds = {};
-	for (const auto& draw : model.draws)
+	for (auto& draw : geometry.draws)
 	{
-		const auto& material = m_materials[draw.material];
 		const bool skinned = draw.indices != draw.skin;
 		if (draw.vertices >= draw.skin || draw.skin > draw.indices || draw.indices >= size ||
 			(draw.skin - draw.vertices) % sizeof(Vertex) ||
@@ -178,30 +185,31 @@ void Package::Upload(Model& model, const uint8_t* bytes, size_t size, const Terr
 		}
 		auto vertices = skinned ? UploadVertices<VertexP3N3T3B3UV2C4I4W4>(bytes + draw.vertices, bytes + draw.skin) :
 			UploadVertices<VertexP3N3T3B3UV2C4>(bytes + draw.vertices, bytes + draw.skin);
-		if (!model.file.empty())
+		if (!geometry.file.empty())
 		{
-			driver->SetDebugName(vertices, model.file);
+			driver->SetDebugName(vertices, geometry.file);
 		}
-		else if (model.revision)
+		else if (geometry.revision)
 		{
 			driver->SetDebugName(vertices, "Landscape"_h);
 		}
-		const Math::AABB bounds(draw.bounds.m_center, glm::vec3(draw.bounds.m_radius));
-		RHIMeshPtr base;
-		for (auto range : draw.lods)
+		auto& base = draw.GetMesh();
+		for (size_t i = 0; i < draw.lods.Num(); ++i)
 		{
+			const auto range = draw.lods[i];
 			if (range.x > size || !range.y || range.y > (size - range.x) / sizeof(uint32_t))
 			{
 				throw std::runtime_error("Invalid packaged index range.");
 			}
-			auto mesh = RHIMeshPtr::Make();
-			mesh->m_bounds = bounds;
+			auto mesh = i == 0 ? base : RHIMeshPtr::Make();
+			mesh->m_bounds = draw.bounds;
+			mesh->m_materialIndex = draw.slot;
 			mesh->m_vertexBuffer = vertices;
 			mesh->m_vertexDescription = skinned ? driver->GetOrAddVertexDescription<VertexP3N3T3B3UV2C4I4W4>() :
 				driver->GetOrAddVertexDescription<VertexP3N3T3B3UV2C4>();
 			mesh->m_indexCount = range.y;
 			mesh->m_firstIndex = mesh->m_vertexOffset = 0;
-			if (!base || range != draw.lods[0])
+			if (i == 0 || range != draw.lods[0])
 			{
 				mesh->m_indexBuffer = driver->CreateBuffer_Immediate(bytes + range.x, range.y * sizeof(uint32_t), IndexBuffer_Bit);
 			}
@@ -209,16 +217,26 @@ void Package::Upload(Model& model, const uint8_t* bytes, size_t size, const Terr
 			{
 				mesh->m_indexBuffer = base->m_indexBuffer;
 			}
-			if (base)
+			if (i)
 			{
 				base->m_lods.Add(mesh);
 			}
-			else
-			{
-				base = mesh;
-			}
 		}
-		model.bounds.Extend(bounds);
+	}
+	geometry.pending = false;
+	geometry.resident = true;
+}
+
+void Package::Bind(Model& model, const TerrainMesh* terrain)
+{
+	RHISceneViewProxy proxy;
+	auto shadow = TSharedPtr<RHIShadowCasterProxy>::Make();
+	proxy.m_lodPolicy.m_bEnabled = true;
+	const auto& draws = m_geometry[model.geometry].draws;
+	for (size_t i = 0; i < draws.Num(); ++i)
+	{
+		const auto& base = draws[i].mesh;
+		const auto& material = m_materials[model.materials[i]];
 		const auto tag = material.rhi->GetRenderState().GetTag();
 		proxy.m_meshes.Add(base);
 		proxy.m_meshModelMatrices.Add(glm::mat4(1.0f));
@@ -255,15 +273,89 @@ void Package::Upload(Model& model, const uint8_t* bytes, size_t size, const Terr
 	}
 	if (terrain)
 	{
-		model.bounds = terrain->bounds;
 		proxy.m_lodPolicy.SetDistanceLods(*terrain->distances, terrain->levels);
 	}
 	model.topology = TRefPtr<RHISceneProxyResource>::Make(std::move(proxy));
-	model.pending = false;
 }
 
-void Package::Load(const Json& manifest, const uint8_t* geometry, size_t length, const uint8_t* noise, size_t noiseLength)
+// Read the layout before any component resolves a FileId. The headless
+// validator and the player build the same model objects without a device.
+void Package::Prepare(Json manifest)
 {
+	const auto& meshes = manifest.at("meshes");
+	m_geometryCount = meshes.size();
+	m_geometry.Resize(m_geometryCount);
+	for (uint32_t i = 0; i < m_geometryCount; ++i)
+	{
+		const auto& entry = meshes.at(i);
+		auto& geometry = m_geometry[i];
+		geometry.fileId = FileId(Text(entry, "fileId"));
+		geometry.meshIndex = entry.at("meshIndex");
+		if (!entry.at("file").is_null())
+		{
+			geometry.file = Text(entry, "file");
+		}
+		auto& indices = m_geometryById[geometry.fileId];
+		indices.Add(i);
+		if (geometry.meshIndex == Sailor::Model::AllMeshes)
+		{
+			std::swap(indices[0], indices[indices.Num() - 1]);
+		}
+	}
+	for (const auto& entry : manifest.at("draws"))
+	{
+		const auto& b = entry.at("bounds");
+		const auto index = entry.at("source").get<uint32_t>();
+		Draw draw{ entry.at("slot"), entry.at("meshIndex"), entry.at("vertexOffset"), entry.at("skinOffset"), entry.at("indexOffset") };
+		draw.bounds = Math::AABB({ b.at(0), b.at(1), b.at(2) }, { b.at(3), b.at(4), b.at(5) });
+		if (index >= m_geometryCount || !draw.bounds.IsValid() || draw.meshIndex == UINT32_MAX)
+		{
+			throw std::runtime_error("Invalid mesh layout.");
+		}
+		if (entry.contains("lods"))
+		{
+			for (const auto& level : entry.at("lods"))
+			{
+				draw.lods.Add({ level.at("offset"), level.at("count") });
+			}
+		}
+		if (draw.lods.IsEmpty())
+		{
+			draw.lods.Add({ draw.indices, entry.at("count") });
+		}
+		m_geometry[index].bounds.Extend(draw.bounds);
+		m_geometry[index].draws.Add(std::move(draw));
+	}
+	for (const auto& entry : manifest.at("models"))
+	{
+		Model model{ entry.at("geometry") };
+		if (model.geometry >= m_geometryCount || entry.at("materials").size() != m_geometry[model.geometry].draws.Num())
+		{
+			throw std::runtime_error("Invalid model layout.");
+		}
+		for (const auto& material : entry.at("materials"))
+		{
+			const auto index = material.get<uint32_t>();
+			if (index >= manifest.at("materials").size())
+			{
+				throw std::runtime_error("Invalid material binding.");
+			}
+			model.materials.Add(index);
+		}
+		for (const auto& id : entry.at("overrides"))
+		{
+			model.overrides.Add(FileId(id.get_ref<const std::string&>()));
+		}
+		m_geometry[model.geometry].variants.Add(static_cast<uint32_t>(m_models.Num()));
+		m_models.Add(std::move(model));
+	}
+	m_sourceCount = static_cast<uint32_t>(m_models.Num());
+	m_manifest = std::move(manifest);
+}
+
+void Package::Load(const uint8_t* geometry, size_t length, const uint8_t* noise, size_t noiseLength)
+{
+	const auto manifest = std::move(m_manifest);
 	m_streaming = App::GetSubmodule<TextureImporter>()->IsStreamingEnabled();
 	const auto& catalog = manifest.at("images");
 	for (const auto& [key, bindings] : manifest.at("graphSamplers").items())
@@ -284,38 +376,20 @@ void Package::Load(const Json& manifest, const uint8_t* geometry, size_t length,
 		LoadMaterial(entry, catalog);
 	}
 	m_files.Clear();
-	const auto& sources = manifest.at("meshes");
-	m_sourceCount = sources.size();
-	m_models.Resize(m_sourceCount);
-	for (const auto& entry : manifest.at("draws"))
+	for (uint32_t i = 0; i < m_geometryCount; ++i)
 	{
-		const auto& b = entry.at("bounds");
-		Draw draw{ entry.at("material"), entry.at("vertexOffset"), entry.at("skinOffset"), entry.at("indexOffset") };
-		draw.bounds = { { b[0], b[1], b[2] }, b[3] };
-		if (entry.contains("lods"))
+		auto& mesh = m_geometry[i];
+		if (mesh.file.empty())
 		{
-			for (const auto& level : entry.at("lods"))
+			Upload(mesh, geometry, length);
+			for (auto source : mesh.variants)
 			{
-				draw.lods.Add({ level.at("offset"), level.at("count") });
+				Request(source);
 			}
 		}
-		if (draw.lods.IsEmpty())
+		else if (AssetRegistry::Source::Get().m_entries[mesh.fileId].cached.GetNumRetainedReferences() > 1)
 		{
-			draw.lods.Add({ draw.indices, entry.at("count") });
-		}
-		m_models[entry.at("source").get<size_t>()].draws.Add(std::move(draw));
-	}
-	for (uint32_t i = 0; i < m_sourceCount; ++i)
-	{
-		const auto& file = sources[i].at("file");
-		if (file.is_null())
-		{
-			Upload(m_models[i], geometry, length);
-			Request(i);
-		}
-		else
-		{
-			m_models[i].file = file.get<std::string>();
+			RequestGeometry(i);
 		}
 	}
 	for (const auto& pass : manifest.at("particles"))
@@ -392,13 +466,74 @@ void Package::BuildGraph(RHIFrameGraph& graph, const FrameGraphAsset& asset, con
 	{
 		auto node = graph.GetGraphNode(pass.tag).DynamicCast<Framegraph::Experimental::ParticlesNode>();
 		const auto& model = m_models[pass.source];
-		if (!node || !model.topology || model.draws.IsEmpty())
+		if (!node || !model.topology || model.materials.IsEmpty())
 		{
 			throw std::runtime_error("Missing particle model " + pass.tag.ToString());
 		}
 		const auto& proxy = model.topology->m_proxy;
 		node->SetResources(proxy.m_meshes[0], proxy.m_overrideMaterials[0], m_materials[pass.shadow].rhi);
 	}
+}
+
+uint32_t Package::FindModel(FileId id, int32_t mesh, const TVector<MaterialPtr>& materials) const
+{
+	const TVector<uint32_t>* indices = nullptr;
+	if (!m_geometryById.Find(id, indices))
+	{
+		return UINT32_MAX;
+	}
+	uint32_t best = UINT32_MAX;
+	size_t bestMatch = 0;
+	for (const auto index : *indices)
+	{
+		const auto& geometry = m_geometry[index];
+		for (const auto source : geometry.variants)
+		{
+			const auto& overrides = m_models[source].overrides;
+			if (geometry.meshIndex != mesh)
+			{
+				if (best == UINT32_MAX && geometry.meshIndex == Sailor::Model::AllMeshes && overrides.IsEmpty())
+				{
+					best = source;
+				}
+				continue;
+			}
+			// A partial override can match several permutations. Prefer the most specific.
+			size_t match = 1;
+			for (size_t i = 0; i < overrides.Num(); ++i)
+			{
+				if (!overrides[i])
+				{
+					continue;
+				}
+				if (i >= materials.Num() || !materials[i] || materials[i]->GetFileId() != overrides[i])
+				{
+					match = 0;
+					break;
+				}
+				++match;
+			}
+			if (match > bestMatch)
+			{
+				bestMatch = match;
+				best = source;
+			}
+		}
+	}
+	return best;
+}
+
+bool Package::RequestGeometry(uint32_t index)
+{
+	auto& mesh = m_geometry[index];
+	mesh.used = m_frame;
+	if (!mesh.resident && !mesh.pending && !mesh.file.empty())
+	{
+		mesh.pending = true;
+		++m_pending;
+		EM_ASM({ Module.requestMesh($0, UTF8ToString($1)); }, index, mesh.file.c_str());
+	}
+	return mesh.resident;
 }
 
 bool Package::Request(uint32_t source)
@@ -408,17 +543,14 @@ bool Package::Request(uint32_t source)
 		throw std::runtime_error("Unknown packaged mesh.");
 	}
 	auto& model = m_models[source];
-	model.used = m_frame;
-	if (!model.topology && !model.pending)
+	bool ready = RequestGeometry(model.geometry);
+	if (ready && !model.topology)
 	{
-		model.pending = true;
-		++m_pending;
-		EM_ASM({ Module.requestMesh($0, UTF8ToString($1)); }, source, model.file.c_str());
+		Bind(model);
 	}
-	bool ready = bool(model.topology);
-	for (const auto& draw : model.draws)
+	for (const auto material : model.materials)
 	{
-		for (const uint32_t slot : m_materials[draw.material].slots)
+		for (const uint32_t slot : m_materials[material].slots)
 		{
 			const auto id = slot - 1;
 			auto& image = m_images[id];
@@ -435,7 +567,11 @@ bool Package::Request(uint32_t source)
 
 void Package::MeshReady(uint32_t source, const uint8_t* bytes, size_t size)
 {
-	Upload(m_models[source], bytes, size);
+	if (source >= m_geometryCount || !m_geometry[source].pending)
+	{
+		throw std::runtime_error("Unexpected mesh upload.");
+	}
+	Upload(m_geometry[source], bytes, size);
 	--m_pending;
 }
 
@@ -443,24 +579,31 @@ void Package::Publish(const Frame& frame)
 {
 	auto* meshes = frame.world.GetECS<StaticMeshRendererECS>();
 	m_models.Resize(m_sourceCount + frame.terrain.Num());
+	m_geometry.Resize(m_geometryCount + frame.terrain.Num());
 	for (size_t i = 0; i < frame.terrain.Num(); ++i)
 	{
 		const auto& terrain = frame.terrain[i];
 		auto& model = m_models[m_sourceCount + i];
-		if (model.topology && model.revision == terrain.revision)
+		model.geometry = m_geometryCount + i;
+		auto& mesh = m_geometry[model.geometry];
+		if (model.topology && mesh.revision == terrain.revision)
 		{
 			continue;
 		}
-		model.revision = terrain.revision;
-		Draw draw{ terrain.material, 0, terrain.vertexBytes, terrain.vertexBytes };
-		draw.bounds = { terrain.bounds.GetCenter(), glm::length(terrain.bounds.GetExtents()) };
+		mesh.revision = terrain.revision;
+		mesh.bounds = terrain.bounds;
+		Draw draw{ 0, 0, 0, terrain.vertexBytes, terrain.vertexBytes };
+		draw.bounds = terrain.bounds;
 		for (uint32_t level = 0; level < terrain.levels; ++level)
 		{
 			draw.lods.Add({ terrain.vertexBytes + terrain.first[level] * 4, terrain.counts[level] });
 		}
-		model.draws.Clear(false);
-		model.draws.Add(std::move(draw));
-		Upload(model, terrain.bytes, terrain.length, &terrain);
+		mesh.draws.Clear(false);
+		mesh.draws.Add(std::move(draw));
+		model.materials.Clear(false);
+		model.materials.Add(terrain.material);
+		Upload(mesh, terrain.bytes, terrain.length);
+		Bind(model, &terrain);
 	}
 
 	const auto reflections = frame.world.GetECS<ReflectionsECS>()->GetSpatialSnapshot();
@@ -475,15 +618,9 @@ void Package::Publish(const Frame& frame)
 		const size_t terrain = i < components.Num() ? SIZE_MAX : i - components.Num();
 		const auto* component = i < components.Num() ? &components[i] : nullptr;
 		auto* owner = component && component->GetOwner() ? static_cast<GameObject*>(component->GetOwner().GetRawPtr()) : nullptr;
-		const PackagedModel::Variant* variant = nullptr;
-		if (owner && component->GetModel())
-		{
-			if (const auto* model = dynamic_cast<const PackagedModel*>(component->GetModel().GetRawPtr()))
-			{
-				variant = model->FindVariant(component->GetMeshIndex(), component->GetMaterials());
-			}
-		}
-		const uint32_t code = variant ? variant->source : terrain < frame.sources.Num() ? frame.sources[terrain] : UINT32_MAX;
+		const uint32_t code = owner && component->GetModel() ?
+			FindModel(component->GetModel()->GetFileId(), component->GetMeshIndex(), component->GetMaterials()) :
+			terrain < frame.sources.Num() ? frame.sources[terrain] : UINT32_MAX;
 		const auto identity = owner ? owner->GetInstanceId().GetHash() : i;
 		auto& live = m_active[i];
 		uint32_t source = code & 0x3fffffffu;
@@ -531,7 +668,7 @@ void Package::Publish(const Frame& frame)
 		record.m_shadowRevision = topology->m_shadowRevision;
 		record.m_topology = std::move(topology);
 		record.m_worldMatrix = owner ? owner->GetTransformComponent().GetCachedWorldMatrix() : frame.transforms[terrain];
-		record.m_worldBounds = variant && source == variant->source ? variant->bounds : model.bounds;
+		record.m_worldBounds = m_geometry[model.geometry].bounds;
 		record.m_worldBounds.Apply(record.m_worldMatrix);
 		record.m_reflectionProbeIndex = reflections->FindNearest(record.m_worldBounds.GetCenter());
 		record.m_mobility = owner ? owner->GetMobilityType() :
@@ -545,15 +682,34 @@ void Package::Publish(const Frame& frame)
 			}
 		}
 		meshes->SetPackagedInstance(i, &record);
-
 	}
 	m_active.Resize(count);
-	for (auto& model : m_models)
+	for (auto& mesh : m_geometry)
 	{
-		if (!model.file.empty() && model.used != m_frame)
+		if (mesh.file.empty() || !mesh.resident || mesh.used == m_frame)
 		{
-			model.topology.Clear();
+			continue;
 		}
+		// A game may keep a model even when it has no visible renderer. Collect
+		// the cache handle before detaching the shared buffers from the package.
+		const auto& cached = AssetRegistry::Source::Get().m_entries[mesh.fileId].cached;
+		if (cached)
+		{
+			if (cached.GetNumRetainedReferences() == 1)
+			{
+				App::GetSubmodule<ModelImporter>()->UnloadAsset(mesh.fileId);
+			}
+			continue;
+		}
+		for (auto source : mesh.variants)
+		{
+			m_models[source].topology.Clear();
+		}
+		for (auto& draw : mesh.draws)
+		{
+			draw.mesh.Clear();
+		}
+		mesh.resident = false;
 	}
 	++m_frame;
 }

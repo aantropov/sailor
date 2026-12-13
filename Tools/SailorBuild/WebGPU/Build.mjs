@@ -130,7 +130,7 @@ try
     const game = await createSailor();
     const { startGame } = await import(pathToFileURL(join(output, "Assets.mjs")));
     const manifest = JSON.parse(read("game.json"));
-    const count = await startGame(game, read("scene.world"), read("assets.yaml"), manifest.files, read, 1280, 720);
+    const count = await startGame(game, read("scene.world"), read("assets.yaml"), manifest, read, 1280, 720);
     if (count !== manifest.objects)
     {
         throw new Error("WebAssembly scene validation failed.");

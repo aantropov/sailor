@@ -13,7 +13,8 @@ internal static class WorldChunkGeometry
     internal readonly record struct Vertex(Vector3 Position, Vector3 Normal, Vector2 Uv, Vector4 Color);
     [StructLayout(LayoutKind.Sequential)]
     internal readonly record struct Influences(ushort X, ushort Y, ushort Z, ushort W, Vector4 Weights);
-    internal sealed record Surface(string Material, Vertex[] Vertices, uint[] Indices, Influences[]? Skin = null);
+    internal sealed record Surface(string Material, Vertex[] Vertices, uint[] Indices, Influences[]? Skin = null,
+        int MaterialIndex = 0, int MeshIndex = 0);
 
     internal static JsonDocument OpenGltf(string path, out List<ReadOnlyMemory<byte>> buffers)
     {
@@ -130,7 +131,7 @@ internal static class WorldChunkGeometry
                 foreach (var primitive in Items(meshes[mesh], "primitives"))
                 {
                     int skin = Integer(node, "skin", -1);
-                    surfaces.Add(ReadPrimitive(primitive, matrix, normalMatrix, skin));
+                    surfaces.Add(ReadPrimitive(primitive, matrix, normalMatrix, skin, mesh));
                 }
             }
             foreach (var child in Items(node, "children"))
@@ -140,7 +141,7 @@ internal static class WorldChunkGeometry
             visiting.Remove(index);
         }
 
-        Surface ReadPrimitive(JsonElement primitive, Matrix4x4 matrix, Matrix4x4 normalMatrix, int skin)
+        Surface ReadPrimitive(JsonElement primitive, Matrix4x4 matrix, Matrix4x4 normalMatrix, int skin, int mesh)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (Integer(primitive, "mode", 4) != 4 || Items(primitive, "targets").Length != 0 ||
@@ -255,7 +256,7 @@ internal static class WorldChunkGeometry
             {
                 throw new InvalidDataException("Nonfinite glTF vertex attribute.");
             }
-            return new(materials[material], vertices, indices, influences);
+            return new(materials[material], vertices, indices, influences, material, mesh);
 
             Accessor? Attribute(string key, params int[] widths)
             {
@@ -372,7 +373,7 @@ internal static class WorldChunkGeometry
         vertices.Clear();
         lookup.Clear();
         var indices = output.Select(index => Map(unique[index])).ToArray();
-        return new(surface.Material, vertices.ToArray(), indices);
+        return surface with { Vertices = vertices.ToArray(), Indices = indices };
     }
 
     internal static void WriteGlb(string path, IReadOnlyList<Surface> geometry)

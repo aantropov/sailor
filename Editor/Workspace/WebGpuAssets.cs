@@ -22,13 +22,16 @@ internal sealed partial class WebGpuAssets(string output, string content, string
     readonly Dictionary<string, Map> _shaders = [];
     readonly Dictionary<string, object> _jobs = [];
     sealed record Asset(string Path, Map Metadata);
-    sealed record Mesh(string? File, long Bytes, int Lods, float Reduction);
-    sealed record Draw(int Source, long VertexOffset, long SkinOffset, long IndexOffset, int Count, int Material,
-        float[] Bounds);
+    sealed record Mesh(Guid FileId, int MeshIndex, string? File, long Bytes, int Lods, float Reduction);
+    sealed record Draw(int Source, long VertexOffset, long SkinOffset, long IndexOffset, int Count, int Slot,
+        int MeshIndex, float[] Bounds);
+    sealed record Model(int Geometry, int[] Materials, string[] Overrides);
     sealed record Texture(string File, bool Srgb, bool Mips, bool Repeat, bool Nearest, bool Target = false, Guid FileId = default);
     readonly Dictionary<Guid, Asset> _assets = [];
     readonly Dictionary<string, Guid> _shaderIds = [];
-    readonly Dictionary<string, int> _models = [];
+    readonly Dictionary<string, int> _modelIds = [];
+    readonly List<Model> _models = [];
+    readonly Dictionary<(Guid, int), int> _geometryIds = [];
     readonly List<List<Draw>> _draws = [];
     readonly List<Mesh> _meshes = [];
     readonly Dictionary<(Guid Id, bool Skinned, int Landscape), int> _materialIds = [];
@@ -224,8 +227,8 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         Write("scene.world", new Map { { "name", name }, { "prefabs", prefabs } });
         Write("assets.yaml", new Map
         {
-            { "version", "2" }, { "assets", _package },
-            { "streams", _streams }, { "landscapes", _landscapes }, { "meshes", Number(_meshes.Count) }, { "audioOwners", _audioOwners },
+            { "version", "3" }, { "assets", _package },
+            { "streams", _streams }, { "landscapes", _landscapes }, { "audioOwners", _audioOwners },
             { "quality", _quality }, { "graphics", _profile }, { "renderers", _renderers }
         });
 
@@ -238,7 +241,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         var draws = _draws.SelectMany(model => model).ToArray();
         var manifest = new
         {
-            name, objects = _objectCount, draws, meshes = _meshes, materials, audio = _audio, files = _contentFiles,
+            name, objects = _objectCount, draws, meshes = _meshes, models = _models, materials, audio = _audio, files = _contentFiles,
             streams = _streamFiles, images = _images, terrainMaterials = _terrainMaterials,
             sky = _clouds, graphSamplers = _graphSamplers, particles = _particles, sceneDepth = _sceneDepth
         };
@@ -337,7 +340,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         int source = AddModel(new Map { { "model", FileIdAt(options["particleModel"]).ToString() } }, false);
         var shadow = (FileIdAt(options["particleShadowMaterial"]), false, -1);
         _materialIds.TryAdd(shadow, _materialIds.Count);
-        _particleMaterials.Add(_draws[source][0].Material);
+        _particleMaterials.Add(_models[source].Materials[0]);
         _particleMaterials.Add(_materialIds[shadow]);
         _particles.Add(new(renderer, tag, source, _materialIds[shadow]));
     }
@@ -528,24 +531,27 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         var id = Reference(properties, "model") ?? throw new InvalidDataException("A streamed mesh needs a model.");
         var asset = Resolve(id, "Model");
         int mesh = Integer(properties, "meshIndex", -1);
+        var overrides = Items(properties, "overrideMaterials").Select(item => AssetId(item, "overrideMaterials")).ToArray();
+        string key = $"{id}/{mesh}/" + string.Join("/", overrides);
+        if (_modelIds.TryGetValue(key, out int source))
+        {
+            return source;
+        }
         var materials = Items(asset.Metadata, "materials").Select(item => item.ToString()).ToList();
-        int slot = 0;
-        var overrides = Items(properties, "overrideMaterials");
-        foreach (var replacement in overrides)
+        for (int slot = 0; slot < overrides.Length; ++slot)
         {
             if (slot >= materials.Count)
             {
                 materials.Add("");
             }
-            if (AssetId(replacement, "overrideMaterials") is { } material)
+            if (overrides[slot] is { } material)
             {
                 materials[slot] = material.ToString();
             }
-            slot++;
         }
-        var replacements = overrides.Select(item => AssetId(item, "overrideMaterials")?.ToString() ?? "NullFileId").ToArray();
-        string key = $"{id}/{mesh}/" + string.Join("/", replacements);
-        if (!_models.TryGetValue(key, out int source))
+        // Material overrides only change the draw bindings. All permutations share the
+        // vertex and index buffers, including the generated LODs and streamed payload.
+        if (!_geometryIds.TryGetValue((id, mesh), out int buffer))
         {
             if (Path.GetExtension(asset.Path).ToLowerInvariant() is not (".gltf" or ".glb"))
             {
@@ -554,19 +560,11 @@ internal sealed partial class WebGpuAssets(string output, string content, string
             var scale = Matrix4x4.CreateScale(Float(asset.Metadata, "unitScale", 1));
             var surfaces = WorldChunkGeometry.Read(asset.Path, scale, materials, mesh, Bool(asset.Metadata, "bFlipTexcoordY"), token,
                 gltf => AddModelAsset(id, asset, gltf));
-            source = _meshes.Count;
-            _models.Add(key, source);
-            var variant = new Map
-            {
-                { "source", Number(source) }, { "mesh", Number(mesh) },
-                { "overrides", new Sequence(replacements.Select(value => (YamlNode)new YamlScalarNode(value))) }
-            };
-            Items(Mapping(_package, id.ToString()), "variants").Add(variant);
-            var lower = new Vector3(float.MaxValue);
-            var upper = new Vector3(float.MinValue);
+            buffer = _meshes.Count;
+            _geometryIds.Add((id, mesh), buffer);
             var draws = new List<Draw>();
             _draws.Add(draws);
-            string? file = lazy ? MeshName(key) : null;
+            string? file = lazy ? MeshName($"{id}/{mesh}") : null;
             using var separate = file != null ? File.Create(Path.Combine(output, file)) : null;
             var target = separate ?? geometry;
             long start = target.Position;
@@ -579,8 +577,6 @@ internal sealed partial class WebGpuAssets(string output, string content, string
                     min = Vector3.Min(min, vertex.Position);
                     max = Vector3.Max(max, vertex.Position);
                 }
-                lower = Vector3.Min(lower, min);
-                upper = Vector3.Max(upper, max);
                 long vertexOffset = target.Position;
                 WriteVertices(surface, target);
                 long skinOffset = target.Position;
@@ -590,19 +586,29 @@ internal sealed partial class WebGpuAssets(string output, string content, string
                 }
                 long indexOffset = target.Position;
                 target.Write(MemoryMarshal.AsBytes(surface.Indices.AsSpan()));
-                var material = (Guid.Parse(surface.Material), surface.Skin != null, -1);
-                _materialIds.TryAdd(material, _materialIds.Count);
                 var center = (min + max) * .5f;
-                draws.Add(new(source, vertexOffset, skinOffset, indexOffset, surface.Indices.Length, _materialIds[material],
-                    [center.X, center.Y, center.Z, Vector3.Distance(min, center)]));
+                var extent = (max - min) * .5f;
+                draws.Add(new(buffer, vertexOffset, skinOffset, indexOffset, surface.Indices.Length,
+                    surface.MaterialIndex, surface.MeshIndex, [center.X, center.Y, center.Z, extent.X, extent.Y, extent.Z]));
             }
             int lods = Bool(asset.Metadata, "bGenerateLods", true)
                 ? Math.Clamp(Integer(asset.Metadata, "numGeneratedLods", 2), 0, 8) : 0;
-            variant.Add("min", new Sequence(Number(lower.X), Number(lower.Y), Number(lower.Z)));
-            variant.Add("max", new Sequence(Number(upper.X), Number(upper.Y), Number(upper.Z)));
-            _meshes.Add(new(file, target.Position - start, lods,
+            _meshes.Add(new(id, mesh, file, target.Position - start, lods,
                 Math.Clamp(Float(asset.Metadata, "lodReductionFactor", .5f), .05f, .95f)));
         }
+        var bindings = _draws[buffer].Select(draw =>
+        {
+            if (draw.Slot >= materials.Count || !Guid.TryParse(materials[draw.Slot], out var material))
+            {
+                throw new InvalidDataException($"Missing material slot {draw.Slot} in {asset.Path}.");
+            }
+            var binding = (material, draw.IndexOffset != draw.SkinOffset, -1);
+            _materialIds.TryAdd(binding, _materialIds.Count);
+            return _materialIds[binding];
+        }).ToArray();
+        source = _models.Count;
+        _modelIds.Add(key, source);
+        _models.Add(new(buffer, bindings, overrides.Select(value => value?.ToString() ?? "NullFileId").ToArray()));
         return source;
     }
 
