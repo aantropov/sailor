@@ -123,6 +123,15 @@ The site cannot import an arbitrary glTF from outside the exported catalog.
 
 The build reads the selected preset in `ProjectSettings.yaml` under
 `graphics.presets`. Omitted graphics fields inherit the selected engine preset.
+Set **Max Resolution** in the project's graphics preset to limit the main
+camera's 3D targets. For example, `maxResolution: { width: 1920, height: 1080 }`
+fits the scaled scene inside Full HD while preserving its aspect ratio.
+The engine applies `resolutionFactor` first. At 1.0, a 1280 × 720 output
+renders at 1280 × 720, and a 3024 × 1760 output renders at 1856 × 1080.
+Tonemapping samples the scene at display size and ImGui draws at that size.
+Omit both dimensions by leaving out `maxResolution`, or set both to zero,
+to remove the limit. Offscreen cameras keep their render texture sizes.
+
 The following three settings control texture residency and sky caching.
 
 | Setting | Behavior |

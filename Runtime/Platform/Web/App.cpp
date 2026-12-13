@@ -177,6 +177,7 @@ namespace
 	};
 	static_assert(sizeof(WebFrame) == 22 * sizeof(uint32_t));
 	static_assert(sizeof(RHI::UboFrameData) == 232);
+	static_assert(offsetof(RHI::UboFrameData, m_viewportSize) == 52 * sizeof(float));
 	static_assert(sizeof(SkyParameters) == 124);
 	static_assert(sizeof(RHI::RHILightShaderData) == 96);
 	RHI::UboFrameData frameData{};
@@ -447,7 +448,8 @@ extern "C" EMSCRIPTEN_KEEPALIVE const float* SailorGraphics()
 		profile.m_cloudsResolutionMultiplier, float(profile.m_bCloudsDithering), float(profile.m_vegetationInstanceBudget),
 		float(profile.m_lodBias), c.m_strength, c.m_distance, c.m_rayLength, float(c.m_steps), c.m_thickness, c.m_bias,
 		float(profile.GetShadowCascadeResolution(0)), float(profile.GetShadowCascadeResolution(1)),
-		float(profile.GetShadowCascadeResolution(2)), float(profile.GetShadowCascadeResolution(3))
+		float(profile.GetShadowCascadeResolution(2)), float(profile.GetShadowCascadeResolution(3)),
+		float(profile.m_maxResolution.m_width), float(profile.m_maxResolution.m_height)
 	};
 	return graphics;
 }
@@ -473,9 +475,11 @@ extern "C" EMSCRIPTEN_KEEPALIVE const WebFrame* SailorTick(int time, int clientW
 			throw std::runtime_error("A game camera is required.");
 		}
 
+		const auto size = window->GetRenderArea();
+		const auto extent = profile.GetRenderExtent({ static_cast<uint32_t>(size.x), static_cast<uint32_t>(size.y) });
 		cameraWorld = camera.GetInvViewMatrix();
 		frameData = { camera.GetViewMatrix(), camera.GetProjectionMatrix(), camera.GetInvProjection(),
-			cameraWorld[3], window->GetRenderArea(), { camera.GetZNear(), camera.GetZFar() },
+			cameraWorld[3], glm::ivec2(extent.m_width, extent.m_height), { camera.GetZNear(), camera.GetZFar() },
 			world->GetTime(), previous.GetDeltaTime() };
 		const auto& bones = world->GetECS<AnimationECS>()->GetBoneMatrices();
 		CollectMeshes(!bones.IsEmpty());

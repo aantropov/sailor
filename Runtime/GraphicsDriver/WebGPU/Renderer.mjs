@@ -1102,7 +1102,7 @@ async function createView(device, canvas, scene, programs, load, assets, display
     }
     let sceneColor, lastBatches, historyRevision;
     return function draw(view, batches) {
-        const { width, height } = canvas;
+        const { width, height } = view;
         const changed = batches !== lastBatches;
         if (changed)
         {

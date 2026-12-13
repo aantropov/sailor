@@ -146,11 +146,12 @@ try
     {
         throw new Error("Rebuild the WebAssembly runtime for graphics and chunk streaming.");
     }
-    const settings = Array.from(new Float32Array(game.HEAPU8.buffer, game._SailorGraphics(), 18));
+    const settings = Array.from(new Float32Array(game.HEAPU8.buffer, game._SailorGraphics(), 20));
     const [resolutionFactor, fpsCap, msaaSamples, skyResolution, cloudsResolutionMultiplier,
         cloudsDithering, vegetationInstanceBudget, lodBias] = settings;
     manifest.graphics = { resolutionFactor, fpsCap, msaaSamples, skyResolution, cloudsResolutionMultiplier,
-        cloudsDithering, vegetationInstanceBudget, lodBias, contact: settings.slice(8, 14), cascades: settings.slice(14).filter(Boolean) };
+        cloudsDithering, vegetationInstanceBudget, lodBias, contact: settings.slice(8, 14), cascades: settings.slice(14, 18).filter(Boolean),
+        maxResolution: { width: settings[18], height: settings[19] } };
     await generateLods(manifest);
     writeFileSync(join(output, "game.json"), JSON.stringify(manifest));
     if (manifest.fog && !game._SailorFogSun)

@@ -115,6 +115,8 @@ function publishCamera(scene, original) {
     }));
     low({ skyResolution: 95 });
     publish("invalid-sky", /skyResolution/);
+    low({ maxResolution: { width: 1920, height: 0 } });
+    publish("partial-resolution-limit", /maxResolution/);
     low({});
     const output = publish("camera");
     const { graphics } = JSON.parse(readFileSync(join(output, "game.json")));
@@ -533,6 +535,10 @@ async function verify(browser, directory, channel) {
                         window.initialHeight ??= y;
                         window.currentHeight = y;
                     }
+                    if (buffer.label === "FrameData")
+                    {
+                        window.viewport = Array.from(new Uint32Array(data.buffer, data.byteOffset + 52 * 4, 2));
+                    }
                     if (buffer.label === "Bone matrices" && data.length === 32)
                     {
                         window.firstJoint ??= data[28];
@@ -547,6 +553,20 @@ async function verify(browser, directory, channel) {
                         window.shadowSlots = Array.from(data, slot => slot & 0x7fffffff);
                     }
                     return write.call(this, buffer, offset, data, ...rest);
+                };
+            });
+        }
+        if (channel === 0)
+        {
+            await page.addInitScript(() => {
+                const allocate = GPUDevice.prototype.createTexture;
+                GPUDevice.prototype.createTexture = function (descriptor) {
+                    const image = allocate.call(this, descriptor);
+                    if (descriptor.label === "HDR scene")
+                    {
+                        window.sceneSize = [image.width, image.height];
+                    }
+                    return image;
                 };
             });
         }
@@ -616,10 +636,20 @@ async function verify(browser, directory, channel) {
             console.log(browser.browserType().name(), "Jolt box reached the floor.");
             return;
         }
+        const present = () => page.evaluate(() => new Promise(resolve =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+        const sizes = () => page.evaluate(() => {
+            const canvas = document.querySelector("canvas");
+            return [[canvas.width, canvas.height], window.sceneSize, window.viewport];
+        });
+        if (channel === 0)
+        {
+            assert.deepEqual(await sizes(), [[1280, 720], [960, 540], [960, 540]]);
+        }
         await page.setViewportSize({ width: 420, height: 520 });
         await page.waitForFunction(() => document.querySelector("canvas").height === 520 * devicePixelRatio);
         // The canvas backing store changes before the compositor presents the new frame.
-        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+        await present();
         const pixels = await page.evaluate(async data => {
             const bitmap = await createImageBitmap(await (await fetch("data:image/png;base64," + data)).blob());
             const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d");
@@ -644,6 +674,7 @@ async function verify(browser, directory, channel) {
         console.log(browser.browserType().name(), "left/right RGB", left, right, "background RGB", corner);
         if (channel === 0)
         {
+            assert.deepEqual(await sizes(), [[840, 1040], [436, 540], [436, 540]]);
             const title = { clip: { x: 22, y: 17, width: 135, height: 17 } };
             const before = await page.screenshot(title);
             const click = async (clientX, clientY) => {
@@ -686,7 +717,12 @@ try
     cpSync(join(fixture, "Source"), join(workspace, "Source"), { recursive: true });
     cpSync(join(fixture, "workspace.sailor"), join(workspace, "workspace.sailor"));
     const original = readFileSync(source, "utf8");
+    const settings = join(workspace, "ProjectSettings.yaml");
+    const preset = { msaaSamples: 1, resolutionFactor: 1, maxResolution: { width: 960, height: 540 } };
+    writeFileSync(settings, stringify({ graphics: { defaultQuality: "High", presets: { High: preset } } }));
     const red = publish("red");
+    assert.deepEqual(JSON.parse(readFileSync(join(red, "game.json"))).graphics.maxResolution, preset.maxResolution);
+    rmSync(settings);
     // Displace the box away from the camera and mask it with a texture.
     // The front face must be 2.75 m away in both the depth and color passes.
     const graph = join(workspace, "Content/DefaultRenderer.renderer");

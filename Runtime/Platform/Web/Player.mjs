@@ -196,9 +196,10 @@ async function start() {
     run.signal.addEventListener("abort", () => device.destroy(), { once: true });
     device.lost.then(info => stop(new Error("WebGPU device lost. Reload the page. " + info.message)));
     listen(device, "uncapturederror", event => stop(event.error));
+    const maxDimension = device.limits.maxTextureDimension2D / Math.max(1, manifest.graphics.resolutionFactor);
     const resize = () => {
-        const scale = Math.min(Math.min(devicePixelRatio, 2) * manifest.graphics.resolutionFactor,
-            device.limits.maxTextureDimension2D / Math.max(1, canvas.clientWidth, canvas.clientHeight));
+        const scale = Math.min(devicePixelRatio, 2,
+            maxDimension / Math.max(1, canvas.clientWidth, canvas.clientHeight));
         const width = Math.max(1, Math.round(canvas.clientWidth * scale));
         const height = Math.max(1, Math.round(canvas.clientHeight * scale));
         if (canvas.width === width && canvas.height === height)
@@ -294,6 +295,7 @@ async function start() {
                     shadowMatrices: new Float32Array(heap, matrices, maps * 16),
                     shadowSizes: new Uint32Array(heap, sizes, maps), shadowIndices: new Uint32Array(heap, indices, count) };
             };
+            const [width, height] = new Uint32Array(heap, frameData + 52 * 4, 2); // UboFrameData::m_viewportSize
             const view = {
                 ...projections(shadows, lods), history, cameras: [], solarMinute: solarMinute | 0,
                 probes: new Uint32Array(heap, probes, 32 * 12),
@@ -301,7 +303,7 @@ async function start() {
                 sources: new Uint32Array(heap, sources, countObjects),
                 terrain: new Uint32Array(heap, terrain, terrainCount * 12),
                 frame: new Float32Array(heap, frameData, 58), camera: new Float32Array(heap, camera, 16),
-                height: canvas.height,
+                width, height,
                 models: new Float32Array(heap, models, countObjects * 16), sky: sky && new Float32Array(heap, sky, 31),
                 lights: new Float32Array(heap, lights, count * 24), shadowLight, ui: ui && new Uint32Array(heap, ui, 9),
                 fogSun: fogSun && new Float32Array(heap, fogSun, 8)
@@ -312,7 +314,7 @@ async function start() {
                 const [target, matrices, revision, selection] = new Uint32Array(heap, start + 74 * 4, 4);
                 view.cameras.push({ ...view, ...projections(matrices, selection), target, history: revision, ui: null, cameras: null,
                     frame: new Float32Array(heap, start, 58), camera: new Float32Array(heap, start + 58 * 4, 16),
-                    height: manifest.renderTargets[target].height });
+                    width: manifest.renderTargets[target].width, height: manifest.renderTargets[target].height });
             }
             renderer.draw(view, warming);
             if (warming)
