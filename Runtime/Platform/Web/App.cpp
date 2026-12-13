@@ -10,6 +10,7 @@
 #include "ECS/TransformECS.h"
 #include "ECS/LightingECS.h"
 #include "Physics/JoltRuntime.h"
+#include "Raytracing/SkyEnvironmentGenerator.h"
 #include "Workspace/WorkspaceModuleApi.h"
 #include "Platform/Web/Overlay.h"
 #include <cstdarg>
@@ -106,6 +107,7 @@ namespace
 	const SkyParameters defaultSky{};
 	glm::mat4 cameraWorld{ 1.0f };
 	WebFrame view{};
+	glm::vec4 fogSun[2]{};
 
 #if defined(SAILOR_WORKSPACE_MODULE)
 	void RegisterProject()
@@ -251,6 +253,35 @@ extern "C" EMSCRIPTEN_KEEPALIVE const WebFrame* SailorTick(int time, int clientW
 		SAILOR_LOG_ERROR("Sailor frame failed. %s", error.what());
 		return nullptr;
 	}
+}
+
+// Match AtmosphericFogNode's choice of sunlight after this frame's sky and lights have updated.
+extern "C" EMSCRIPTEN_KEEPALIVE const glm::vec4* SailorFogSun(float red, float green, float blue)
+{
+	const glm::vec3 weight = glm::clamp(glm::vec3(red, green, blue), 0.0f, 1.0f);
+	glm::vec3 direction = Math::vec3_Up;
+	glm::vec3 illuminance{};
+	if (glm::any(glm::greaterThan(weight, glm::vec3(0.0f))))
+	{
+		for (uint32_t i = 0; i < view.lightCount; ++i)
+		{
+			const auto& light = view.lights[i];
+			if (light.m_type == static_cast<uint32_t>(ELightType::Directional))
+			{
+				direction = Math::SafeNormalize(-light.m_direction, Math::vec3_Up);
+				illuminance = light.m_intensity * weight;
+				break;
+			}
+		}
+	}
+	else
+	{
+		direction = Math::SafeNormalize(-glm::vec3(view.sky->m_lightDirection), Math::vec3_Up);
+		illuminance = Raytracing::CalculateDirectSunIlluminance(*view.sky);
+	}
+	fogSun[0] = glm::vec4(direction, 0.0f);
+	fogSun[1] = glm::vec4(illuminance, 0.0f);
+	return fogSun;
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE bool SailorRunning()

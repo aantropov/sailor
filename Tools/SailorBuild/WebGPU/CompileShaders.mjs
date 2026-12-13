@@ -150,7 +150,7 @@ function lowerMath(source) {
 // rejects line records between type declarations, so remove only source/debug records.
 function reflect(binary, stage, { name, varyings }) {
     const words = new Uint32Array(binary.buffer, binary.byteOffset, binary.byteLength / 4);
-    const depthInput = name === "LinearizeDepth.shader" && stage === "frag";
+    const depthInput = stage === "frag" && (name === "LinearizeDepth.shader" || name === "AtmosphericFog.shader");
     const locations = new Map(), interstage = new Set();
     const types = new Map(), names = new Map(), decorations = new Map(), fields = new Map();
     const resources = [];
@@ -164,9 +164,9 @@ function reflect(binary, stage, { name, varyings }) {
         const length = words[offset] >>> 16, op = words[offset] & 0xffff;
         if (!length || offset + length > words.length) throw new Error("Truncated SPIR-V instruction.");
         const args = words.subarray(offset + 1, offset + length);
-        // The sole input image of LinearizeDepth is the depth attachment.
-        // SPIR-V OpTypeImage needs Depth=1 for Naga to emit texture_depth_2d.
-        if (op === 25 && depthInput) args[3] = 1;
+        // These passes read the depth attachment as their only 2D image.
+        // Mark OpTypeImage Depth=1 for Naga, leaving cubemaps unchanged.
+        if (op === 25 && depthInput && args[2] === 1) args[3] = 1;
         if (op === 5) names.set(args[0], decode(args.subarray(1)));
         if (op === 6) member(args[0], args[1]).name = decode(args.subarray(2));
         if (op >= 21 && op <= 32) types.set(args[0], { op, args: args.slice(1) });

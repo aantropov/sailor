@@ -176,13 +176,15 @@ async function start() {
             const address = game._SailorTick(Math.round(elapsed), canvas.clientWidth, canvas.clientHeight);
             if (!game._SailorRunning()) return stop();
             if (!address) throw new Error(diagnostic || "The engine stopped.");
+            const fogSun = manifest.fog && game._SailorFogSun(...manifest.fog.sceneSun);
             // WebFrame in App.cpp. Reacquire these views after each Tick because the heap can grow.
             const heap = game.HEAPU8.buffer;
             const [frameData, camera, models, sky, lights, count, shadowLight, ui] = new Uint32Array(heap, address, 8);
             const view = {
                 frame: new Float32Array(heap, frameData, 58), camera: new Float32Array(heap, camera, 16),
                 models: new Float32Array(heap, models, objects * 16), sky: sky && new Float32Array(heap, sky, 31),
-                lights: new Float32Array(heap, lights, count * 24), shadowLight, ui: ui && new Uint32Array(heap, ui, 9)
+                lights: new Float32Array(heap, lights, count * 24), shadowLight, ui: ui && new Uint32Array(heap, ui, 9),
+                fogSun: fogSun && new Float32Array(heap, fogSun, 8)
             };
             renderer.draw(view);
             audio?.(view);

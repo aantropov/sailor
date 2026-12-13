@@ -95,20 +95,28 @@ A click or key press may be needed for sound.
 - The browser renders a game camera to a resizable canvas. The supported
   passes include opaque, masked and transparent meshes, half-resolution HBAO
   with bilateral upsampling, one directional PCF shadow map, refraction,
-  sky and volumetric clouds, filtered environment lighting, histogram
-  exposure, bloom and tonemapping. The build prepares
+  sky and volumetric clouds, filtered environment lighting, atmospheric
+  height fog, histogram exposure, bloom and tonemapping. Fog uses the
+  current irradiance cubemap and either the sky or the scene's directional
+  light. Baked fog visibility and transitions between cubemaps are unavailable.
+  The build prepares
   the engine's cloud noise volumes with their mip chains once per build tree.
   WebGPU render bundles reuse mesh draw commands across frames. The player
   refreshes the bindings when the viewport or number of lights changes.
 - Before the first `RenderScene`, the exporter follows `sceneDepth` and `g_AO`
-  through the camera's `PostProcess` passes. These can use linear depth, raw
-  depth, named textures and previous pass outputs. The supported targets are
+  through the camera's `PostProcess` passes. After the last `RenderScene`,
+  it follows the inputs to `Tonemapping.shader` and applies the selected
+  shader defines, including film grading, grain, near depth of field and
+  lens dirt. Both chains can use linear depth, named textures and earlier
+  pass outputs. The first chain can also read raw depth. The second receives
+  the HDR color and average luminance. The supported intermediate targets are
   full or half resolution R8_UNORM, R16_SFLOAT, R16G16_SFLOAT and
   R16G16B16A16_SFLOAT. Parameters include floats, vec4 values and shader defines.
 - The renderer uses a fixed sequence of passes. It reads supported settings
   from the startup camera's renderer. Arbitrary frame graphs, offscreen
   cameras, local reflection probes, baked GI, animated or skinned models,
-  landscape, world chunk streaming and runtime mesh asset loading are outside
+  landscape, reflection and motion blur passes between geometry draws,
+  world chunk streaming and runtime mesh asset loading are outside
   this target. Expand linked prefabs before export. Desktop-only APIs and
   native dependencies need a browser implementation in project code.
 
@@ -136,7 +144,8 @@ WEBGPU_BROWSER=webkit node Tests/Fixtures/WebGPU/Smoke.mjs "$test_tools/runtime"
 
 The test compiles the example workspace, edits its ImGui title and rotates
 the mesh after a HiDPI resize. It samples two material textures, verifies the
-depth of a box through a custom camera pass and checks changed pixels after
+depth of a box through a custom camera pass, checks the order of fog, near
+depth of field and film tonemapping, and checks changed pixels after
 editing GLSL while keeping the WASM binary identical. It links the base shader
 catalog and each individual keyword variant, checks Jolt motion in the
 uploaded instance buffers and verifies that invalid exports leave no

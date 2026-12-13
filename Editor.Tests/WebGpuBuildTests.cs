@@ -187,6 +187,48 @@ public sealed class WebGpuBuildTests : IDisposable
     }
 
     [Fact]
+    public void FilmUsesItsDeclaredSamplersAndPostProcessingEvenWithACustomTag()
+    {
+        var engine = PrepareProbe();
+        File.WriteAllText(Path.Combine(Content, "DefaultRenderer.renderer"), """
+            samplers:
+            - {name: Dirt, path: Textures/Bokeh__Lens_Dirt_9.jpg}
+            renderTargets:
+            - {name: Near, format: R16G16B16A16_SFLOAT, width: RenderWidth/2, height: RenderHeight/2}
+            frame:
+            - name: RenderScene
+            - name: AtmosphericFog
+              vec4: [{fog: [0.001, 0.05, 30, 100]}, {sceneSunScattering: [0.05, 0.1, 0.08, 0]}]
+            - name: PostProcess
+              string: [{shader: Shaders/DepthOfField.shader}, {defines: PREFILTER NEAR_ONLY}]
+              vec4: [{data.lens: [1.35, 0.35, 0, 16]}]
+              renderTargets: [{color: Near}, {colorSampler: Main}, {depthSampler: LinearDepth}]
+            - name: PostProcess
+              tag: Film
+              string: [{shader: Shaders/Tonemapping.shader}, {defines: FILM FILM_NEAR_DOF FILM_LENS_DIRT}]
+              vec4: [{data.exposureCompensation: [0.38, 0, 0, 0]}, {data.filmGrade: [0.16, 0.89, 0.55, 0]}]
+              renderTargets: [{color: Output}, {nearBlurSampler: Near}, {lensDirtSampler: Dirt}, {depthStencil: DepthBuffer}]
+            """);
+        Export(engine);
+        using var game = JsonDocument.Parse(File.ReadAllText(Path.Combine(Output, "game.json")));
+        var root = game.RootElement;
+        Assert.Empty(root.GetProperty("screenPasses").EnumerateArray());
+        var pass = Assert.Single(root.GetProperty("postPasses").EnumerateArray());
+        Assert.Equal("Near", pass.GetProperty("target").GetString());
+        Assert.Equal(1.35f, pass.GetProperty("uniforms").GetProperty("lens")[0].GetSingle());
+        Assert.Equal(.1f, root.GetProperty("fog").GetProperty("sceneSun")[1].GetSingle());
+        var exposure = root.GetProperty("exposure");
+        Assert.Equal(.38f, exposure.GetProperty("uniforms").GetProperty("exposureCompensation")[0].GetSingle());
+        Assert.False(exposure.GetProperty("inputs").TryGetProperty("depthStencil", out _));
+        Assert.True(root.GetProperty("screenTextures").TryGetProperty("Dirt", out _));
+        using var jobs = JsonDocument.Parse(File.ReadAllText(Jobs));
+        Assert.True(jobs.RootElement.TryGetProperty("linearize", out _));
+        Assert.True(jobs.RootElement.TryGetProperty("fog", out _));
+        Assert.Equal("Tonemapping.shader FILM FILM_NEAR_DOF FILM_LENS_DIRT",
+            jobs.RootElement.GetProperty("tone").GetProperty("name").GetString());
+    }
+
+    [Fact]
     public void InvalidTextureReferencesDoNotSilentlyBecomeWhite()
     {
         var engine = PrepareProbe();

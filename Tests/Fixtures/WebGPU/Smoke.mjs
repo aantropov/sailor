@@ -125,7 +125,16 @@ async function verify(browser, directory, channel) {
     const page = await browser.newPage({ viewport: { width: 640, height: 360 }, deviceScaleFactor: channel === 0 ? 2 : 1 });
     try {
         const errors = [];
-        if (channel !== 2) {
+        if (channel === 2) {
+            await page.addInitScript(() => {
+                const begin = GPUCommandEncoder.prototype.beginRenderPass;
+                window.passes = new Set();
+                GPUCommandEncoder.prototype.beginRenderPass = function (descriptor) {
+                    window.passes.add(descriptor.label);
+                    return begin.call(this, descriptor);
+                };
+            });
+        } else {
             // Observe the matrices uploaded for the project cube and the
             // dynamic box in PhysicsFallingBodies without in-game test hooks.
             await page.addInitScript(() => {
@@ -172,6 +181,11 @@ async function verify(browser, directory, channel) {
             assert.ok(center[channel] > 120 && center.every((v, i) => i === channel || v < center[channel] - 60), JSON.stringify(pixels));
         }
         assert.ok(corner.every(v => v > 10), "Default sky missing " + JSON.stringify(pixels));
+        if (channel === 2) {
+            const passes = await page.evaluate(() => [...window.passes]);
+            assert.deepEqual(passes.slice(-4), ["Atmospheric fog", "DepthOfField.shader PREFILTER NEAR_ONLY",
+                "DepthOfField.shader NEAR NEAR_ONLY", "Tonemapping"]);
+        }
         assert.deepEqual(errors, []);
         console.log(browser.browserType().name(), "left/right RGB", left, right, "background RGB", corner);
         if (channel === 0) {
@@ -206,19 +220,38 @@ try {
     const passes = [
         "renderTargets:",
         "- {name: Contact, format: R16_SFLOAT, width: RenderWidth/2, height: RenderHeight/2}",
+        "- {name: Lens, format: R16G16B16A16_SFLOAT, width: RenderWidth/2, height: RenderHeight/2}",
+        "- {name: Near, format: R16G16B16A16_SFLOAT, width: RenderWidth/2, height: RenderHeight/2}",
         "frame:",
         "- name: Sky",
         "- name: PostProcess",
         "  string: [{shader: Shaders/Blit.shader}]",
         "  renderTargets: [{color: Contact}, {colorSampler: LinearDepth}]",
         "- name: RenderScene",
-        "  renderTargets: [{sceneDepth: Contact}]"
+        "  renderTargets: [{sceneDepth: Contact}]",
+        "- name: AtmosphericFog",
+        "  vec4: [{fog: [0.001, 0.05, 30, 100]}]",
+        "- name: PostProcess",
+        "  string: [{shader: Shaders/DepthOfField.shader}, {defines: PREFILTER NEAR_ONLY}]",
+        "  vec4: [{data.lens: [1.35, 0.35, 0, 16]}]",
+        "  renderTargets: [{color: Lens}, {colorSampler: Main}, {depthSampler: LinearDepth}]",
+        "- name: PostProcess",
+        "  string: [{shader: Shaders/DepthOfField.shader}, {defines: NEAR NEAR_ONLY}]",
+        "  vec4: [{data.lens: [1.35, 0.35, 0, 16]}]",
+        "  renderTargets: [{color: Near}, {lensSampleSampler: Lens}]",
+        "- name: PostProcess",
+        "  tag: Film",
+        "  string: [{shader: Shaders/Tonemapping.shader}, {defines: FILM FILM_NEAR_DOF}]",
+        "  vec4: [{data.filmGrade: [0, 1, 0, 0]}]",
+        "  renderTargets: [{color: Output}, {nearBlurSampler: Near}]"
     ].join("\n");
     writeFileSync(source, original.replace("tint.rgba", "tint.bgra")
         .replace("  struct MaterialData", "  layout(set=2, binding=3) uniform sampler2D g_sceneDepthSampler; struct MaterialData")
         .replace("if(base", "if(abs(texture(g_sceneDepthSampler, vec2(0.5)).r - 2.5) > 0.02 || base"));
     writeFileSync(graph, passes.replace("colorSampler", "badInput"));
     publish("missing-screen-input", /unsupported WebGPU resource colorSampler/);
+    writeFileSync(graph, passes.replace("nearBlurSampler: Near", "nearBlurSampler: Missing"));
+    publish("missing-film-input", /Unresolved screen input Missing/);
     writeFileSync(graph, passes);
     const blue = publish("blue");
     rmSync(graph);

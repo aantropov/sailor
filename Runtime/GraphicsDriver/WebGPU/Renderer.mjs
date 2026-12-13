@@ -133,12 +133,14 @@ export async function createRenderer(device, canvas, scene, geometry, programs, 
         const key = [id, target, material?.cull, material?.blend, material?.depthTest, material?.depthWrite].join("/");
         if (pipelines.has(key)) return pipelines.get(key);
         const source = programs[id];
+        const blend = id === "ui" || (id === "blit" && target === hdr) ? alpha :
+            id === "fog" ? blending.AlphaBlendingPreserveAlpha : blending[material?.blend];
         const description = {
             label: source.name, layout: "auto",
             vertex: { module: module(source.name + " vertex", source.vert.code),
                 buffers: id === "ui" ? uiVertices : material ? vertices : fullscreen },
             fragment: { module: module(source.name + " fragment", source.frag.code),
-                targets: [{ format: target, blend: id === "ui" || (id === "blit" && target === hdr) ? alpha : blending[material?.blend] }] },
+                targets: [{ format: target, blend }] },
             primitive: { cullMode: material?.cull?.toLowerCase() ?? "none" }
         };
         if (material) {
@@ -187,8 +189,9 @@ export async function createRenderer(device, canvas, scene, geometry, programs, 
         return vert.bindings.concat(frag.bindings).some(b => (occlusion && b.name === "g_aoSampler") ||
             (b.name === "g_sceneDepthSampler" && m.queue !== "Transparent"));
     });
-    const linearPrepass = prepass && (scene.sceneDepth === "LinearDepth" ||
-        scene.screenPasses.some(pass => Object.values(pass.inputs).includes("LinearDepth")));
+    const readsDepth = pass => Object.values(pass.inputs).includes("LinearDepth");
+    const linearPrepass = prepass && (scene.sceneDepth === "LinearDepth" || scene.screenPasses.some(readsDepth));
+    const postDepth = scene.postPasses.some(readsDepth) || readsDepth(scene.exposure);
     const drawIndices = (scene.shadows || prepass) && storage("Draw indices", order.map((_, i) => i));
     const drawBuffers = new Map();
     const depthPipeline = programs.linearize && await program("linearize", null, shadowFormat);
@@ -221,24 +224,23 @@ export async function createRenderer(device, canvas, scene, geometry, programs, 
         return image.createView();
     }
     const common = { frame, sailorLinear: linear, sailorRepeat: repeat };
-    const screenPasses = [];
     const depthInput = scene.screenTextures[scene.sceneDepth];
     const depthTexture = prepass && depthInput && await map(depthInput);
-    if (prepass) {
-        for (const pass of scene.screenPasses) {
-            const pipeline = await program(pass.program, null, pass.format);
-            const resources = { ...common };
-            const block = pipeline.bindings.find(b => b.name === "data");
-            if (block) resources.data = uniform(pass.target, pack(block, pass.uniforms));
-            for (const [slot, name] of Object.entries(pass.inputs)) {
-                const info = scene.screenTextures[name];
-                if (!info) continue;
-                resources[slot] = await map(info);
-                if (slot === "noiseSampler") resources.sailorRepeat = sampler(info);
-            }
-            screenPasses.push({ ...pass, pipeline, resources, label: programs[pass.program].name });
+    async function screenPass(pass) {
+        const pipeline = await program(pass.program, null, pass.format);
+        const resources = { ...common };
+        const block = pipeline.bindings.find(b => b.name === "data");
+        if (block) resources.data = uniform(pass.target, pack(block, pass.uniforms));
+        for (const [slot, name] of Object.entries(pass.inputs)) {
+            const info = scene.screenTextures[name];
+            if (!info) continue;
+            resources[slot] = await map(info);
+            if (slot === "noiseSampler") resources.sailorRepeat = sampler(info);
         }
+        return { ...pass, pipeline, resources, label: programs[pass.program].name };
     }
+    const screenPasses = prepass ? await Promise.all(scene.screenPasses.map(screenPass)) : [];
+    const postPasses = await Promise.all(scene.postPasses.map(screenPass));
     const skyUniform = uniform("Sky", 128);
     const sky = scene.sky && {
         blit: await program("blit"),
@@ -247,9 +249,8 @@ export async function createRenderer(device, canvas, scene, geometry, programs, 
         resources: { ...common, data: skyUniform, cloudsMapSampler: await map(scene.sky),
             cloudsNoiseLowSampler: noise(), cloudsNoiseHighSampler: noise() }
     };
-    const tone = await program("tone", null, display);
-    const { metering, adaptation, whitePoint, compensation } = scene.exposure;
-    const toneData = uniform("Tonemapping", new Float32Array([...whitePoint, ...compensation]));
+    const tone = await screenPass({ ...scene.exposure, program: "tone", target: "Tonemapping", format: display });
+    const { metering, adaptation } = scene.exposure;
     const luminance = texture("Average luminance", "r32float", 1, 1, STORAGE_BINDING | TEXTURE_BINDING).createView();
     const histogram = storage("Histogram", 256 * 4);
     const minEV = Math.min(adaptation[0], adaptation[1]), maxEV = Math.max(adaptation[0], adaptation[1]);
@@ -290,7 +291,8 @@ export async function createRenderer(device, canvas, scene, geometry, programs, 
                     u_dirt_intensity: bloom.dirt ? bloom.dirtIntensity : 0, u_scatter: bloom.scatter });
             smaller = result;
         }
-        return smaller;
+        // Film lens dirt samples the broad illumination from the coarsest mip.
+        return input.mipLevelCount > 1 ? output.createView() : smaller;
     }
 
     const cube = (label, size, usage, mipLevelCount = 1) => device.createTexture({
@@ -301,7 +303,8 @@ export async function createRenderer(device, canvas, scene, geometry, programs, 
     const environmentFaces = [];
     const filters = [];
     async function filterEnvironment(name, source, size, levels = 1) {
-        const required = scene.materials.some(m => programs[m.program].frag.bindings.some(b => b.name === name));
+        const required = (scene.fog && name === "g_irradianceCubemap") ||
+            scene.materials.some(m => programs[m.program].frag.bindings.some(b => b.name === name));
         if (!sky || !required) return environmentView;
         const output = cube(name, size, STORAGE_BINDING | COPY_DST, levels);
         const pipeline = await compute(source);
@@ -326,6 +329,14 @@ export async function createRenderer(device, canvas, scene, geometry, programs, 
         return output.createView({ dimension: "cube" });
     }
     const irradiance = await filterEnvironment("g_irradianceCubemap", programs.irradiance, 16);
+    const fog = scene.fog && await program("fog");
+    const fogData = fog && new Float32Array(24);
+    if (fog) {
+        fogData.set(scene.fog.density);
+        fogData.set(scene.fog.scattering, 4);
+        fogData[7] = 1; // Only the current environment is resident.
+    }
+    const fogUniform = fog && uniform("FogData", fogData);
     const specular = await filterEnvironment("g_envCubemap", programs.specular, 64, 7);
     const sheen = await filterEnvironment("g_sheenEnvCubemap", programs.sheen, 64, 7);
     if (sky) {
@@ -402,7 +413,7 @@ export async function createRenderer(device, canvas, scene, geometry, programs, 
     });
     const transparent = materials.some(material => material.transparent);
     const frameTextures = [];
-    let lightsGrid, depth, color, transmission, depthBinding, cloudBinding;
+    let lightsGrid, depth, color, transmission, depthBinding, cloudBinding, fogBinding;
     let preDepth, preSamples;
     let skyFill, skyClouds, skySun, skyCompose, toneMap, skyColor, skyLayer, sunColor, viewDepth;
     // Mesh bindings survive transform updates. Re-record only when resizing
@@ -418,12 +429,14 @@ export async function createRenderer(device, canvas, scene, geometry, programs, 
             return image;
         }
         depth = target("Reverse Z", "depth32float");
+        if (fog) fogBinding = fog.bind({ ...common, data: fogUniform, depthSampler: depth.createView(),
+            environmentSampler: irradiance, previousEnvironmentSampler: irradiance });
         const levels = bloom ? Math.min(8, 1 + Math.floor(Math.log2(Math.max(width, height)))) : 1;
         const sceneColor = target("HDR scene", hdr, 1, imageUsage | COPY_SRC | STORAGE_BINDING, levels);
         color = sceneColor.createView({ mipLevelCount: 1 });
         measureBinding = bind(measure, 0, { 0: histogram, 1: color, 30: meter });
         if (transparent) transmission = target("Refraction", hdr, 1, COPY_DST | TEXTURE_BINDING);
-        if (transparent || linearPrepass) {
+        if (transparent || linearPrepass || postDepth) {
             viewDepth = target("View depth", shadowFormat).createView();
             depthBinding = depthPipeline.bind({ frame, depthSampler: depth.createView() });
         }
@@ -443,17 +456,23 @@ export async function createRenderer(device, canvas, scene, geometry, programs, 
         lightsGrid?.buffer.destroy();
         lightsGrid = storage("Light tiles", tiles);
         const surfaces = new Map([["LinearDepth", viewDepth]]);
+        function connect(pass) {
+            const inputs = { ...pass.resources, light };
+            for (const [slot, name] of Object.entries(pass.inputs)) inputs[slot] ??= surfaces.get(name);
+            return pass.pipeline.bind(inputs);
+        }
+        function prepare(passes) {
+            for (const pass of passes) {
+                pass.apply = connect(pass);
+                pass.output = target(pass.target, pass.format, pass.scale).createView();
+                surfaces.set(pass.target, pass.output);
+            }
+        }
         if (prepass) {
             preDepth = linearPrepass ? depth.createView() : target("AO depth", "depth32float", .5, RENDER_ATTACHMENT).createView();
             preSamples = target("AO reverse Z", shadowFormat, linearPrepass ? 1 : .5).createView();
             surfaces.set("DepthBuffer", preSamples).set("HalfDepth", preSamples);
-            for (const pass of screenPasses) {
-                const inputs = { ...pass.resources, light };
-                for (const [slot, name] of Object.entries(pass.inputs)) inputs[slot] ??= surfaces.get(name);
-                pass.apply = pass.pipeline.bind(inputs);
-                pass.output = target(pass.target, pass.format, pass.scale).createView();
-                surfaces.set(pass.target, pass.output);
-            }
+            prepare(screenPasses);
         }
         const shared = { ...common, data: objects, instanceIndices: indices, light, lights: light, lightsGrid,
             culledLights, lightsMatrices, shadowMaps: shadowColor, g_brdfSampler: brdf, g_aoSampler: surfaces.get("g_AO") ?? white,
@@ -465,7 +484,9 @@ export async function createRenderer(device, canvas, scene, geometry, programs, 
         }
         const colorSampler = bloom ? prepareBloom(sceneColor,
             target("Bloom", hdr, 1, TEXTURE_BINDING | STORAGE_BINDING, Math.max(1, levels - 1))) : color;
-        toneMap = tone.bind({ ...common, data: toneData, colorSampler, averageLuminanceSampler: luminance });
+        surfaces.set("Main", colorSampler).set("AverageLuminance", luminance);
+        prepare(postPasses);
+        toneMap = connect(tone);
         return sceneColor;
     }
 
@@ -480,6 +501,7 @@ export async function createRenderer(device, canvas, scene, geometry, programs, 
         }
         queue.writeBuffer(objects.buffer, 0, models);
         if (view.lights.byteLength) queue.writeBuffer(light.buffer, 0, view.lights);
+        if (fog) queue.writeBuffer(fogUniform.buffer, 32, view.fogSun);
         if (scene.shadows && view.shadowLight < lightCount) {
             const offset = view.shadowLight * 24 + 8;
             const sun = Array.from(view.lights.subarray(offset, offset + 3), v => -v);
@@ -602,11 +624,12 @@ export async function createRenderer(device, canvas, scene, geometry, programs, 
             full("Cloud composition", color, cloudBinding, true);
         }
         drawMeshes(render("Opaque", color, !!sky, depth.createView()), "opaque");
+        if (transparent || postDepth) full("View depth", viewDepth, depthBinding);
         if (transparent) {
             encoder.copyTextureToTexture({ texture: sceneColor }, { texture: transmission }, [width, height]);
-            full("View depth", viewDepth, depthBinding);
             drawMeshes(render("Transparent", color, true, depth.createView(), true), "transparent");
         }
+        if (fog) full("Atmospheric fog", color, fogBinding, true);
         // Preserve the native histogram and temporal exposure order. The second
         // dispatch clears the bins for the next frame.
         exposure[6] = Math.max(0, view.frame[57]);
@@ -625,6 +648,7 @@ export async function createRenderer(device, canvas, scene, geometry, programs, 
             eye.dispatchWorkgroups(x, y);
         }
         eye.end();
+        for (const pass of postPasses) full(pass.label, pass.output, pass.apply);
         const output = context.getCurrentTexture();
         full("Tonemapping", output.createView({ format: display }), toneMap);
         if (ui && view.ui) drawOverlay(render("ImGui", output.createView(), true), view.ui);

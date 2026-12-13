@@ -45,6 +45,7 @@ try {
     game._free(address);
     const manifest = JSON.parse(read("game.json"));
     if (count !== manifest.objects) throw new Error("WebAssembly scene validation failed.");
+    if (manifest.fog && !game._SailorFogSun) throw new Error("Rebuild the WebAssembly runtime for atmospheric fog.");
     console.log("WebAssembly validated " + count + " game objects.");
     const { programs, requiredLimits } = await compileShaders(tools, JSON.parse(readFileSync(jobs)));
     for (const material of manifest.materials) {
@@ -52,11 +53,13 @@ try {
         if (material.shadow) checkMaterial(material, programs[material.shadow], null, "shadow");
         if (material.depth) checkMaterial(material, programs[material.depth], null, "depth");
     }
-    for (const pass of manifest.screenPasses) {
+    for (const pass of [...manifest.screenPasses, ...manifest.postPasses, { ...manifest.exposure, program: "tone" }]) {
         checkBindings(programs[pass.program], new Set(["frame", "light", "data", "sailorLinear", "sailorRepeat",
             ...Object.keys(pass.inputs)]));
     }
     if (programs.ui) checkBindings(programs.ui, new Set(["pc", "sTexture", "sailorLinear"]));
+    if (programs.fog) checkBindings(programs.fog, new Set(["frame", "data", "sailorLinear",
+        "depthSampler", "environmentSampler", "previousEnvironmentSampler"]));
     writeFileSync(join(output, "shaders.json"), JSON.stringify({ programs, requiredLimits }));
 } catch (error) {
     console.error(error.message);

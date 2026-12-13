@@ -21,9 +21,11 @@ internal sealed class WebGpuAssets(string output, string content, string engineC
     readonly Dictionary<string, object> _jobs = [];
     sealed record Asset(string Path, Map Metadata);
     sealed record Draw(long VertexOffset, long IndexOffset, int Count, int Material, List<int> Objects);
-    sealed record Exposure(float[] Metering, float[] Adaptation, float[] WhitePoint, float[] Compensation, string Tone);
+    sealed record Exposure(float[] Metering, float[] Adaptation, string Tone,
+        Dictionary<string, string> Inputs, Dictionary<string, float[]> Uniforms);
     sealed record Texture(string File, bool Srgb, bool Mips, bool Repeat, bool Nearest);
     sealed record Bloom(float Intensity, float Scatter, float Threshold, float Knee, float DirtIntensity, Texture? Dirt);
+    sealed record Fog(float[] Density, float[] Scattering, float[] SceneSun);
     sealed record ScreenPass(string Program, string Target, string Format, float Scale,
         Dictionary<string, string> Inputs, Dictionary<string, float[]> Uniforms);
     readonly Dictionary<Guid, Asset> _assets = [];
@@ -35,7 +37,9 @@ internal sealed class WebGpuAssets(string output, string content, string engineC
     int _objectCount;
     Exposure? _exposure;
     Bloom? _bloom;
+    Fog? _fog;
     readonly List<ScreenPass> _screenPasses = [];
+    readonly List<ScreenPass> _postPasses = [];
     readonly Dictionary<string, Texture> _screenTextures = [];
     string? _sceneDepth;
     bool _directionalShadows;
@@ -56,7 +60,6 @@ internal sealed class WebGpuAssets(string output, string content, string engineC
             exporter.AddCompute("brdf", "ComputeBrdfLut");
             exporter.AddCompute("histogram", "ComputeHistogram");
             exporter.AddCompute("luminance", "ComputeAverageLuminance");
-            exporter.AddProgram("tone", exporter.Find("Shaders/Tonemapping.shader"), exporter._exposure!.Tone);
             exporter.AddProgram("blit", exporter.Find("Shaders/Blit.shader"));
             if (exporter._bloom != null)
             {
@@ -161,8 +164,8 @@ internal sealed class WebGpuAssets(string output, string content, string engineC
         var manifest = new
         {
             name, objects = _objectCount, draws, materials, audio = _audio,
-            shadows = _directionalShadows, sky = _clouds, exposure = _exposure, bloom = _bloom,
-            screenPasses = _screenPasses, screenTextures = _screenTextures, sceneDepth = _sceneDepth
+            shadows = _directionalShadows, sky = _clouds, exposure = _exposure, bloom = _bloom, fog = _fog,
+            screenPasses = _screenPasses, postPasses = _postPasses, screenTextures = _screenTextures, sceneDepth = _sceneDepth
         };
         File.WriteAllText(Path.Combine(output, "game.json"), JsonSerializer.Serialize(manifest, JsonSerializerOptions.Web));
         report($"WebGPU prepared {_objectCount} objects, {draws.Length} draw groups, {materials.Length} materials and {_audio.Count} sound sources.");
@@ -183,18 +186,27 @@ internal sealed class WebGpuAssets(string output, string content, string engineC
             AddProgram("ui", Find("Shaders/ImGuiUI.shader"));
         }
         var eye = passes.FirstOrDefault(pass => Text(pass, "name") == "EyeAdaptation");
-        var tone = passes.FirstOrDefault(pass => Text(pass, "tag") == "Tonemapping");
-        static Map Option(Map? pass, string name, string section = "vec4") => pass is null ? new() :
-            Items(pass, section).Cast<Map>().FirstOrDefault(map => Get(map, name) != null) ?? new();
+        static float[] Option(Map? pass, string name, params float[] fallback) =>
+            pass != null && Items(pass, "vec4").Cast<Map>().FirstOrDefault(map => Get(map, name) != null) is { } map
+                ? Vector(map, name, fallback) : fallback;
         Texture? Sampler(string name)
         {
             var sampler = Items(graph, "samplers").Cast<Map>().FirstOrDefault(map => Text(map, "name") == name);
             return sampler == null ? null : ReadTexture(Reference(sampler, "fileId") ?? FindTexture(Text(sampler, "path")));
         }
-        ReadScreenPasses(graph, passes, Sampler);
+        if (passes.FirstOrDefault(pass => Text(pass, "name") == "AtmosphericFog") is { } fog)
+        {
+            var density = Option(fog, "fog", 0, 0, 0, 0);
+            var scattering = Option(fog, "scattering", .9f, .3f, .95f, .35f);
+            if (density[0] > 0 && scattering[2] > 0)
+            {
+                _fog = new(density, scattering, Option(fog, "sceneSunScattering", 0, 0, 0));
+                AddProgram("fog", Find("Shaders/AtmosphericFog.shader"));
+            }
+        }
         if (passes.FirstOrDefault(pass => Text(pass, "name") == "Bloom") is { } bloom)
         {
-            float Amount(string name) => Vector(Option(bloom, name), name, 0)[0];
+            float Amount(string name) => Option(bloom, name, 0)[0];
             float intensity = Amount("bloomIntensity");
             if (intensity > 0)
             {
@@ -202,31 +214,74 @@ internal sealed class WebGpuAssets(string output, string content, string engineC
                 _bloom = new(intensity, Amount("scatter"), Amount("threshold"), Amount("knee"), Amount("dirtIntensity"), dirt);
             }
         }
-        var op = Text(Option(tone, "defines", "string"), "defines", "AGX");
-        return new(Vector(Option(eye, "metering"), "metering", 1.5f, .45f, .98f, 0),
-            Vector(Option(eye, "adaptation"), "adaptation", 0, 16, 3.6f, 1.2f),
-            Vector(Option(tone, "data.whitePoint"), "data.whitePoint", 11.2f, 11.2f, 11.2f, 0),
-            Vector(Option(tone, "data.exposureCompensation"), "data.exposureCompensation", .15f, 0, 0, 0),
-            op is "ACES" or "UNCHARTED2" ? op : "AGX");
+        // Tags are project-defined. Identify the final color pass by its shader.
+        var toneIndex = Array.FindLastIndex(passes, pass => Text(pass, "name") == "PostProcess" &&
+            (Text(pass, "tag") == "Tonemapping" ||
+                Path.GetFileName(Links(pass, "string").GetValueOrDefault("shader")) == "Tonemapping.shader"));
+        var tone = toneIndex >= 0 ? passes[toneIndex] : new Map();
+        var options = Links(tone, "string");
+        var defines = Defines(options);
+        if (defines.Length == 0) defines = ["AGX"];
+        AddProgram("tone", Find(options.GetValueOrDefault("shader", "Shaders/Tonemapping.shader")), defines);
+        var uniforms = Uniforms(tone);
+        uniforms.TryAdd("whitePoint", [11.2f, 11.2f, 11.2f, 0]);
+        uniforms.TryAdd("exposureCompensation", [.15f, 0, 0, 0]);
+        var inputs = Inputs(tone);
+        inputs.Remove("color");
+        inputs.TryAdd("colorSampler", "Main");
+        inputs.TryAdd("averageLuminanceSampler", "AverageLuminance");
+
+        int scene = Array.FindIndex(passes, pass => Text(pass, "name") == "RenderScene");
+        var needed = new HashSet<string>();
+        if (scene >= 0)
+        {
+            var depth = Links(passes[scene], "renderTargets").GetValueOrDefault("sceneDepth");
+            _sceneDepth = depth is "" or "~" or "null" ? null : depth;
+            if (_sceneDepth != null) needed.Add(_sceneDepth);
+            needed.Add("g_AO");
+            TracePasses(graph, passes.AsSpan(0, scene), needed, _screenPasses);
+            needed.ExceptWith(["DepthBuffer", "HalfDepth", "g_AO"]);
+        }
+        int start = Array.FindLastIndex(passes, pass => Text(pass, "name") == "RenderScene") + 1;
+        var post = inputs.Values.ToHashSet();
+        if (toneIndex > start) TracePasses(graph, passes.AsSpan(start, toneIndex - start), post, _postPasses);
+        post.ExceptWith(["Main", "AverageLuminance"]);
+        needed.UnionWith(post);
+        if (needed.Remove("LinearDepth")) AddProgram("linearize", Find("Shaders/LinearizeDepth.shader"));
+        foreach (var name in needed)
+        {
+            _screenTextures[name] = Sampler(name) ?? throw new InvalidDataException($"Unresolved screen input {name}.");
+        }
+        return new(Option(eye, "metering", 1.5f, .45f, .98f, 0), Option(eye, "adaptation", 0, 16, 3.6f, 1.2f),
+            string.Join(" ", defines), inputs, uniforms);
     }
 
-    // Trace the camera's depth and occlusion inputs back through the full-screen
-    // passes before the first geometry pass. A blur may write the same target twice.
-    void ReadScreenPasses(Map graph, Map[] passes, Func<string, Texture?> sampler)
+    static Dictionary<string, string> Links(Map pass, string section) => Items(pass, section).Cast<Map>()
+        .SelectMany(map => map.Children).ToDictionary(pair => pair.Key.ToString(), pair => pair.Value.ToString());
+
+    static Dictionary<string, string> Inputs(Map pass)
     {
-        static Dictionary<string, string> Links(Map pass, string section) => Items(pass, section).Cast<Map>()
-            .SelectMany(map => map.Children).ToDictionary(pair => pair.Key.ToString(), pair => pair.Value.ToString());
-        var scene = Array.FindIndex(passes, pass => Text(pass, "name") == "RenderScene");
-        if (scene < 0) return;
-        var depth = Links(passes[scene], "renderTargets").GetValueOrDefault("sceneDepth");
-        _sceneDepth = depth is "" or "~" or "null" ? null : depth;
-        var needed = new HashSet<string> { "g_AO" };
-        if (_sceneDepth != null) needed.Add(_sceneDepth);
-        for (int i = scene - 1; i >= 0; i--)
+        var inputs = Links(pass, "renderTargets");
+        inputs.Remove("depthStencil");
+        return inputs;
+    }
+
+    static string[] Defines(Dictionary<string, string> options) => options.GetValueOrDefault("defines") is { } value
+        && value is not ("~" or "null") ? value.Split(' ', StringSplitOptions.RemoveEmptyEntries) : [];
+
+    static Dictionary<string, float[]> Uniforms(Map pass) => new[] { "float", "vec4" }
+        .SelectMany(section => Items(pass, section).Cast<Map>()).SelectMany(map => map.Children)
+        .ToDictionary(pair => pair.Key.ToString().Split('.').Last(),
+            pair => pair.Value is Sequence vector ? vector.Children.Select(Parse).ToArray() : [Parse(pair.Value)]);
+
+    // Walk backwards so each input resolves to the most recent write, even when a blur reuses a target.
+    void TracePasses(Map graph, ReadOnlySpan<Map> passes, HashSet<string> needed, List<ScreenPass> chain)
+    {
+        for (int i = passes.Length - 1; i >= 0; i--)
         {
             var pass = passes[i];
             if (Text(pass, "name") != "PostProcess") continue;
-            var inputs = Links(pass, "renderTargets");
+            var inputs = Inputs(pass);
             if (!inputs.Remove("color", out var target) || !needed.Remove(target)) continue;
             needed.UnionWith(inputs.Values);
             var info = Items(graph, "renderTargets").Cast<Map>().FirstOrDefault(map => Text(map, "name") == target)
@@ -245,25 +300,12 @@ internal sealed class WebGpuAssets(string output, string content, string engineC
                 "R16G16B16A16_SFLOAT" => "rgba16float",
                 _ => throw new InvalidDataException($"Unsupported render target format for {target}.")
             };
-            var uniforms = new[] { "float", "vec4" }.SelectMany(section => Items(pass, section).Cast<Map>())
-                .SelectMany(map => map.Children).ToDictionary(pair => pair.Key.ToString().Split('.').Last(),
-                    pair => pair.Value is Sequence vector ? vector.Children.Select(Parse).ToArray() : [Parse(pair.Value)]);
             var options = Links(pass, "string");
-            var defines = options.GetValueOrDefault("defines");
-            var program = "screen" + i;
-            AddProgram(program, Find(options["shader"]), defines is null or "~" or "null"
-                ? [] : defines.Split(' ', StringSplitOptions.RemoveEmptyEntries));
-            _screenPasses.Add(new(program, target, format, scale, inputs, uniforms));
+            var program = "screen" + _jobs.Count;
+            AddProgram(program, Find(options["shader"]), Defines(options));
+            chain.Add(new(program, target, format, scale, inputs, Uniforms(pass)));
         }
-        _screenPasses.Reverse();
-        if (needed.Contains("LinearDepth"))
-        {
-            AddProgram("linearize", Find("Shaders/LinearizeDepth.shader"));
-        }
-        foreach (var name in needed.Except(["LinearDepth", "DepthBuffer", "HalfDepth", "g_AO"]))
-        {
-            _screenTextures[name] = sampler(name) ?? throw new InvalidDataException($"Unresolved screen input {name}.");
-        }
+        chain.Reverse();
     }
 
     // Return true for components instantiated in WebAssembly. Browser-only data is cooked separately.
