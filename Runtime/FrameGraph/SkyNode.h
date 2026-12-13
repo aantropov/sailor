@@ -59,7 +59,7 @@ namespace Sailor::Framegraph
 		SAILOR_API void SetLocation(float latitudeDegrees, float longitudeDegrees);
 		SAILOR_API void MarkDirty() { m_bIsDirty = true; }
 		// Sky state is owned by the Render thread.
-		SAILOR_API void SetSkyParams(const SkyParameters& skyParams);
+		SAILOR_API void SetSkyParams(const SkyParameters& skyParams, int32_t solarMinute = -1);
 		SAILOR_API void ResetSkyParams();
 		SAILOR_API SkyParameters GetSkyParams() const;
 		// Render-thread only; read alongside the published g_skyCubemap sampler.
@@ -79,6 +79,8 @@ namespace Sailor::Framegraph
 		SkyParameters m_skyParams{};
 		SkyParameters m_capturedEnvironmentParams{};
 		SkyParameters m_readyEnvironmentParams{};
+		int32_t m_solarMinute = -1;
+		int32_t m_capturedSolarMinute = -1;
 		bool m_bEnvironmentReady = false;
 
 		mat4 m_starsModelView{};

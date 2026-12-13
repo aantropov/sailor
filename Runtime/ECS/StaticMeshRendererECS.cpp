@@ -111,9 +111,7 @@ namespace
 				lhsMesh.m_maxCameraDistance != rhsMesh.m_maxCameraDistance ||
 				lhsMesh.m_customDepthMaterial != rhsMesh.m_customDepthMaterial ||
 				lhsMesh.m_customDepthShader != rhsMesh.m_customDepthShader ||
-#if defined(__APPLE__)
 				lhsMesh.m_materialTextureSamplers != rhsMesh.m_materialTextureSamplers ||
-#endif
 				!Math::AreExactlyEqual(lhsMesh.m_localMatrix, rhsMesh.m_localMatrix))
 			{
 				return false;

@@ -881,6 +881,10 @@ namespace
 		}
 		Require(LightingECS::GetShadowCascadeLevel(4u, 5u, detailFraction) == 1.0f,
 			"the fifth cascade must end at the configured distant coverage limit");
+		constexpr float detail = 200.0f / 1450.0f;
+		Require(std::abs(1450.0f * LightingECS::GetShadowCascadeLevel(2u, 4u, detail) - 200.0f) < 0.001f &&
+			LightingECS::GetShadowCascadeLevel(3u, 4u, detail) == 1.0f,
+			"four cascades must retain the detail boundary and the full distant coverage");
 		Require(LightingECS::ShadowCascadeBlendFraction > 0.0f,
 			"adjacent CSM projections must overlap for seam-free transitions");
 

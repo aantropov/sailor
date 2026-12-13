@@ -107,7 +107,7 @@ namespace Sailor::RHI
 			uint64_t m_lastSeenEpoch = 0ull;
 		};
 
-		FrameGraphPtr ResolveCameraGraph(WorldPtr world, const CameraData& camera, uint64_t epoch, RHIRenderTargetPtr& outOutput, glm::ivec2& outRenderExtent);
+		SAILOR_API FrameGraphPtr ResolveCameraGraph(WorldPtr world, const CameraData& camera, uint64_t epoch, RHIRenderTargetPtr& outOutput, glm::ivec2& outRenderExtent);
 		void PruneCameraGraphEntries(WorldPtr world, uint64_t epoch);
 		void CaptureSceneView(FrameSubmission& submission, const Sailor::FrameState& frame);
 		bool AcquireSubmission(FrameSubmission& submission);
@@ -148,6 +148,7 @@ namespace Sailor::RHI
 		FrameGraphPtr m_frameGraph{};
 		TRefPtr<Framegraph::SkyNode> m_skyNode;
 		SkyParameters m_publishedSkyParams;
+		int32_t m_publishedSolarMinute = -1;
 		ReadbackFramePtr m_editorReadback{};
 		bool m_bHasEditorReadback = false;
 		TConcurrentMap<WorldPtr, TList<TPair<RHISceneViewPtr,bool>>, 4, ERehashPolicy::Never> m_cachedSceneViews{};

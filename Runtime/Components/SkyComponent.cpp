@@ -199,7 +199,7 @@ void SkyComponent::SetSunAzimuth(float value)
 	SetSunPosition(m_sunAngleDegrees, value);
 }
 
-void SkyComponent::SetSunPosition(float elevation, float azimuth)
+void SkyComponent::SetSunPosition(float elevation, float azimuth, int32_t solarMinute)
 {
 	if (!std::isfinite(elevation) || !std::isfinite(azimuth))
 	{
@@ -207,6 +207,7 @@ void SkyComponent::SetSunPosition(float elevation, float azimuth)
 	}
 	m_sunAngleDegrees = glm::clamp(elevation, -25.0f, 89.0f);
 	m_sunAzimuthDegrees = glm::mod(azimuth, 360.0f);
+	m_solarMinute = solarMinute >= 0 ? solarMinute % 1440 : -1;
 	UpdateLightDirection();
 }
 

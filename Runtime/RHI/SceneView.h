@@ -22,9 +22,7 @@
 
 namespace Sailor::RHI
 {
-#if defined(__APPLE__)
 	SAILOR_API void NormalizeTextureSamplers(TVector<uint32_t>& textures);
-#endif
 
 	SAILOR_API float CalculateScreenCoverage(
 		const Math::AABB& worldBounds,
@@ -49,9 +47,7 @@ namespace Sailor::RHI
 		float m_maxCameraDistance = (std::numeric_limits<float>::max)();
 		RHIMaterialPtr m_customDepthMaterial{};
 		ShaderSetPtr m_customDepthShader{};
-#if defined(__APPLE__)
 		TVector<uint32_t> m_materialTextureSamplers{};
-#endif
 	};
 
 	struct RHILodPolicy
@@ -96,9 +92,7 @@ namespace Sailor::RHI
 		TVector<glm::vec4> m_baseColorFactors{};
 		TVector<uint32_t> m_baseColorSamplers{};
 		TVector<float> m_alphaCutoffs{};
-#if defined(__APPLE__)
 		TVector<TVector<uint32_t>> m_materialTextureSamplers{};
-#endif
 		bool m_bCastShadows = false;
 		bool m_preserveLodsForShadows = false;
 		float m_maxShadowDistance = (std::numeric_limits<float>::max)();
@@ -127,9 +121,7 @@ namespace Sailor::RHI
 		TVector<uint32_t> m_baseColorSamplers;
 		TVector<float> m_alphaCutoffs;
 		TVector<RHIInstancedMeshGroup> m_instancedGroups{};
-#if defined(__APPLE__)
 		TVector<TVector<uint32_t>> m_materialTextureSamplers;
-#endif
 		RHIShadowCasterProxyPtr m_shadowCaster{};
 		RHILodPolicy m_lodPolicy{};
 
@@ -523,6 +515,7 @@ namespace Sailor::RHI
 
 		// For each camera
 		TVector<TVector<RHIUpdateShadowMapCommand>> m_shadowMapsToUpdate;
+		TVector<uint32_t> m_shadowTextureSamplers;
 		TVector<TVector<RHIBlitShadowMapCommand>> m_shadowMapsToBlit;
 		TVector<TVector<uint32_t>> m_shadowIndices;
 		TVector<TVector<uint32_t>> m_shadowAtlasTiles;

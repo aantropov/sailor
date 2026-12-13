@@ -100,6 +100,9 @@ public sealed record GraphicsQualityPresetSettings
     public double CloudsResolutionMultiplier { get; init; }
     public bool CloudsDithering { get; init; }
     public int SkyResolution { get; init; }
+    public bool CacheSkyEnvironmentMaps { get; init; }
+    public int TextureStreamingBudgetMiB { get; init; }
+    public int TextureStreamingHysteresisMiB { get; init; } = 64;
     public int VegetationInstanceBudget { get; init; }
     public int LodBias { get; init; }
     public bool EnableGlobalIllumination { get; init; } = true;
@@ -520,6 +523,16 @@ public static class GraphicsSettingsValidator
                 "Sky resolution must be a power of two between 32 and 8192."));
         }
 
+        if (preset.TextureStreamingBudgetMiB is < 0 or > 65536)
+        {
+            AddRangeIssue(issues, $"{path}.textureStreamingBudgetMiB", "Texture budget in MiB", "0 and 65536");
+        }
+        if (preset.TextureStreamingHysteresisMiB is < 0 or >= 65536 ||
+            (preset.TextureStreamingBudgetMiB > 0 && preset.TextureStreamingHysteresisMiB >= preset.TextureStreamingBudgetMiB))
+        {
+            issues.Add(new GraphicsSettingsValidationIssue($"{path}.textureStreamingHysteresisMiB",
+                "Texture hysteresis must be 0–65535 MiB and smaller than the enabled texture budget."));
+        }
         if (preset.VegetationInstanceBudget is < 0 or > 1048576)
         {
             AddRangeIssue(
@@ -932,6 +945,10 @@ public static class GraphicsSettingsYamlCodec
         ICollection<GraphicsSettingsValidationIssue> issues)
     {
         var preset = ReadMapping(parent, key, path, issues);
+        var budget = ReadOptionalInt(preset, "textureStreamingBudgetMiB",
+            $"{path}.textureStreamingBudgetMiB", defaults.TextureStreamingBudgetMiB, issues);
+        var hysteresis = budget > 0 && budget <= defaults.TextureStreamingHysteresisMiB
+            ? 0 : defaults.TextureStreamingHysteresisMiB;
         return new GraphicsQualityPresetSettings
         {
             ResolutionFactor = ReadDouble(preset, "resolutionFactor", $"{path}.resolutionFactor", issues),
@@ -948,6 +965,11 @@ public static class GraphicsSettingsYamlCodec
             CloudsResolutionMultiplier = ReadDouble(preset, "cloudsResolutionMultiplier", $"{path}.cloudsResolutionMultiplier", issues),
             CloudsDithering = ReadBool(preset, "cloudsDithering", $"{path}.cloudsDithering", issues),
             SkyResolution = ReadInt(preset, "skyResolution", $"{path}.skyResolution", issues),
+            CacheSkyEnvironmentMaps = preset.Children.ContainsKey("cacheSkyEnvironmentMaps") &&
+                ReadBool(preset, "cacheSkyEnvironmentMaps", $"{path}.cacheSkyEnvironmentMaps", issues),
+            TextureStreamingBudgetMiB = budget,
+            TextureStreamingHysteresisMiB = ReadOptionalInt(preset, "textureStreamingHysteresisMiB",
+                $"{path}.textureStreamingHysteresisMiB", hysteresis, issues),
             VegetationInstanceBudget = ReadOptionalInt(
                 preset,
                 "vegetationInstanceBudget",
@@ -1044,6 +1066,9 @@ public static class GraphicsSettingsYamlCodec
         SetScalar(preset, "cloudsResolutionMultiplier", settings.CloudsResolutionMultiplier);
         SetScalar(preset, "cloudsDithering", settings.CloudsDithering);
         SetScalar(preset, "skyResolution", settings.SkyResolution);
+        SetScalar(preset, "cacheSkyEnvironmentMaps", settings.CacheSkyEnvironmentMaps);
+        SetScalar(preset, "textureStreamingBudgetMiB", settings.TextureStreamingBudgetMiB);
+        SetScalar(preset, "textureStreamingHysteresisMiB", settings.TextureStreamingHysteresisMiB);
         SetScalar(preset, "vegetationInstanceBudget", settings.VegetationInstanceBudget);
         SetScalar(preset, "lodBias", settings.LodBias);
         SetScalar(

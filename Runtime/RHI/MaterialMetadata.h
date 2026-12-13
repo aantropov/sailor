@@ -20,9 +20,7 @@ namespace Sailor::RHI
 		uint32_t m_baseColorSampler = 0u;
 		bool m_bRequiresCustomDepthShader = false;
 		ShaderSetPtr m_shader{};
-#if defined(__APPLE__)
 		TVector<uint32_t> m_textureSamplers{};
-#endif
 
 		SAILOR_API void AppendTo(RHISceneViewProxy& proxy, RHIMaterialPtr material) const;
 		SAILOR_API void AppendTo(RHIInstancedMeshGroup& group, RHIMaterialPtr material) const;

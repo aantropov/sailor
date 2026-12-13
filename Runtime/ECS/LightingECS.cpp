@@ -84,31 +84,9 @@ namespace Sailor::LightingECSInternal
 		return token;
 	}
 
-	float CalculateCsmShadowMapMemoryMb(const RHI::RHIRenderTargetPtr& shadowMap)
+	float CalculateShadowMapMemoryMb(const RHI::RHIRenderTargetPtr& shadowMap)
 	{
-		if (!shadowMap)
-		{
-			return 0.0f;
-		}
-
-		float bytesPerPixel = 2.0f;
-		switch (shadowMap->GetFormat())
-		{
-		case LightingECS::ShadowMapFormat_Evsm:
-			bytesPerPixel = 16.0f;
-			break;
-		case RHI::EFormat::D32_SFLOAT_S8_UINT:
-			bytesPerPixel = 8.0f;
-			break;
-		case RHI::EFormat::D32_SFLOAT:
-		case RHI::EFormat::D24_UNORM_S8_UINT:
-			bytesPerPixel = 4.0f;
-			break;
-		default:
-			break;
-		}
-		const glm::ivec2 extent = shadowMap->GetExtent();
-		return static_cast<float>(extent.x * extent.y) * bytesPerPixel / (1024.0f * 1024.0f);
+		return shadowMap ? static_cast<float>(shadowMap->GetSize()) / (1024.0f * 1024.0f) : 0.0f;
 	}
 }
 

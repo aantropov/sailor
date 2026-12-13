@@ -28,6 +28,7 @@
 #include "ECS/AnimationECS.h"
 #include "ECS/PathTracerECS.h"
 #include "Settings/GraphicsSettings.h"
+#include "AssetRegistry/Texture/TextureImporter.h"
 #include "FrameGraph/EditorReadbackNode.h"
 #include "FrameGraph/CPUPathTracerNode.h"
 #include "FrameGraph/SkyNode.h"
@@ -47,6 +48,7 @@ struct Renderer::FrameSubmission
 		Settings::EGraphicsQuality m_quality = Settings::EGraphicsQuality::Low;
 		Settings::GraphicsQualityProfile m_qualityProfile;
 		SkyParameters m_skyParameters;
+		int32_t m_solarMinute = -1;
 		bool m_bWantsPresent = false;
 		bool m_bUsesNativeOutput = false;
 	};
@@ -246,12 +248,9 @@ void Renderer::UpdateMemoryStats()
 		return;
 	}
 
-	size_t texturesOccupiedSpace = 0u;
-	const auto& internalMemoryAllocators = VulkanApi::GetInstance()->GetMainDevice()->GetMemoryAllocators();
-	for (const auto& allocator : internalMemoryAllocators)
-	{
-		texturesOccupiedSpace += allocator.m_second->GetOccupiedSpace();
-	}
+	// Device pools include buffers, shadow maps and frame targets. Only the
+	// importer knows the size of the images charged to the texture budget.
+	const auto* textures = App::GetSubmodule<TextureImporter>();
 
 	const auto& materialAllocator = driverInstance->GetMaterialSsboAllocatorIfInitialized();
 	const auto& generalAllocator = driverInstance->GetGeneralSsboAllocatorIfInitialized();
@@ -265,7 +264,7 @@ void Renderer::UpdateMemoryStats()
 	m_stats.m_meshesMemoryUsage.store(
 		meshAllocator ? meshAllocator->GetOccupiedSpace() : 0u,
 		std::memory_order_relaxed);
-	m_stats.m_texturesMemoryUsage.store(texturesOccupiedSpace, std::memory_order_relaxed);
+	m_stats.m_texturesMemoryUsage.store(textures ? textures->GetTextureAssetBytes() : 0, std::memory_order_relaxed);
 #endif
 }
 
@@ -746,12 +745,17 @@ void Renderer::UpdateSkyParameters(WorldPtr world, RHIFrameGraphPtr graph)
 	}
 	const auto sky = world->GetECS<LightingECS>()->GetSky();
 	const SkyParameters parameters = sky ? sky->GetSkyParameters() : SkyParameters{};
-	if (node == m_skyNode && parameters == m_publishedSkyParams) return;
+	const int32_t solarMinute = sky ? sky->GetSolarMinute() : -1;
+	if (node == m_skyNode && parameters == m_publishedSkyParams && solarMinute == m_publishedSolarMinute)
+	{
+		return;
+	}
 	m_skyNode = node;
 	m_publishedSkyParams = parameters;
-	auto update = Tasks::CreateTask("Update sky parameters"_h, [node, parameters]() mutable
+	m_publishedSolarMinute = solarMinute;
+	auto update = Tasks::CreateTask("Update sky parameters"_h, [node, parameters, solarMinute]() mutable
 		{
-			node->SetSkyParams(parameters);
+			node->SetSkyParams(parameters, solarMinute);
 		}, EThreadType::Render);
 	// The previous frame may still be waiting for RHI preparation.
 	if (m_previousRenderFrame) update->Join(m_previousRenderFrame);
@@ -845,6 +849,7 @@ bool Renderer::PushFrame(const Sailor::FrameState& frame)
 		{
 			const auto sky = lightingEcs->GetSky();
 			pass.m_skyParameters = sky ? sky->GetSkyParameters() : SkyParameters{};
+			pass.m_solarMinute = sky ? sky->GetSolarMinute() : -1;
 		}
 
 		// Determine presentation intent
@@ -966,7 +971,7 @@ bool Renderer::PushFrame(const Sailor::FrameState& frame)
 					// Update Sky node from copied params
 					if (auto skyNode = pass.m_frameGraph->GetGraphNode("Sky"_h).DynamicCast<Framegraph::SkyNode>())
 					{
-						skyNode->SetSkyParams(pass.m_skyParameters);
+						skyNode->SetSkyParams(pass.m_skyParameters, pass.m_solarMinute);
 					}
 
 					// Bind BackBuffer if needed
@@ -1158,6 +1163,10 @@ void Renderer::CaptureSceneView(FrameSubmission& submission, const Sailor::Frame
 	if (submission.m_reflectionCapture)
 	{
 		submission.m_reflectionCapture->ExtractSnapshots(rhiSceneView);
+	}
+	if (auto* textures = App::GetSubmodule<TextureImporter>())
+	{
+		textures->UpdateStreamingDemand(*rhiSceneView);
 	}
 	for (const auto& pass : submission.m_cameraPasses)
 	{

@@ -23,7 +23,6 @@
 using namespace Sailor;
 using namespace Sailor::RHI;
 
-#if defined(__APPLE__)
 void RHI::NormalizeTextureSamplers(TVector<uint32_t>& textures)
 {
 	textures.Add(0u);
@@ -42,7 +41,6 @@ void RHI::NormalizeTextureSamplers(TVector<uint32_t>& textures)
 	}
 	textures.Resize(count);
 }
-#endif
 
 void RHIMaterialMetadata::AppendTo(RHISceneViewProxy& proxy, RHIMaterialPtr material) const
 {
@@ -51,9 +49,11 @@ void RHIMaterialMetadata::AppendTo(RHISceneViewProxy& proxy, RHIMaterialPtr mate
 	proxy.m_baseColorFactors.Add(m_baseColorFactor);
 	proxy.m_alphaCutoffs.Add(m_alphaCutoff);
 	proxy.m_baseColorSamplers.Add(m_baseColorSampler);
-#if defined(__APPLE__)
-	proxy.m_materialTextureSamplers.Add(m_textureSamplers);
-#endif
+	if (!m_textureSamplers.IsEmpty())
+	{
+		proxy.m_materialTextureSamplers.Resize(proxy.m_baseColorSamplers.Num() - 1u);
+		proxy.m_materialTextureSamplers.Add(m_textureSamplers);
+	}
 }
 
 void RHIMaterialMetadata::AppendTo(RHIInstancedMeshGroup& group, RHIMaterialPtr material) const
@@ -64,9 +64,11 @@ void RHIMaterialMetadata::AppendTo(RHIInstancedMeshGroup& group, RHIMaterialPtr 
 	group.m_baseColorFactors.Add(m_baseColorFactor);
 	group.m_alphaCutoffs.Add(m_alphaCutoff);
 	group.m_baseColorSamplers.Add(m_baseColorSampler);
-#if defined(__APPLE__)
-	group.m_materialTextureSamplers.Add(m_textureSamplers);
-#endif
+	if (!m_textureSamplers.IsEmpty())
+	{
+		group.m_materialTextureSamplers.Resize(group.m_baseColorSamplers.Num() - 1u);
+		group.m_materialTextureSamplers.Add(m_textureSamplers);
+	}
 }
 
 void RHIMaterialMetadata::AppendShadowMesh(RHIShadowCasterProxy& caster, const RHIMeshPtr& mesh,
@@ -84,9 +86,7 @@ void RHIMaterialMetadata::AppendShadowMesh(RHIShadowCasterProxy& caster, const R
 	{
 		shadowMesh.m_customDepthMaterial = material;
 		shadowMesh.m_customDepthShader = m_shader;
-#if defined(__APPLE__)
 		shadowMesh.m_materialTextureSamplers = m_textureSamplers;
-#endif
 	}
 	if (bMasked)
 	{
@@ -849,6 +849,7 @@ void RHISceneView::Clear()
 	m_cameraRenderExtents.Clear(false);
 	m_firstShadowCamera = 0u;
 	m_shadowMapsToUpdate.Clear(false);
+	m_shadowTextureSamplers.Clear(false);
 	m_shadowMapsToBlit.Clear(false);
 	m_shadowIndices.Clear(false);
 	m_shadowAtlasTiles.Clear(false);

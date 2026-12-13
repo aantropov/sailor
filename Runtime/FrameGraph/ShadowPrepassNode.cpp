@@ -850,8 +850,14 @@ void ShadowPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 	{
 		auto shaderFileId = App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr("Shaders/Blur.shader");
 		auto compiler = App::GetSubmodule<ShaderCompiler>();
-		compiler->LoadShader(shaderFileId->GetFileId(), m_pBlurVerticalShader, { "VERTICAL", "EVSM" });
-		compiler->LoadShader(shaderFileId->GetFileId(), m_pBlurHorizontalShader, { "HORIZONTAL", "EVSM" });
+		if (!m_pBlurVerticalShader || !m_pBlurVerticalShader->IsReady())
+		{
+			compiler->LoadShader(shaderFileId->GetFileId(), m_pBlurVerticalShader, { "VERTICAL", "EVSM" });
+		}
+		if (!m_pBlurHorizontalShader || !m_pBlurHorizontalShader->IsReady())
+		{
+			compiler->LoadShader(shaderFileId->GetFileId(), m_pBlurHorizontalShader, { "HORIZONTAL", "EVSM" });
+		}
 		const bool bVerticalReady = m_pBlurVerticalShader && m_pBlurVerticalShader->IsReady();
 		const bool bHorizontalReady = m_pBlurHorizontalShader && m_pBlurHorizontalShader->IsReady();
 
@@ -1031,7 +1037,8 @@ void ShadowPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 
 			const auto depthAttachment = shadowPass.m_cachedDepthAttachment ?
 				shadowPass.m_cachedDepthAttachment :
-				driver->GetOrAddTemporaryRenderTarget(driver->GetDepthBuffer()->GetFormat(), shadowExtent, 1);
+				driver->GetOrAddTemporaryRenderTarget(shadowPass.m_shadowBaseDepth ?
+					shadowPass.m_shadowBaseDepth->GetFormat() : driver->GetDepthBuffer()->GetFormat(), shadowExtent, 1);
 			const bool bRequiresBlur = requiresBlur(shadowPass);
 			RHI::RHIRenderTargetPtr blurAttachment;
 			if (depthAttachment && bRequiresBlur && blurShaderBindings)
@@ -1100,7 +1107,7 @@ void ShadowPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 					shadowClearValue,
 					0.0f,
 					false,
-					true);
+					!shadowPass.m_shadowBaseDepth);
 				if (bUsesAtlasTile)
 				{
 					commands->ClearAttachments(commandList, renderArea, shadowClearValue, 0.0f);
@@ -1373,8 +1380,9 @@ void ShadowPrepassNode::CalculateLightProjectionForCascades(
 	TVector<glm::mat4>& outMatrices,
 	const Math::AABB& worldCasterBounds)
 {
+	TVector<Math::Frustum> receivers;
 	CalculateLightProjectionForCascades(lightView, cameraWorld, aspect, fovY, cameraNearPlane,
-		cameraFarPlane, outMatrices, worldCasterBounds, {});
+		cameraFarPlane, outMatrices, receivers, worldCasterBounds, {});
 }
 
 void ShadowPrepassNode::CalculateLightProjectionForCascades(
@@ -1385,8 +1393,10 @@ void ShadowPrepassNode::CalculateLightProjectionForCascades(
 	float cameraNearPlane,
 	float cameraFarPlane,
 	TVector<glm::mat4>& outMatrices,
+	TVector<Math::Frustum>& outReceivers,
 	const Math::AABB& worldCasterBounds,
-	std::span<const glm::mat4> retainedProjections)
+	std::span<const glm::mat4> retainedProjections,
+	uint32_t resolutionLimit)
 {
 	SAILOR_PROFILE_FUNCTION();
 	const auto& graphicsProfile = App::GetActiveGraphicsSettings();
@@ -1399,6 +1409,7 @@ void ShadowPrepassNode::CalculateLightProjectionForCascades(
 	const bool bExtendedRange = activeCascadeCount > 1u && shadowFarPlane > graphicsProfile.m_shadowDistance;
 	outMatrices.Clear(false);
 	outMatrices.Reserve(activeCascadeCount);
+	outReceivers.Resize(activeCascadeCount);
 	for (uint32_t i = 0; i < activeCascadeCount; ++i)
 	{
 		const float cascadeFar = shadowFarPlane *
@@ -1419,8 +1430,8 @@ void ShadowPrepassNode::CalculateLightProjectionForCascades(
 		// source-side depth to the scene bounds, just as for the nearer cascades.
 		const bool bDistantCascade = bExtendedRange && i + 1u == activeCascadeCount;
 		const float depthMultiplier = bDistantCascade ? 1.05f : 10.0f;
-		const auto resolution = glm::ivec2(graphicsProfile.GetShadowCascadeResolution(i));
-		Math::Frustum receiver;
+		const auto resolution = glm::ivec2(graphicsProfile.GetShadowCascadeResolution(i, resolutionLimit));
+		auto& receiver = outReceivers[i];
 		receiver.ExtractFrustumPlanes(cameraWorld, aspect, fovY, cascadeNear, cascadeFar);
 		auto projection = receiver.CalculateOrthoMatrixByView(lightView, depthMultiplier,
 			resolution, LightingECS::ShadowCasterDepthExtension, worldCasterBounds);
