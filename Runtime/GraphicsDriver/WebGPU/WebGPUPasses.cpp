@@ -349,6 +349,6 @@ bool WebGPUGraphicsDriver::ConvertEquirect2Cubemap(RHICommandListPtr cmd, RHITex
 	AddSamplerToShaderBindings(bindings, "src"_h, equirect, 0, false, 0);
 	AddStorageImageToShaderBindings(bindings, "dst"_h, cubemap, 1);
 	const auto extent = cubemap->GetExtent();
-	Dispatch(cmd, m_equirect, (extent.x + 15) / 16, (extent.y + 15) / 16, 6, { bindings }, nullptr, 0);
+	Dispatch(cmd, m_equirect, EnvironmentGroupCount(extent.x), EnvironmentGroupCount(extent.y), 6, { bindings }, nullptr, 0);
 	return true;
 }

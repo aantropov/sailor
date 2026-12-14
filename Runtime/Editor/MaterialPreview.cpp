@@ -692,7 +692,8 @@ namespace
 		auto brdfBindings = driver->CreateShaderBindings();
 		driver->AddStorageImageToShaderBindings(brdfBindings, "dst"_h, brdf, 0);
 		commands->ImageMemoryBarrier(upload, brdf, EImageLayout::ComputeWrite);
-		commands->Dispatch(upload, brdfShader->GetComputeShaderRHI(), 2, 2, 1, { brdfBindings }, nullptr, 0);
+		const uint32_t groups = EnvironmentGroupCount(brdf->GetExtent().x);
+		commands->Dispatch(upload, brdfShader->GetComputeShaderRHI(), groups, groups, 1, { brdfBindings }, nullptr, 0);
 		commands->ImageMemoryBarrier(upload, brdf, EImageLayout::ShaderReadOnlyOptimal);
 		graph->SetSampler("g_envCubemap"_h, environment);
 		graph->SetSampler("g_irradianceCubemap"_h, irradiance);

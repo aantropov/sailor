@@ -427,27 +427,11 @@ void WebGPUGraphicsDriver::Dispatch(RHICommandListPtr cmd, RHIShaderPtr computeS
 	{
 		PushConstants(cmd, {}, sizePushConstantsData, pPushConstantsData);
 	}
-	// The cook lowers writable imageCube arrays to one six-layer view per
-	// dispatch and 16x16 workgroups. The first push word selects the mip.
+	// Writable cubemap arrays bind one six-layer view at the mip selected by the first push word.
 	list.storageMip = 0;
-	if (groupSizeZ == 6 && !bindings.IsEmpty() && bindings[0])
+	if (groupSizeZ == 6 && sizePushConstantsData >= sizeof(list.storageMip))
 	{
-		for (const auto& pair : bindings[0]->GetShaderBindings())
-		{
-			const auto& binding = pair.m_second;
-			if (binding->GetLayout().m_type == EShaderBindingType::StorageImage &&
-				binding->GetTextureBinding().DynamicCast<RHICubemap>())
-			{
-				if (binding->GetTextureBindings().Num() > 1 && sizePushConstantsData >= sizeof(uint32_t))
-				{
-					memcpy(&list.storageMip, pPushConstantsData, sizeof(uint32_t));
-				}
-				auto output = binding->GetTextureBinding(list.storageMip);
-				const auto extent = output->GetExtent();
-				groupSizeX = (extent.x + 15) / 16;
-				groupSizeY = (extent.y + 15) / 16;
-			}
-		}
+		std::memcpy(&list.storageMip, pPushConstantsData, sizeof(list.storageMip));
 	}
 	list.pipeline = m_pipelines->Compute(computeShader);
 	list.bindings = bindings;

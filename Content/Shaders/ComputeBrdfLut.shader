@@ -25,13 +25,14 @@ glslCompute: |
     return vec2(i * InvNumSamples, RadicalInverse_VdC(i));
   }
   
-  #ifdef SAILOR_WEBGPU
-  layout(local_size_x=8, local_size_y=8, local_size_z=1) in;
-  #else
-  layout(local_size_x=32, local_size_y=32, local_size_z=1) in;
-  #endif
+  layout(local_size_x=ENVIRONMENT_GROUP_SIZE, local_size_y=ENVIRONMENT_GROUP_SIZE) in;
   void main(void)
   {
+    if(any(greaterThanEqual(gl_GlobalInvocationID.xy, uvec2(imageSize(dst)))))
+    {
+      return;
+    }
+
     vec2 lutUv =
       (vec2(gl_GlobalInvocationID.xy) + vec2(0.5)) /
       vec2(imageSize(dst));

@@ -78,9 +78,14 @@ glslCompute: |
     return S * v.x + T * v.y + N * v.z;
   }
   
-  layout(local_size_x=32, local_size_y=32, local_size_z=1) in;
+  layout(local_size_x=ENVIRONMENT_GROUP_SIZE, local_size_y=ENVIRONMENT_GROUP_SIZE) in;
   void main(void)
   {
+    if(any(greaterThanEqual(gl_GlobalInvocationID.xy, uvec2(imageSize(irradianceMap)))))
+    {
+      return;
+    }
+
     vec3 N = GetSamplingVector();
     
     vec3 S, T;

@@ -9,6 +9,7 @@
 #include "FrameGraph/LocalReflection.h"
 #include "RHI/GlobalIllumination.h"
 #include "RHI/Lighting.h"
+#include "RHI/Cubemap.h"
 #include "RHI/GpuCulling.h"
 #include "FrameGraph/DepthPrepassNode.h"
 #include "FrameGraph/LightCullingNode.h"
@@ -2397,17 +2398,25 @@ void main() { result.value = params.value; }
 		compileRuntimeCompute("Shaders/ComputeAverageLuminance.shader");
 		compileRuntimeCompute("Shaders/ComputeBloomDownscale.shader");
 		compileRuntimeCompute("Shaders/ComputeBloomUpscale.shader");
+		const auto requireEnvironmentGroup = [](const ReflectedShader& shader)
+		{
+			const auto& module = shader.GetModule();
+			Require(module.entry_point_count == 1u, "environment kernel must have one entry point");
+			const auto& size = module.entry_points[0].local_size;
+			Require(size.x == RHI::EnvironmentGroupSize && size.y == RHI::EnvironmentGroupSize && size.z == 1u,
+				"environment kernel workgroup must match the shared dispatch size");
+		};
 		const ReflectedShader brdfLut(compileRuntimeCompute("Shaders/ComputeBrdfLut.shader"));
+		requireEnvironmentGroup(brdfLut);
 		RequireSpirvStorageImageBinding(brdfLut, 0u, 0u);
-		const ReflectedShader sheenEnvironment(compileRuntimeCompute("Shaders/ComputeSheenEnvMap.shader"));
-		RequireSpirvCombinedImageSamplerBinding(
-			sheenEnvironment,
-			0u,
-			0u);
-		RequireSpirvStorageImageBinding(
-			sheenEnvironment,
-			0u,
-			1u);
+		for (const auto* path : { "Shaders/ComputeSheenEnvMap.shader", "Shaders/ComputeEnvMap_IBL.shader",
+			"Shaders/ComputeIrradianceMap.shader", "Shaders/ComputeEquirect2Cube.shader" })
+		{
+			const ReflectedShader filter(compileRuntimeCompute(path));
+			requireEnvironmentGroup(filter);
+			RequireSpirvCombinedImageSamplerBinding(filter, 0u, 0u);
+			RequireSpirvStorageImageBinding(filter, 0u, 1u);
+		}
 		const ReflectedShader giResolve(compileRuntimeCompute("Shaders/GlobalIlluminationResolve.shader"));
 		for (uint32_t binding = 12u; binding <= 14u; ++binding)
 		{

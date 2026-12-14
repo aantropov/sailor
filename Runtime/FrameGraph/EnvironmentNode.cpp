@@ -165,8 +165,8 @@ void EnvironmentNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 			commands->ImageMemoryBarrier(commandList, m_brdfSampler, EImageLayout::ComputeWrite);
 
 			commands->Dispatch(commandList, m_pComputeBrdfShader->GetComputeShaderRHI(),
-				(uint32_t)(m_brdfSampler->GetExtent().x / 32.0f),
-				(uint32_t)(m_brdfSampler->GetExtent().y / 32.0f),
+				EnvironmentGroupCount(BrdfLutSize),
+				EnvironmentGroupCount(BrdfLutSize),
 				1u,
 				{ m_computeBrdfBindings },
 				nullptr, 0);
@@ -365,7 +365,7 @@ void EnvironmentNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 				const float deltaRoughness = 1.0f / std::max(float(NumMipTailLevels), 1.0f);
 				for (uint32_t level = 1, size = EnvMapSize / 2; level < EnvMapLevels; ++level, size /= 2)
 				{
-					const uint32_t numGroups = std::max<uint32_t>(1u, size / 32u);
+					const uint32_t numGroups = EnvironmentGroupCount(size);
 					const PushConstants pushConstants = { (int32_t)(level - 1u), level * deltaRoughness };
 
 					commands->Dispatch(commandList,
@@ -416,8 +416,8 @@ void EnvironmentNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 
 				commands->Dispatch(commandList,
 					m_pComputeIrradianceShader->GetComputeShaderRHI(),
-					IrradianceMapSize / 32u,
-					IrradianceMapSize / 32u,
+					EnvironmentGroupCount(IrradianceMapSize),
+					EnvironmentGroupCount(IrradianceMapSize),
 					6u,
 					{ m_computeIrradianceBindings });
 			}
@@ -500,8 +500,7 @@ void EnvironmentNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 					level < SheenEnvMapLevels;
 					++level, size = std::max(size / 2u, 1u))
 				{
-					const uint32_t numGroups =
-						std::max<uint32_t>(1u, (size + 15u) / 16u);
+					const uint32_t numGroups = EnvironmentGroupCount(size);
 					const PushConstants pushConstants = {
 						static_cast<int32_t>(level),
 						level * deltaRoughness
@@ -718,8 +717,7 @@ void EnvironmentNode::ProcessLocalReflection(RHIFrameGraphPtr frameGraph)
 				float roughness;
 			};
 			const PushConstants push{ int32_t(level - first), float(level) / float(levels - 1u) };
-			const uint32_t groupSize = bSheen ? 16u : 32u;
-			const uint32_t groups = std::max(1u, ((size >> level) + groupSize - 1u) / groupSize);
+			const uint32_t groups = EnvironmentGroupCount(size >> level);
 			const uint32_t recordedCommands = commandList->GetNumRecordedCommands();
 			commands->Dispatch(commandList,
 				(bSheen ? m_pComputeSheenShader : m_pComputeSpecularShader)->GetComputeShaderRHI(),

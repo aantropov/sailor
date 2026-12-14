@@ -11,6 +11,13 @@ using namespace GraphicsDriver::Vulkan;
 
 namespace Sailor::RHI
 {
+	// The BRDF LUT and environment filters use the same square workgroup in GLSL.
+	inline constexpr uint32_t EnvironmentGroupSize = 16u;
+	constexpr uint32_t EnvironmentGroupCount(uint32_t extent)
+	{
+		return (extent + EnvironmentGroupSize - 1u) / EnvironmentGroupSize;
+	}
+
 	class RHICubemap : public RHITexture
 	{
 	public:

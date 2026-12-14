@@ -10,6 +10,7 @@
 #include "ShaderCache.h"
 #include "ShaderYamlIncludeResolver.h"
 #include "RHI/Shader.h"
+#include "RHI/Cubemap.h"
 #include "GraphicsDriver/Vulkan/VulkanShaderModule.h"
 #include "Core/Utils.h"
 #include <cctype>
@@ -189,6 +190,8 @@ std::string GenerateConstantsLibrary(uint32_t version)
 	stream << "\n" << "// GPU Culling" << "\n";
 	stream << "#define GPU_CULLING_GROUP_SIZE " << RHI::Renderer::GPUCullingGroupSize << "\n";
 
+	stream << "\n" << "// Environment filtering" << "\n";
+	stream << "#define ENVIRONMENT_GROUP_SIZE " << RHI::EnvironmentGroupSize << "\n";
 
 	stream << "\n" << "// Shadows" << "\n";
 	stream << "#define MAX_SHADOWS_IN_VIEW " << LightingECS::MaxShadowsInView << "\n";

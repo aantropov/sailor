@@ -599,6 +599,16 @@ function observeGpu(channel) {
     });
     if (channel === 0)
     {
+        observe(GPUDevice, "createBindGroup", (device, _, group) => {
+            for (const entry of group.entries)
+            {
+                const texture = views.get(entry.resource);
+                if (texture?.label === "g_brdfSampler")
+                {
+                    window.brdf = { device, texture };
+                }
+            }
+        });
         // Emulate an adapter that can only draw nonzero firstInstance directly.
         const request = GPUAdapter.prototype.requestDevice;
         GPUAdapter.prototype.requestDevice = function (options = {}) {
@@ -975,6 +985,27 @@ async function verify(browser, directory, channel) {
             assert.equal(await page.evaluate(() => Boolean(window.usedIndirect) ||
                 [...window.pipelines].some(name => name.startsWith("ComputeMeshCulling.shader"))), false);
             assert.deepEqual(await sizes(), [[1280, 720], [960, 540], [960, 540]]);
+            // Every view angle and roughness must have a positive, finite DFG scale.
+            const missing = await page.evaluate(async () => {
+                const { device, texture } = window.brdf;
+                const { width, height } = texture;
+                const bytesPerRow = width * 8;
+                const buffer = device.createBuffer({ size: height * bytesPerRow,
+                    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+                const encoder = device.createCommandEncoder();
+                encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow }, { width, height });
+                device.queue.submit([encoder.finish()]);
+                await buffer.mapAsync(GPUMapMode.READ);
+                const half = new Uint16Array(buffer.getMappedRange());
+                let count = 0;
+                for (let i = 0; i < half.length; i += 4)
+                {
+                    if (half[i] === 0 || half[i] >= 0x7c00) ++count;
+                }
+                buffer.destroy();
+                return count;
+            });
+            assert.equal(missing, 0, "Invalid or unwritten BRDF texels");
         }
         await page.setViewportSize({ width: 420, height: 520 });
         await page.waitForFunction(() => document.querySelector("canvas").height === 520 * devicePixelRatio);

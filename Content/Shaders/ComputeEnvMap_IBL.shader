@@ -73,7 +73,7 @@ glslCompute: |
     return S * v.x + T * v.y + N * v.z;
   }
   
-  layout(local_size_x=32, local_size_y=32, local_size_z=1) in;
+  layout(local_size_x=ENVIRONMENT_GROUP_SIZE, local_size_y=ENVIRONMENT_GROUP_SIZE) in;
   void main(void)
   {
     // Make sure we won't write past output when computing higher mipmap levels.

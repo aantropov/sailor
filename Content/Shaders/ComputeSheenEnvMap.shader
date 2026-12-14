@@ -66,7 +66,7 @@ glslCompute: |
       normal * value.z;
   }
 
-  layout(local_size_x=16, local_size_y=16, local_size_z=1) in;
+  layout(local_size_x=ENVIRONMENT_GROUP_SIZE, local_size_y=ENVIRONMENT_GROUP_SIZE) in;
   void main(void)
   {
     ivec2 outputSize = imageSize(sheenEnvMap[pushConstants.level]);

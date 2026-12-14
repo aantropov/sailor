@@ -51,7 +51,7 @@ glslCompute: |
       return normalize(ret);
   }
   
-  layout(local_size_x=32, local_size_y=32, local_size_z=1) in;
+  layout(local_size_x=ENVIRONMENT_GROUP_SIZE, local_size_y=ENVIRONMENT_GROUP_SIZE) in;
   void main(void)
   {
     if(any(greaterThanEqual(gl_GlobalInvocationID.xy, uvec2(imageSize(dst)))))

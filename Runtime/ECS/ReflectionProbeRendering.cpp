@@ -2,6 +2,7 @@
 #include "AssetRegistry/AssetRegistry.h"
 #include "AssetRegistry/Shader/ShaderCompiler.h"
 #include "RHI/CommandList.h"
+#include "RHI/Cubemap.h"
 #include "RHI/Renderer.h"
 #include "RHI/Shader.h"
 #include "RHI/Texture.h"
@@ -347,8 +348,7 @@ bool ReflectionProbeRenderState::StartFiltering(Work& work)
 				float m_roughness;
 			};
 			const PushConstants push{ 0, float(level) / float(levels - 1u) };
-			const uint32_t groupSize = isSheen ? 16u : 32u;
-			const uint32_t groups = (std::max)(1u, ((size >> level) + groupSize - 1u) / groupSize);
+			const uint32_t groups = EnvironmentGroupCount(size >> level);
 			const uint32_t before = command->GetNumRecordedCommands();
 			commands->Dispatch(command, (isSheen ? m_sheenShader : m_specularShader)->GetComputeShaderRHI(),
 				groups, groups, 6u, { bindings }, &push, sizeof(push));
