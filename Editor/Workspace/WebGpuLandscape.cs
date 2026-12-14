@@ -23,14 +23,15 @@ internal sealed partial class WebGpuAssets
         var record = new Map { { "owner", owner }, { "material", Number(material) } };
         if (Reference(properties, "heightmapTexture") is { } height)
         {
-            record.Add("height", LandscapeMap(height));
+            IncludeCpuTexture(height);
         }
-        var masks = new Sequence();
         foreach (var mask in Items(properties, "materialMasks").Take(4))
         {
-            masks.Add(AssetId(mask, "materialMasks") is { } texture ? LandscapeMap(texture) : new Map());
+            if (AssetId(mask, "materialMasks") is { } texture)
+            {
+                IncludeCpuTexture(texture);
+            }
         }
-        record.Add("masks", masks);
         if (Reference(properties, "vegetation") is { } vegetation)
         {
             var path = Resolve(vegetation, "LandscapeVegetation").Path;
@@ -55,13 +56,5 @@ internal sealed partial class WebGpuAssets
         }
         record.Add("sources", sources);
         _landscapes.Add(record);
-    }
-
-    Map LandscapeMap(Guid id)
-    {
-        var asset = Resolve(id, "Texture");
-        string format = Text(asset.Metadata, "format");
-        bool high = format.StartsWith("R16", StringComparison.Ordinal) || format.Contains("SFLOAT", StringComparison.Ordinal);
-        return new Map { { "path", IncludeFile(ContentPath(asset.Path), asset.Path) }, { "float", high ? "true" : "false" } };
     }
 }

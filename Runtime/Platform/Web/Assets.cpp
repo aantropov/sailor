@@ -8,7 +8,6 @@
 #include "Platform/Web/Package.h"
 #include "AssetRegistry/Material/MaterialImporter.h"
 #include "AssetRegistry/Texture/RenderTextureDescriptor.h"
-#include "AssetRegistry/Texture/TextureDecode.h"
 #include "AssetRegistry/Texture/TextureStreamingInternal.h"
 #include "Math/Math.h"
 #include "RHI/Material.h"
@@ -159,7 +158,7 @@ void PackagedTexture::Upload()
 	{
 		m_rhiTexture = RHI::Renderer::GetDriver()->CreateRenderTarget({ m_width, m_height }, 1, m_targetFormat);
 	}
-	else if (HasCpuData())
+	else if (m_panorama)
 	{
 		const auto& bytes = GetDecodedData();
 		const auto* rgba = reinterpret_cast<const float*>(bytes.GetData());
@@ -351,17 +350,26 @@ Tasks::TaskPtr<TexturePtr> TextureImporter::LoadTexture(FileId uid, TexturePtr& 
 			texture->m_width = descriptor.m_width;
 			texture->m_height = descriptor.m_height;
 		}
-		else if (type == "panorama")
+		else
 		{
-			TVector<uint8_t> bytes, rgba;
-			if (!App::GetSubmodule<AssetRegistry>()->ReadContentBinary(record["path"].as<std::string>(), bytes) ||
-				bytes.IsEmpty() || bytes.Num() > INT32_MAX ||
-				!DecodeTextureBytes(bytes.GetData(), static_cast<int>(bytes.Num()), true, rgba, texture->m_width, texture->m_height) ||
-				texture->m_width != texture->m_height * 2)
+			const auto* info = App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr<TextureAssetInfoPtr>(uid);
+			texture->m_panorama = type == "panorama";
+			if (texture->m_panorama || info->ShouldKeepCpuBuffers())
 			{
-				throw std::runtime_error("Expected a 2:1 reflection panorama for " + uid.ToString());
+				auto& request = texture->m_cpuSource;
+				ByteCode pixels;
+				if (!CaptureCpuDecodeRequest(*info, request))
+				{
+					throw std::runtime_error("Missing CPU texture " + uid.ToString());
+				}
+				request.m_bDecodeAsFloat |= texture->m_panorama;
+				if (!DecodeTextureCpu(request, pixels, texture->m_width, texture->m_height, texture->m_mipLevels) ||
+					(texture->m_panorama && texture->m_width != texture->m_height * 2))
+				{
+					throw std::runtime_error("Invalid CPU texture " + uid.ToString());
+				}
+				texture->SetDecodedData(std::move(pixels));
 			}
-			texture->SetDecodedData(std::move(rgba));
 		}
 		if (source.m_deviceReady)
 		{
@@ -369,7 +377,7 @@ Tasks::TaskPtr<TexturePtr> TextureImporter::LoadTexture(FileId uid, TexturePtr& 
 		}
 		return texture;
 	});
-	if (!bMaterial && out)
+	if (out && (!bMaterial || out->HasCpuData()))
 	{
 		// Direct consumers keep the full image even if a material requested a preview first.
 		out.DynamicCast<PackagedTexture>()->m_direct = true;
@@ -508,12 +516,4 @@ bool AssetRegistry::ResolveContentFile(std::string_view path, AssetReadLocation&
 	location.m_physicalPath = "/Content" / relative;
 	location.m_virtualPath = path;
 	return std::filesystem::is_regular_file(location.m_physicalPath);
-}
-
-bool TextureImporter::CaptureCpuDecodeRequest(const TextureAssetInfo& asset, CpuDecodeRequest& request)
-{
-	request.m_fileId = asset.GetFileId();
-	request.m_filepath = asset.GetVirtualAssetFilepath();
-	request.m_bGenerateMips = asset.ShouldGenerateMips();
-	return bool(request.m_fileId);
 }

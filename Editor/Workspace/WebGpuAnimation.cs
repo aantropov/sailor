@@ -33,12 +33,17 @@ internal sealed partial class WebGpuAssets
 
     // Skins and clips use the same glTF source and sidecar indices as the native importers.
     // External buffers keep their glTF-relative paths. Embedded buffers are already in the source.
-    void IncludeGltf(string path, JsonElement root)
+    void IncludeGltf(string path, JsonElement root, bool includeImages = false)
     {
         IncludeFile(ContentPath(path), path);
-        foreach (var buffer in root.GetProperty("buffers").EnumerateArray())
+        IEnumerable<JsonElement> sources = root.GetProperty("buffers").EnumerateArray();
+        if (includeImages && root.TryGetProperty("images", out var images))
         {
-            if (!buffer.TryGetProperty("uri", out var value) || value.GetString() is not { } uri ||
+            sources = sources.Concat(images.EnumerateArray());
+        }
+        foreach (var item in sources)
+        {
+            if (!item.TryGetProperty("uri", out var value) || value.GetString() is not { } uri ||
                 uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
             {
                 continue;

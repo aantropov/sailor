@@ -203,6 +203,11 @@ function publishProbes(scene, original) {
     return output;
 }
 
+// Same 16-bit samples as TextureImporterCommandTests, differing only in the low byte.
+const linearHeights = Buffer.from(
+    "89504e470d0a1a0a0000000d494844520000000200000001100000000081d9fc15000000" +
+    "0d49444154789c636c6060600400020b0083877ae0550000000049454e44ae426082", "hex");
+
 function publishStreaming(scene) {
     const content = join(workspace, "Content");
     const world = parse(readFileSync(scene, "utf8"));
@@ -247,7 +252,16 @@ function publishStreaming(scene) {
     write("chunks.yaml", stringify({ version: 1, fullDistance: 10, proxySwitchDistance: 20, proxyDistance: 30,
         hysteresis: 2, maxConcurrentLoads: 1, maxPublicationsPerFrame: 1, chunks: [chunk] }));
     writeFileSync(scene, stringify({ name: "Stream", prefabs: [camera] }));
+    // Keep an authored CPU image alive even though a material also samples it.
+    write("Retained.png", linearHeights);
+    write("Retained.png.asset", stringify({ assetInfoType: "Sailor::TextureAssetInfo", fileId: id(4),
+        filename: "Retained.png", bShouldKeepCpuBuffers: true, format: "R32G32B32A32_SFLOAT" }));
+    const path = join(content, "Probe.mat"), saved = readFileSync(path);
+    const probe = parse(saved.toString());
+    probe.samplers.detailSampler = id(4);
+    writeFileSync(path, stringify(probe));
     const site = publish("stream");
+    writeFileSync(path, saved);
     assert.equal(readFileSync(join(site, "geometry.bin")).length, 0);
     write("full.world", readFileSync(join(content, "full.world"), "utf8").replace("Static", "Dynamic"));
     publish("dynamic-chunk", /only static objects/);
@@ -372,13 +386,19 @@ function publishAnimated(scene) {
             instanceId: "5D5D86376D9458238088D8CF80BA0E61_" + away,
             lightType: "Spot", radius: 100, cutOff: [10,20], shadowType: "PCF" } }]
     });
+    const heightId = "11929C18-DFDD-40A0-BDD8-50F05412345C";
+    writeFileSync(join(content, "LinearHeight.png"), linearHeights);
+    writeFileSync(join(content, "LinearHeight.png.asset"), stringify({
+        assetInfoType: "Sailor::TextureAssetInfo", filename: "LinearHeight.png",
+        fileId: heightId, format: "R32G32B32A32_SFLOAT"
+    }));
     const terrainId = "45AB6AB755A55258BFFD";
     world.prefabs.push({
         gameObjects: [{ ...world.prefabs[0].gameObjects[0], instanceId: terrainId, name: "Terrain", position: [0,-2,0,1] }],
         components: [{ typename: "Sailor::LandscapeComponent", overrideProperties: {
             instanceId: "4D5D86376D9458238088D8CF80BA0E61_" + terrainId,
             chunksX: 2, chunksZ: 2, chunkSize: 4, chunkResolution: 8, heightScale: .25, lodDistances: [4,8],
-            heightmapTexture: "D6731B68-EFC1-43F7-AD03-AF253166BAD2",
+            heightmapTexture: heightId,
             materialMasks: ["D6731B68-EFC1-43F7-AD03-AF253166BAD2"],
             layerTextures: ["D6731B68-EFC1-43F7-AD03-AF253166BAD2"]
         } }]
@@ -545,6 +565,8 @@ async function pointerCoordinates(page) {
 // Observe actual RHI commands. EmDawn passes byte ranges of the Wasm heap.
 function observeGpu(channel) {
     const views = new WeakMap(), meshes = new Set(), landscape = new WeakSet();
+    const vertexHeights = new WeakMap();
+    window.heightSamples = [];
     window.framesUploaded = window.chunks = 0;
     window.resident = [];
     window.passes = [];
@@ -620,6 +642,7 @@ function observeGpu(channel) {
         if (buffer.label === "Landscape" && !landscape.has(buffer))
         {
             landscape.add(buffer);
+            window.heightSamples.push(...vertexHeights.get(buffer));
             ++window.chunks;
         }
     });
@@ -649,6 +672,11 @@ function observeGpu(channel) {
         const bytes = count === undefined ? source.byteLength - start * unit : count * unit;
         const address = (source.byteOffset ?? 0) + start * unit;
         const data = new Float32Array(source.buffer ?? source, address, bytes / 4);
+        if (channel === "animation" && buffer.usage & GPUBufferUsage.VERTEX && offset === 0)
+        {
+            // The first row of each terrain buffer spans 8 quads in the shared UV/P3/N3/T3/B3/C4 format.
+            vertexHeights.set(buffer, [data[3], data[8 * 18 + 3]]);
+        }
         const words = new Uint32Array(data.buffer, address, data.length);
         if (buffer.label === "frameData" && data.length >= 54 && offset === 0)
         {
@@ -771,6 +799,11 @@ async function verifyMipBudget(page, directory, address) {
     const transitions = await page.evaluate(() => window.boundMips);
     assert.deepEqual(transitions.at(-1), [256, 256]);
     assert.ok(transitions.every(pair => pair.every(width => width >= 64)));
+    await page.keyboard.down("t");
+    await page.waitForFunction(() => window.boundMips.at(-1).includes(512));
+    await page.keyboard.up("t");
+    assert.equal(requested.filter(size => size === 512).length, 1);
+    assert.ok((await page.evaluate(() => window.boundMips)).every(pair => Math.min(...pair) >= 64));
     delete catalog.graphics.textureStreamingHysteresisMiB;
     requested.length = 0;
     await page.reload();
@@ -784,7 +817,7 @@ async function verifyMipBudget(page, directory, address) {
     await page.reload();
     await page.waitForFunction(() => window.boundMips?.some(pair => Math.min(...pair) === 512));
     assert.ok(await page.evaluate(() => Math.max(...window.sceneSize) < 256));
-    console.log("Verified delayed mip previews, the 2 MiB budget with and without hysteresis, and full detail on a clipped surface.");
+    console.log("Verified delayed mip previews, direct promotion, the 2 MiB budget with and without hysteresis, and full detail on a clipped surface.");
 }
 
 async function verify(browser, directory, channel) {
@@ -838,6 +871,10 @@ async function verify(browser, directory, channel) {
                 window.samples.depth, window.samples.opaque]);
             // The shared shadow table reserves five directional slots even with four active cascades.
             assert.deepEqual(result, [0, 24, 0, 4, true, true, 4, 4]);
+            const samples = await page.evaluate(() => window.heightSamples);
+            const height = v => (Math.fround(v / 65535) * 2 - 1) * .25;
+            assert.equal(Math.min(...samples), height(32768));
+            assert.equal(Math.max(...samples), height(32769));
             // Opaque depth has CPU arguments. Only GPU-culled draws need an indirect buffer.
             const { directDepth, indirect, supported, culling } = await page.evaluate(() => ({
                 directDepth: window.directDepth, indirect: Boolean(window.usedIndirect), supported: window.canDrawIndirect,

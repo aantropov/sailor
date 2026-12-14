@@ -103,6 +103,41 @@ public sealed class WebGpuBuildTests : IDisposable
     }
 
     [Fact]
+    public void LandscapeMapsUseTextureMetadataAndMountTheSourceByFileId()
+    {
+        var engine = PrepareProbe();
+        const string height = "11929c18-dfdd-40a0-bdd8-50f05412345c";
+        const string mask = "d6731b68-efc1-43f7-ad03-af253166bad2";
+        var source = Path.Combine(Content, "Heights.png");
+        File.Copy(Path.Combine(engine, "Textures", "DitherPattern.png"), source);
+        File.WriteAllText(source + ".asset", $"""
+            assetInfoType: Sailor::TextureAssetInfo
+            filename: Heights.png
+            fileId: {height}
+            format: R32G32B32A32_SFLOAT
+            """);
+        var scene = Path.Combine(Content, "Probe.world");
+        var world = File.ReadAllText(scene).Replace("WebProbe::Spinner", "Sailor::LandscapeComponent");
+        File.WriteAllText(scene, world.TrimEnd() + $"\n      heightmapTexture: {height}\n      materialMasks: [{mask}]\n");
+
+        Export(engine);
+
+        var landscape = ReadWorld()["prefabs"][1]["components"][1]["overrideProperties"];
+        Assert.Equal(height, landscape["heightmapTexture"].ToString());
+        Assert.Equal(mask, landscape["materialMasks"][0].ToString());
+        var catalog = ReadCatalog();
+        var entry = (YamlMappingNode)catalog["landscapes"][0];
+        Assert.False(entry.Children.ContainsKey("height"));
+        Assert.False(entry.Children.ContainsKey("masks"));
+        Assert.Equal("R32G32B32A32_SFLOAT", catalog["assets"][height]["metadata"]["format"].ToString());
+        using var game = JsonDocument.Parse(File.ReadAllText(Path.Combine(Output, "game.json")));
+        var files = game.RootElement.GetProperty("files");
+        string Mounted(string id) => files.GetProperty(catalog["assets"][id]["path"].ToString()).GetString()!;
+        Assert.Equal(File.ReadAllBytes(source), File.ReadAllBytes(Path.Combine(Output, Mounted(height))));
+        Assert.Equal(Mounted(height), Mounted(mask));
+    }
+
+    [Fact]
     public void MaterialOverridesReuseTheGeometryAndAllItsLods()
     {
         var engine = PrepareProbe();

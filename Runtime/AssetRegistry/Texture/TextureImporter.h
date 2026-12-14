@@ -66,6 +66,7 @@ namespace Sailor
 			bool m_bGenerateMips = false;
 			TMap<std::string, FileRevision> m_sourceRevisions;
 
+			SAILOR_API bool IsCurrent() const;
 			bool operator==(const CpuDecodeRequest&) const = default;
 		};
 
@@ -176,7 +177,7 @@ namespace Sailor
 		bool UpdateTextureSamplerBinding(RHI::RHITexturePtr texture, uint32_t index);
 		bool UpdateTextureSamplerBindingLocked(RHI::RHITexturePtr texture, uint32_t index);
 		SAILOR_API bool IsTextureLoaded(FileId uid) const;
-		SAILOR_API static bool ImportTexture(FileId uid, ByteCode& decodedData, int32_t& width, int32_t& height, uint32_t& mipLevels);
+		static CpuDecodeRequest DescribeCpuTexture(const TextureAssetInfo& assetInfo);
 		static bool ImportTexture(const CpuDecodeRequest& request, ByteCode& decodedData,
 			int32_t& width, int32_t& height, uint32_t& mipLevels);
 

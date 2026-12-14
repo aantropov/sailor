@@ -12,6 +12,7 @@ namespace Sailor::Web
 		using Texture::Texture;
 		void Upload();
 		bool m_direct = false;
+		bool m_panorama = false;
 		RHI::ETextureFormat m_targetFormat = RHI::ETextureFormat::UNDEFINED;
 		void SetResident(const RHI::RHITexturePtr& texture, const TextureStreaming::State& state, bool mips, bool streamed)
 		{

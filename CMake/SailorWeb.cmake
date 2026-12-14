@@ -33,6 +33,7 @@ add_library(SailorWebRuntime STATIC
   Runtime/AssetRegistry/Shader/ShaderAssetInfo.cpp
   Runtime/AssetRegistry/Texture/TextureAssetInfo.cpp
   Runtime/AssetRegistry/Texture/TextureSamplers.cpp
+  Runtime/AssetRegistry/Texture/TextureSource.cpp
   Runtime/AssetRegistry/Texture/TextureStreaming.cpp
   Runtime/AssetRegistry/FileId.cpp
   Runtime/AssetRegistry/Prefab/PrefabImporter.cpp
@@ -48,6 +49,7 @@ add_library(SailorWebRuntime STATIC
   Runtime/Components/CollisionShapeComponent.cpp
   Runtime/Components/RigidBodyComponent.cpp
   Runtime/Components/BuoyancyComponent.cpp
+  Runtime/Core/FileRevision.cpp
   Runtime/Core/Reflection.cpp
   Runtime/Core/ReflectionMetadata.cpp
   Runtime/Core/StringHash.cpp
@@ -121,12 +123,8 @@ add_library(SailorWebRuntime STATIC
   Runtime/GlobalIllumination/RuntimeGIProbesSettings.cpp
   Runtime/Workspace/WorkspacePathEncoding.cpp
 )
-# SetImagesAsIs still uses TinyGLTF's image callback for embedded GLB images.
-# External textures are fetched independently by the WebGPU texture streamer.
-set_source_files_properties(Runtime/AssetRegistry/Model/GltfModelLoader.cpp PROPERTIES
-  COMPILE_DEFINITIONS "TINYGLTF_NO_STB_IMAGE_WRITE;TINYGLTF_NO_EXTERNAL_IMAGE")
 target_compile_features(SailorWebRuntime PUBLIC cxx_std_20)
-target_compile_definitions(SailorWebRuntime PUBLIC SAILOR_WEBGPU SAILOR_ENGINE_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(SailorWebRuntime PUBLIC SAILOR_WEBGPU TINYGLTF_NO_STB_IMAGE_WRITE SAILOR_ENGINE_VERSION="${PROJECT_VERSION}")
 target_include_directories(SailorWebRuntime PUBLIC Runtime External "${CMAKE_BINARY_DIR}/include")
 target_compile_options(SailorWebRuntime PUBLIC --use-port=emdawnwebgpu -fwasm-exceptions -include type_traits)
 target_link_libraries(SailorWebRuntime PUBLIC glm::glm imgui::imgui magic_enum::magic_enum yaml-cpp::yaml-cpp

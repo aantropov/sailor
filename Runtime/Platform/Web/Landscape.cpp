@@ -4,9 +4,7 @@
 #include "Engine/GameObject.h"
 #include "Settings/GraphicsSettings.h"
 
-#define STB_IMAGE_IMPLEMENTATION
-#define STBI_NO_STDIO
-#include "AssetRegistry/Texture/TextureDecode.h"
+#include "AssetRegistry/Texture/TextureImporter.h"
 #include <algorithm>
 #include <cstring>
 #include <stdexcept>
@@ -47,28 +45,25 @@ namespace
 void LandscapeECS::Configure(size_t index, const YAML::Node& record)
 {
 	auto* registry = App::GetSubmodule<AssetRegistry>();
-	auto texture = [&](const YAML::Node& item)
+	auto texture = [](FileId id)
 	{
-		LandscapeCpuTexture result;
-		if (item && item["path"])
+		if (!id)
 		{
-			TVector<uint8_t> bytes;
-			result.m_bFloat = item["float"].as<bool>();
-			auto pixels = TSharedPtr<TextureImporter::ByteCode>::Make();
-			if (!registry->ReadContentBinary(item["path"].as<std::string>(), bytes) || bytes.IsEmpty() || bytes.Num() > INT32_MAX ||
-				!DecodeTextureBytes(bytes.GetData(), static_cast<int>(bytes.Num()), result.m_bFloat, *pixels, result.m_width, result.m_height))
-			{
-				throw std::runtime_error("Invalid landscape texture.");
-			}
-			result.m_pixels = pixels;
+			return LandscapeCpuTexture{};
 		}
-		return result;
+		auto load = App::GetSubmodule<TextureImporter>()->LoadCpuTexture(id);
+		if (!load || !load->GetResult().m_pixels)
+		{
+			throw std::runtime_error("Cannot load landscape map " + id.ToString());
+		}
+		return LandscapeCpuTexture(load->GetResult());
 	};
 	m_terrain.Resize(m_components.Num());
 	auto& terrain = m_terrain[index];
+	auto& data = m_components[index];
 	terrain.material = record["material"].as<uint32_t>();
-	terrain.height = texture(record["height"]);
-	for (const auto& mask : record["masks"])
+	terrain.height = texture(data.m_heightmapTexture);
+	for (const auto& mask : data.m_materialMasks)
 	{
 		terrain.masks.Add(texture(mask));
 	}
@@ -76,7 +71,6 @@ void LandscapeECS::Configure(size_t index, const YAML::Node& record)
 	{
 		terrain.sources.Add(source.as<uint32_t>());
 	}
-	auto& data = m_components[index];
 	if (record["vegetation"])
 	{
 		TVector<uint8_t> vegetation;

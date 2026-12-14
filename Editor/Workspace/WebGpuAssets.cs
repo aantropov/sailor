@@ -465,11 +465,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
                 _hasReflectionProbes = true;
                 if (Reference(properties, "reflectionMap") is { } panorama)
                 {
-                    if (!_package.Children.ContainsKey(panorama.ToString()))
-                    {
-                        var asset = Resolve(panorama, "Texture");
-                        _package.Add(panorama.ToString(), SourceAsset("panorama", asset));
-                    }
+                    IncludeCpuTexture(panorama, true);
                     NormalizeReference(properties, "reflectionMap");
                 }
                 return true;
@@ -895,6 +891,22 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         _package.Add(id.ToString(), entry);
     }
 
+    void IncludeCpuTexture(Guid id, bool panorama = false)
+    {
+        var asset = Resolve(id, "Texture");
+        if (Integer(asset.Metadata, "glbTextureIndex", -1) >= 0 &&
+            asset.Path.EndsWith(".gltf", StringComparison.OrdinalIgnoreCase))
+        {
+            using var source = WorldChunkGeometry.OpenGltf(asset.Path, out _);
+            IncludeGltf(asset.Path, source.RootElement, includeImages: true);
+        }
+        IncludeFile(ContentPath(asset.Path), asset.Path);
+        if (panorama || !_package.Children.ContainsKey(id.ToString()))
+        {
+            _package.Children[id.ToString()] = CatalogAsset(panorama ? "panorama" : "texture", asset);
+        }
+    }
+
     Texture ReadTexture(Guid id)
     {
         var asset = Resolve(id, "Texture");
@@ -903,7 +915,11 @@ internal sealed partial class WebGpuAssets(string output, string content, string
             AddTarget(id);
             return new(ContentPath(asset.Path), false, false, false, false, true, id);
         }
-        if (!_package.Children.ContainsKey(id.ToString()))
+        if (Bool(asset.Metadata, "bShouldKeepCpuBuffers", false))
+        {
+            IncludeCpuTexture(id);
+        }
+        else if (!_package.Children.ContainsKey(id.ToString()))
         {
             _package.Add(id.ToString(), CatalogAsset("texture", asset));
         }

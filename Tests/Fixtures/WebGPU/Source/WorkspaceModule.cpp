@@ -27,6 +27,26 @@ namespace WebProbe
 		{
 			auto* registry = App::GetSubmodule<AssetRegistry>();
 			auto* importer = App::GetSubmodule<ModelImporter>();
+			const auto retained = registry->GetOrLoadFile("Content/Retained.png");
+			auto* textures = App::GetSubmodule<TextureImporter>();
+			TexturePtr image;
+			if (!textures->LoadTexture(retained, image, true) || !image || !image->HasCpuData())
+			{
+				throw std::runtime_error("Material image lost its CPU data");
+			}
+			const auto snapshots = textures->CaptureCpuTextures({ image });
+			const auto& snapshot = snapshots->GetResult()[0];
+			if (snapshot.m_width != 2 || snapshot.m_height != 1 || snapshot.m_source.m_fileId != retained ||
+				!snapshot.m_source.IsCurrent() || !snapshot.m_pixels || snapshot.m_pixels->Num() != 8 * sizeof(float))
+			{
+				throw std::runtime_error("Incomplete CPU texture snapshot");
+			}
+			const auto* rgba = reinterpret_cast<const float*>(snapshot.m_pixels->GetData());
+			if (rgba[0] != 32768.0f / 65535.0f || rgba[4] != 32769.0f / 65535.0f)
+			{
+				throw std::runtime_error("CPU height samples lost precision");
+			}
+
 			const auto id = registry->GetOrLoadFile("Content/Runtime.gltf");
 			auto model = registry->LoadAssetFromFile<Model>(id);
 			ModelPtr async;
@@ -124,6 +144,14 @@ namespace WebProbe
 			if (!m_texture || !m_texture->IsReady())
 			{
 				throw std::runtime_error("Texture requested during BeginPlay never became resident");
+			}
+			if (GetWorld()->GetInput().IsKeyDown('T'))
+			{
+				TexturePtr direct;
+				if (!importer->LoadTexture(m_texture->GetFileId(), direct) || direct != m_texture)
+				{
+					throw std::runtime_error("Promoting a material preview changed its identity");
+				}
 			}
 			const auto image = importer->GetTextureSamplerSnapshot(m_texture->GetFileId());
 			const TVector<uint32_t> indices{ 0, image.m_index };
