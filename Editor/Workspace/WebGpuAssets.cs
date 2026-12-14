@@ -255,7 +255,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         Write("scene.world", new Map { { "name", name }, { "prefabs", prefabs } });
         Write("assets.yaml", new Map
         {
-            { "version", "6" }, { "assets", _package }, { "shaders", shaders },
+            { "version", "7" }, { "assets", _package }, { "shaders", shaders },
             { "landscapes", _landscapes },
             { "graphics", new Map { { "defaultQuality", _quality }, { "presets", _presets } } }
         });
@@ -610,8 +610,11 @@ internal sealed partial class WebGpuAssets(string output, string content, string
                     min = Vector3.Min(min, vertex.Position);
                     max = Vector3.Max(max, vertex.Position);
                 }
-                long vertexOffset = target.Position;
-                int vertexStride = WriteVertices(surface, target);
+                // The GPU binds the entire file. Base vertex is measured in whole vertices.
+                int vertexStride = surface.Skin == null ? MeshStride : SkinnedStride;
+                long vertexOffset = (target.Position + vertexStride - 1) / vertexStride * vertexStride;
+                target.Position = vertexOffset;
+                WriteVertices(surface, target, vertexStride);
                 long indexOffset = target.Position;
                 target.Write(MemoryMarshal.AsBytes(surface.Indices.AsSpan()));
                 var center = (min + max) * .5f;
@@ -848,7 +851,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         _jobs.Add(id, new { name, stages, asset, defines, inputs });
     }
 
-    static int WriteVertices(WorldChunkGeometry.Surface surface, Stream target)
+    static void WriteVertices(WorldChunkGeometry.Surface surface, Stream target, int stride)
     {
         // The desktop forward vertex layout requires a tangent frame. Derive it from
         // the same indexed UVs and normals used by the glTF reader.
@@ -876,7 +879,6 @@ internal sealed partial class WebGpuAssets(string output, string content, string
                 bitangent[indices[j]] += b2;
             }
         }
-        int stride = surface.Skin == null ? MeshStride : SkinnedStride;
         var packed = GC.AllocateUninitializedArray<byte>(checked(vertices.Length * stride));
         for (int i = 0; i < vertices.Length; i++)
         {
@@ -908,7 +910,6 @@ internal sealed partial class WebGpuAssets(string output, string content, string
             }
         }
         target.Write(packed);
-        return stride;
     }
 
     Guid FileIdAt(string path) => Reference(Read(Find(path + ".asset")), "fileId") ??

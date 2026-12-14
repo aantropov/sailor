@@ -141,7 +141,11 @@ vertices append four 32-bit joint indices and four weights for a total of
 second CPU vertex array. Before a graphics device exists, the model factory
 already exposes the mesh handles, material slots and bounds.
 The upload fills those same handles and the usual `Model::IsReady()` reports GPU
-readiness. Rebuild and deploy all files together for catalog version 6.
+readiness. Each startup geometry file and each streamed mesh uses one GPU
+buffer for all its vertex, index and LOD ranges. The exporter aligns the start
+of each surface to its own vertex stride. Terrain shares one index buffer
+across the patch LODs. Rebuild and deploy all files together for catalog
+version 7.
 
 ## World and texture streaming
 

@@ -450,6 +450,11 @@ function publishAnimated(scene) {
     const source = game.meshes.findIndex(mesh => mesh.fileId === model.toLowerCase());
     const draw = game.draws.find(draw => draw.source === source);
     assert.equal(draw.vertexStride, 104);
+    for (const surface of game.draws)
+    {
+        assert.equal(surface.vertexOffset % surface.vertexStride, 0);
+        assert.equal(surface.indexOffset % 4, 0);
+    }
     assert.equal(draw.indexOffset - draw.vertexOffset, count * draw.vertexStride);
     const geometry = readFileSync(join(site, "geometry.bin"));
     for (let i = draw.vertexOffset; i < draw.indexOffset; i += draw.vertexStride)

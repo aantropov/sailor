@@ -27,6 +27,15 @@ namespace
 	static_assert(sizeof(VertexP3N3T3B3UV2C4) == 72 && offsetof(VertexP3N3T3B3UV2C4, m_position) == 8);
 	static_assert(sizeof(VertexP3N3T3B3UV2C4I4W4) == 104 && offsetof(VertexP3N3T3B3UV2C4I4W4, m_position) == 8);
 
+	// Each file has a single lifetime. Use its byte ranges directly for all draws and LODs.
+	RHIBufferPtr UploadGeometry(const uint8_t* bytes, size_t size, const std::string& label)
+	{
+		auto& driver = Renderer::GetDriver();
+		auto storage = driver->CreateBuffer_Immediate(bytes, size, VertexBuffer_Bit | IndexBuffer_Bit);
+		driver->SetDebugName(storage, label);
+		return storage;
+	}
+
 	const std::string& Text(const Json& object, const char* key)
 	{
 		return object.at(key).get_ref<const std::string&>();
@@ -230,29 +239,29 @@ RHIMeshPtr& Package::Draw::GetMesh()
 	return mesh;
 }
 
-void Package::Draw::Upload(const void* vertices, size_t vertexBytes, const void* indices, size_t indexBytes)
+void Package::Draw::Bind(const RHIBufferPtr& vertices, const RHIBufferPtr& indices)
 {
 	auto& driver = Renderer::GetDriver();
-	auto vertexBuffer = driver->CreateBuffer_Immediate(vertices, vertexBytes, VertexBuffer_Bit);
+	const size_t indexBytes = indices->GetSize();
 	const auto description = vertexStride == sizeof(VertexP3N3T3B3UV2C4I4W4) ?
 		driver->GetOrAddVertexDescription<VertexP3N3T3B3UV2C4I4W4>() : driver->GetOrAddVertexDescription<VertexP3N3T3B3UV2C4>();
 	auto& base = GetMesh();
 	for (size_t i = 0; i < lods.Num(); ++i)
 	{
 		const auto range = lods[i];
-		if (range.x > indexBytes || !range.y || range.y > (indexBytes - range.x) / sizeof(uint32_t))
+		if (range.x % sizeof(uint32_t) || range.x > indexBytes || !range.y || range.y > (indexBytes - range.x) / sizeof(uint32_t))
 		{
 			throw std::runtime_error("Invalid packaged index range.");
 		}
 		auto lod = i == 0 ? base : RHIMeshPtr::Make();
 		lod->m_bounds = bounds;
 		lod->m_materialIndex = slot;
-		lod->m_vertexBuffer = vertexBuffer;
+		lod->m_vertexBuffer = vertices;
 		lod->m_vertexDescription = description;
 		lod->m_indexCount = range.y;
-		lod->m_firstIndex = lod->m_vertexOffset = 0;
-		lod->m_indexBuffer = i && range == lods[0] ? base->m_indexBuffer :
-			driver->CreateBuffer_Immediate(static_cast<const uint8_t*>(indices) + range.x, range.y * sizeof(uint32_t), IndexBuffer_Bit);
+		lod->m_vertexOffset = vertexOffset / vertexStride;
+		lod->m_indexBuffer = indices;
+		lod->m_firstIndex = range.x / sizeof(uint32_t);
 		if (i)
 		{
 			base->m_lods.Add(lod);
@@ -260,22 +269,18 @@ void Package::Draw::Upload(const void* vertices, size_t vertexBytes, const void*
 	}
 }
 
-void Package::Upload(Geometry& geometry, const uint8_t* bytes, size_t size)
+void Package::Geometry::Bind(const RHIBufferPtr& storage)
 {
-	for (auto& draw : geometry.draws)
+	for (auto& draw : draws)
 	{
-		if (draw.indexOffset >= size)
+		if (!storage || draw.indexOffset >= storage->GetSize())
 		{
 			throw std::runtime_error("Truncated mesh data.");
 		}
-		draw.Upload(bytes + draw.vertexOffset, draw.indexOffset - draw.vertexOffset, bytes, size);
-		if (!geometry.file.empty())
-		{
-			Renderer::GetDriver()->SetDebugName(draw.mesh->m_vertexBuffer, geometry.file);
-		}
+		draw.Bind(storage, storage);
 	}
-	geometry.pending = false;
-	geometry.resident = true;
+	pending = false;
+	resident = true;
 }
 
 void Package::Bind(Model& model, const TerrainMesh* terrain)
@@ -337,7 +342,7 @@ void Package::Prepare(Json manifest)
 		draw.bounds = Math::AABB({ b.at(0), b.at(1), b.at(2) }, { b.at(3), b.at(4), b.at(5) });
 		if (index >= m_geometryCount || !draw.bounds.IsValid() || draw.meshIndex == UINT32_MAX ||
 			(draw.vertexStride != sizeof(VertexP3N3T3B3UV2C4) && draw.vertexStride != sizeof(VertexP3N3T3B3UV2C4I4W4)) ||
-			draw.vertexOffset >= draw.indexOffset || (draw.indexOffset - draw.vertexOffset) % draw.vertexStride)
+			draw.vertexOffset >= draw.indexOffset || draw.vertexOffset % draw.vertexStride || draw.indexOffset % draw.vertexStride)
 		{
 			throw std::runtime_error("Invalid mesh layout.");
 		}
@@ -405,12 +410,13 @@ void Package::Load(const uint8_t* geometry, size_t length, const uint8_t* noise,
 		LoadMaterial(entry, catalog);
 	}
 	m_files.Clear();
+	const auto startup = length ? UploadGeometry(geometry, length, "geometry.bin") : RHIBufferPtr{};
 	for (uint32_t i = 0; i < m_geometryCount; ++i)
 	{
 		auto& mesh = m_geometry[i];
 		if (mesh.file.empty())
 		{
-			Upload(mesh, geometry, length);
+			mesh.Bind(startup);
 			for (auto source : mesh.variants)
 			{
 				Request(source);
@@ -574,7 +580,8 @@ void Package::MeshReady(uint32_t source, const uint8_t* bytes, size_t size)
 	{
 		throw std::runtime_error("Unexpected mesh upload.");
 	}
-	Upload(m_geometry[source], bytes, size);
+	auto& mesh = m_geometry[source];
+	mesh.Bind(UploadGeometry(bytes, size, mesh.file));
 	--m_pending;
 }
 
@@ -602,9 +609,10 @@ void Package::Publish(const Frame& frame)
 		{
 			draw.lods.Add({ chunk.first[level] * sizeof(uint32_t), chunk.counts[level] });
 		}
-		draw.Upload(chunk.vertices.GetData(), chunk.vertices.Num() * sizeof(VertexP3N3T3B3UV2C4),
-			chunk.indices.GetData(), chunk.indices.Num() * sizeof(uint32_t));
-		Renderer::GetDriver()->SetDebugName(draw.mesh->m_vertexBuffer, "Landscape"_h);
+		auto& driver = Renderer::GetDriver();
+		draw.Bind(driver->CreateBuffer_Immediate(chunk.vertices.GetData(), chunk.vertices.Num() * draw.vertexStride, VertexBuffer_Bit),
+			driver->CreateBuffer_Immediate(chunk.indices.GetData(), chunk.indices.Num() * sizeof(uint32_t), IndexBuffer_Bit));
+		driver->SetDebugName(draw.mesh->m_vertexBuffer, "Landscape"_h);
 		mesh.draws.Clear(false);
 		mesh.draws.Add(std::move(draw));
 		mesh.resident = true;

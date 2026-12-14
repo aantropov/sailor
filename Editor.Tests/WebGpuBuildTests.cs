@@ -416,7 +416,7 @@ public sealed class WebGpuBuildTests : IDisposable
     JsonElement GraphSamplers(JsonElement game)
     {
         var catalog = (YamlMappingNode)ReadCatalog();
-        Assert.Equal("6", catalog["version"].ToString());
+        Assert.Equal("7", catalog["version"].ToString());
         Assert.False(catalog.Children.ContainsKey("renderers"));
         var assets = ((YamlMappingNode)catalog["assets"]).Children;
         var graph = assets.Single(entry => entry.Value["path"].ToString() == "DefaultRenderer.renderer");

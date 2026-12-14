@@ -85,7 +85,7 @@ namespace Sailor::Web
 			RHIMeshPtr mesh;
 
 			RHIMeshPtr& GetMesh();
-			void Upload(const void* vertices, size_t vertexBytes, const void* indices, size_t indexBytes);
+			void Bind(const RHIBufferPtr& vertices, const RHIBufferPtr& indices);
 		};
 		struct Geometry
 		{
@@ -99,6 +99,8 @@ namespace Sailor::Web
 			uint32_t used = 0;
 			bool pending = false;
 			bool resident = false;
+
+			void Bind(const RHIBufferPtr& storage);
 		};
 		struct Model
 		{
@@ -119,7 +121,6 @@ namespace Sailor::Web
 		uint32_t RegisterImage(const Json& info, const Json& catalog, bool pinned);
 		void Fetch(uint32_t image, uint32_t level);
 		void LoadMaterial(const Json& material, const Json& catalog);
-		void Upload(Geometry& geometry, const uint8_t* bytes, size_t size);
 		void LoadClouds(const uint8_t* noise, size_t length);
 
 		struct Instance

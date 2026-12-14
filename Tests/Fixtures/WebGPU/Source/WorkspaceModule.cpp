@@ -195,6 +195,19 @@ namespace WebProbe
 			{
 				throw std::runtime_error("The model must expose the uploaded mesh and its source material slot");
 			}
+			const auto& mesh = model->GetMeshes()[0];
+			if (mesh->m_vertexBuffer != mesh->m_indexBuffer || mesh->GetFirstIndex() == 0)
+			{
+				throw std::runtime_error("Cooked geometry should share its vertex and index storage");
+			}
+			for (const auto& lod : mesh->m_lods)
+			{
+				if (lod->m_vertexBuffer != mesh->m_vertexBuffer || lod->m_indexBuffer != mesh->m_indexBuffer ||
+					lod->GetVertexOffset() != mesh->GetVertexOffset() || lod->GetFirstIndex() < mesh->GetFirstIndex())
+				{
+					throw std::runtime_error("Mesh LODs must address their ranges in the same upload");
+				}
+			}
 			auto* importer = App::GetSubmodule<TextureImporter>();
 			if (!m_texture || !m_texture->IsReady())
 			{

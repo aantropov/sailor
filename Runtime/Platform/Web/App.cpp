@@ -280,7 +280,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE int SailorStartPackage(const char* data, size_t 
 	try
 	{
 		const auto manifest = YAML::Load(std::string(catalog, catalogLength));
-		if (manifest["version"].as<uint32_t>(0) != 6)
+		if (manifest["version"].as<uint32_t>(0) != 7)
 		{
 			throw std::runtime_error("Unsupported asset catalog version.");
 		}
