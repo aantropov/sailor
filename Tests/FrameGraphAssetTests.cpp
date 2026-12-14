@@ -17,7 +17,8 @@ namespace Sailor
 	public:
 		static RHI::RHIFrameGraphPtr Build(const FrameGraphImporter& importer, const FrameGraphAssetPtr& asset)
 		{
-			auto instance = importer.BuildFrameGraph(FileId::CreateNewFileId(), asset);
+			auto instance = importer.BuildFrameGraph(FileId::CreateNewFileId(), asset,
+				App::GetActiveGraphicsQuality(), App::GetActiveGraphicsSettings());
 			auto graph = instance->GetRHI();
 			instance.DestroyObject(importer.m_allocator);
 			return graph;

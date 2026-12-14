@@ -35,7 +35,11 @@ namespace WebProbe
 			{
 				auto camera = GetOwner()->GetComponent<CameraComponent>();
 				const auto previous = camera->GetRendererConfig();
+				using Quality = Settings::EGraphicsQualitySelection;
+				App::SetGraphicsQuality(App::GetActiveGraphicsQuality() == Settings::EGraphicsQuality::High ?
+					Quality::Low : Quality::ProjectDefault);
 				camera->SetRendererConfig(m_alternate);
+				camera->ResetMotionHistory();
 				m_alternate = previous;
 			}
 		}

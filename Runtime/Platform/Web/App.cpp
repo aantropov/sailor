@@ -104,7 +104,7 @@ const Settings::GraphicsSettings& App::GetGraphicsSettings()
 
 Settings::EGraphicsQuality App::GetActiveGraphicsQuality()
 {
-	return graphics.m_defaultQuality;
+	return ResolveActiveQuality(graphics.m_defaultQuality);
 }
 
 const Settings::GraphicsQualityProfile& App::GetActiveGraphicsSettings()

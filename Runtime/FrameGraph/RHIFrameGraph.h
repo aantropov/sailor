@@ -29,11 +29,12 @@ namespace Sailor::RHI
 		const uint32_t MaxRecordedCommands = 350;
 		const uint32_t MaxGpuCost = 650;
 
-		SAILOR_API RHIFrameGraph() = default;
+		SAILOR_API RHIFrameGraph();
 		SAILOR_API virtual ~RHIFrameGraph() = default;
 
 		// The importer supplies resident samplers before building the graph.
 		SAILOR_API bool Build(const FrameGraphAsset& asset);
+		SAILOR_API bool UsesMsaa() const;
 		SAILOR_API FrameGraphNodePtr GetGraphNode(StringHash tag);
 		SAILOR_API TVector<FrameGraphNodePtr>& GetGraph() { return m_graph; }
 		SAILOR_API const TVector<FrameGraphNodePtr>& GetGraph() const { return m_graph; }

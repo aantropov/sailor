@@ -1011,7 +1011,7 @@ void DepthPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListP
 
 	if ((drawCompact || drawCustom) && commands->BeginRenderPass(commandList, NoColorAttachments, NoColorAttachments,
 		depthAttachment, depthResolve, glm::vec4(0, 0, depthAttachment->GetExtent().x, depthAttachment->GetExtent().y),
-		glm::ivec2(0, 0), clearDepth == "true", glm::vec4(0.0f), 0.0f, true, true))
+		glm::ivec2(0, 0), clearDepth == "true", glm::vec4(0.0f), 0.0f, frameGraph->UsesMsaa(), true))
 	{
 		const glm::vec2 depthRange(0.0f, 1.0f);
 		if (drawCompact)

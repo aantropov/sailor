@@ -12,6 +12,7 @@
 #include "RHI/RenderDebugView.h"
 #include "Settings/GraphicsSettings.h"
 #include "Workspace/WorkspaceContext.h"
+#include <atomic>
 #include <functional>
 
 namespace Sailor
@@ -72,6 +73,16 @@ namespace Sailor
 		SAILOR_API static Settings::EGraphicsQualitySelection GetSelectedGraphicsQuality();
 		SAILOR_API static const Settings::EditorGraphicsSettings& GetEditorGraphicsSettings();
 		SAILOR_API static Settings::EGraphicsQuality GetActiveGraphicsQuality();
+
+		// Runtime selection leaves the project and editor preferences untouched.
+		static void SetGraphicsQuality(Settings::EGraphicsQualitySelection quality)
+		{
+			if (auto* app = GetInstance())
+			{
+				app->m_runtimeQuality.store(quality, std::memory_order_relaxed);
+			}
+		}
+
 		SAILOR_API static Settings::ERenderStatsMode GetRenderStatsMode();
 		SAILOR_API static bool SetRenderStatsMode(Settings::ERenderStatsMode mode);
 		SAILOR_API static RHI::ESceneViewRenderMode GetEditorRenderMode();
@@ -203,6 +214,14 @@ namespace Sailor
 
 	private:
 		friend class Tests::TaskTestApp;
+
+		static Settings::EGraphicsQuality ResolveActiveQuality(Settings::EGraphicsQuality fallback)
+		{
+			return s_pInstance ? Settings::ResolveQualitySelection(
+				s_pInstance->m_runtimeQuality.load(std::memory_order_relaxed), fallback) : fallback;
+		}
+
+		std::atomic<Settings::EGraphicsQualitySelection> m_runtimeQuality{ Settings::EGraphicsQualitySelection::ProjectDefault };
 
 		SAILOR_API static bool DispatchOnEngineMainThread(std::function<void()> command);
 		static void QueueAssetReloadTaskLocked(Tasks::Scheduler* scheduler);

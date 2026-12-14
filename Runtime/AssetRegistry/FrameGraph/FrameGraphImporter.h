@@ -59,7 +59,8 @@ namespace Sailor
 
 		friend class FrameGraphImporterTestAccess;
 
-		SAILOR_API FrameGraphPtr BuildFrameGraph(const FileId& uid, const FrameGraphAssetPtr& frameGraphAsset) const;
+		SAILOR_API FrameGraphPtr BuildFrameGraph(const FileId& uid, const FrameGraphAssetPtr& frameGraphAsset,
+			Settings::EGraphicsQuality quality, const Settings::GraphicsQualityProfile& profile) const;
 
 		PrepareSamplers m_prepareSamplers;
 		TConcurrentMap<FileId, FrameGraphPtr> m_loadedFrameGraphs{};

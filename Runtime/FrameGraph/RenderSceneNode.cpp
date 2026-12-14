@@ -1296,7 +1296,7 @@ void RenderSceneNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 				resolves.Add(reflectionFallbackResolve);
 			}
 			bRenderPassStarted = commands->BeginRenderPass(commandList, attachments, resolves, depthAttachment, depthResolve, renderArea,
-				glm::ivec2(0), false, glm::vec4(0), 0.0f, !colorSurface || colorSurface->NeedsResolve(), true);
+				glm::ivec2(0), false, glm::vec4(0), 0.0f, colorSurface ? colorSurface->NeedsResolve() : frameGraph->UsesMsaa(), true);
 			return bRenderPassStarted;
 		};
 

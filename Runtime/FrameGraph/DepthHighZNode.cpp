@@ -31,7 +31,7 @@ void DepthHighZNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr
 
 	const size_t numMipBindings = highZRenderTarget->GetMipLevels() - 1;
 	if (!depthSurface && depthAttachment == frameGraph->GetRenderTarget("DepthBuffer"_h) &&
-		App::GetSubmodule<RHI::Renderer>()->GetMsaaSamples() != EMsaaSamples::Samples_1)
+		frameGraph->UsesMsaa())
 	{
 		// Read the attachment written by the depth prepasses, before native resolve
 		// can lose uncovered samples. The device may clamp the requested MSAA count.

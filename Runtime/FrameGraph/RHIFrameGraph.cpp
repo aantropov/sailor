@@ -385,6 +385,19 @@ bool RHIFrameGraph::BindDisabledContactShadows(RHIShaderBindingSetPtr& bindings)
 	return driver->AddBufferToShaderBindings(bindings, m_disabledContactShadows, "contactShadows"_h, 6u).IsValid();
 }
 
+RHIFrameGraph::RHIFrameGraph()
+	: m_cameraQuality(App::GetActiveGraphicsQuality())
+	, m_cameraQualityProfile(App::GetGraphicsSettings().GetProfile(m_cameraQuality))
+{
+}
+
+bool RHIFrameGraph::UsesMsaa() const
+{
+	// The device chooses the supported multisample count. A camera may opt out.
+	return m_cameraQualityProfile.m_msaaSamples > 1u &&
+		App::GetSubmodule<Renderer>()->GetMsaaSamples() != EMsaaSamples::Samples_1;
+}
+
 bool RHIFrameGraph::Build(const FrameGraphAsset& asset)
 {
 	auto* builder = App::GetSubmodule<FrameGraphBuilder>();
@@ -408,35 +421,30 @@ bool RHIFrameGraph::Build(const FrameGraphAsset& asset)
 		const RHI::ETextureClamping clamping = renderTarget.m_second->m_clamping;
 		const RHI::ESamplerReductionMode reduction = renderTarget.m_second->m_reduction;
 
+		auto& driver = Renderer::GetDriver();
+		auto target = driver->CreateRenderTarget(glm::ivec2(renderTarget.m_second->m_width, renderTarget.m_second->m_height),
+			numMips, renderTarget.m_second->m_format, filtration, clamping, defaultUsage, reduction);
+		if (!target)
+		{
+			SAILOR_LOG_ERROR("Cannot initialize frame graph render target '%s'.", renderTarget.m_first.c_str());
+			return false;
+		}
+		SetRenderTarget(name, target);
 		if (renderTarget.m_second->m_bIsSurface)
 		{
-			RHI::RHISurfacePtr rhiSurface = RHI::Renderer::GetDriver()->CreateSurface(glm::vec2(renderTarget.m_second->m_width, renderTarget.m_second->m_height),
-				numMips, renderTarget.m_second->m_format, filtration, clamping, defaultUsage);
-			if (!rhiSurface)
+			auto surface = UsesMsaa() ? driver->CreateSurface(target) : RHISurfacePtr::Make(target, target, false);
+			if (!surface)
 			{
 				SAILOR_LOG_ERROR("Cannot initialize frame graph surface '%s'.", renderTarget.m_first.c_str());
 				return false;
 			}
-
-			SetSurface(name, rhiSurface);
-			SetRenderTarget(name, rhiSurface->GetResolved());
-
-			RHI::Renderer::GetDriver()->SetDebugName(rhiSurface->GetTarget(), renderTarget.m_first + " Target");
-			RHI::Renderer::GetDriver()->SetDebugName(rhiSurface->GetResolved(), renderTarget.m_first + " Resolved");
+			SetSurface(name, surface);
+			driver->SetDebugName(surface->GetTarget(), renderTarget.m_first + " Target");
+			driver->SetDebugName(target, renderTarget.m_first + " Resolved");
 		}
 		else
 		{
-			RHI::RHIRenderTargetPtr rhiRenderTarget = RHI::Renderer::GetDriver()->CreateRenderTarget(glm::vec2(renderTarget.m_second->m_width, renderTarget.m_second->m_height),
-				numMips, renderTarget.m_second->m_format, filtration, clamping, defaultUsage, reduction);
-			if (!rhiRenderTarget)
-			{
-				SAILOR_LOG_ERROR("Cannot initialize frame graph render target '%s'.", renderTarget.m_first.c_str());
-				return false;
-			}
-
-			SetRenderTarget(name, rhiRenderTarget);
-
-			RHI::Renderer::GetDriver()->SetDebugName(rhiRenderTarget, renderTarget.m_first);
+			driver->SetDebugName(target, renderTarget.m_first);
 		}
 	}
 
@@ -701,7 +709,7 @@ bool RHIFrameGraph::HasPresentationIntent() const
 bool RHIFrameGraph::PrepareRenderTargets()
 {
 	SAILOR_PROFILE_FUNCTION();
-	const auto samples = App::GetSubmodule<Renderer>()->GetMsaaSamples();
+	const auto samples = UsesMsaa() ? App::GetSubmodule<Renderer>()->GetMsaaSamples() : EMsaaSamples::Samples_1;
 	bool bindingsChanged = m_boundMsaaSamples != samples || m_boundNodes.Num() != m_graph.Num();
 	for (size_t i = 0; i < m_graph.Num() && !bindingsChanged; ++i)
 	{

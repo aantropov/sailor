@@ -161,9 +161,11 @@ bool FrameGraphImporter::LoadFrameGraph(FileId uid, FrameGraphPtr& outFrameGraph
 	return true;
 }
 
-FrameGraphPtr FrameGraphImporter::BuildFrameGraph(const FileId& uid, const FrameGraphAssetPtr& frameGraphAsset) const
+FrameGraphPtr FrameGraphImporter::BuildFrameGraph(const FileId& uid, const FrameGraphAssetPtr& frameGraphAsset,
+	Settings::EGraphicsQuality quality, const Settings::GraphicsQualityProfile& profile) const
 {
-	RHI::RHIFrameGraphPtr pRhiFrameGraph = RHI::RHIFrameGraphPtr::Make();
+	auto pRhiFrameGraph = RHI::RHIFrameGraphPtr::Make();
+	pRhiFrameGraph->SetCameraQuality(quality, profile);
 
 	// A package may already have resident textures with graph-specific sampling modes.
 	if (m_prepareSamplers)
@@ -208,9 +210,6 @@ FrameGraphPtr FrameGraphImporter::BuildFrameGraph(const FileId& uid, const Frame
 	FrameGraphPtr pFrameGraph = FrameGraphPtr::Make(m_allocator, uid);
 	pFrameGraph->m_frameGraph = pRhiFrameGraph;
 
-	// Default graphs receive active settings
-	pRhiFrameGraph->SetCameraQuality(App::GetActiveGraphicsQuality(), App::GetActiveGraphicsSettings());
-
 	return pFrameGraph;
 }
 
@@ -218,7 +217,8 @@ bool FrameGraphImporter::Instantiate(FileId uid, FrameGraphPtr& outFrameGraph)
 {
 	if (auto pFrameGraphAsset = LoadFrameGraphAsset(uid))
 	{
-		if (FrameGraphPtr pFrameGraph = BuildFrameGraph(uid, pFrameGraphAsset))
+		const auto quality = App::GetActiveGraphicsQuality();
+		if (FrameGraphPtr pFrameGraph = BuildFrameGraph(uid, pFrameGraphAsset, quality, App::GetGraphicsSettings().GetProfile(quality)))
 		{
 			outFrameGraph = pFrameGraph;
 			return true;
@@ -232,11 +232,9 @@ bool FrameGraphImporter::Instantiate(FileId uid, FrameGraphPtr& outFrameGraph, c
 {
 	if (auto pFrameGraphAsset = LoadFrameGraphAsset(uid, &outputExtent, profile.GetResolutionFactor(outputExtent)))
 	{
-		if (FrameGraphPtr pFrameGraph = BuildFrameGraph(uid, pFrameGraphAsset))
+		if (FrameGraphPtr pFrameGraph = BuildFrameGraph(uid, pFrameGraphAsset, quality, profile))
 		{
-			// Override with explicit camera values before publication
 			pFrameGraph->m_frameGraph->SetCameraOutputExtent(outputExtent);
-			pFrameGraph->m_frameGraph->SetCameraQuality(quality, profile);
 			outFrameGraph = pFrameGraph;
 			return true;
 		}

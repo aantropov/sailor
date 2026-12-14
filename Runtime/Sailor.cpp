@@ -99,7 +99,7 @@ const Settings::GraphicsSettings& App::GetGraphicsSettings()
 
 const Settings::GraphicsQualityProfile& App::GetActiveGraphicsSettings()
 {
-	return g_graphicsSettingsState.GetActiveProfile();
+	return GetGraphicsSettings().GetProfile(GetActiveGraphicsQuality());
 }
 
 Settings::EGraphicsQualitySelection App::GetSelectedGraphicsQuality()
@@ -114,7 +114,7 @@ const Settings::EditorGraphicsSettings& App::GetEditorGraphicsSettings()
 
 Settings::EGraphicsQuality App::GetActiveGraphicsQuality()
 {
-	return g_graphicsSettingsState.m_activeQuality;
+	return ResolveActiveQuality(g_graphicsSettingsState.m_activeQuality);
 }
 
 Settings::ERenderStatsMode App::GetRenderStatsMode()

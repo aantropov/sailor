@@ -9,7 +9,8 @@ using namespace Sailor::Tasks;
 
 Settings::EGraphicsQuality CameraData::ResolveQuality() const
 {
-	const auto fallback = GetEditorRole() ? App::GetActiveGraphicsQuality() : App::GetGraphicsSettings().m_defaultQuality;
+	const auto fallback = App::IsEditorMode() && !GetEditorRole() ?
+		App::GetGraphicsSettings().m_defaultQuality : App::GetActiveGraphicsQuality();
 	return Settings::ResolveQualitySelection(GetQualityPreset(), fallback);
 }
 

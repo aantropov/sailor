@@ -587,7 +587,7 @@ FrameGraphPtr Renderer::ResolveCameraGraph(WorldPtr world, const CameraData& cam
 
 	const auto resolvedQuality = camera.ResolveQuality();
 	const auto& profile = App::GetGraphicsSettings().GetProfile(resolvedQuality);
-	uint32_t actualMsaa = static_cast<uint32_t>(m_msaaSamples);
+	const uint32_t actualMsaa = profile.m_msaaSamples > 1u ? static_cast<uint32_t>(m_msaaSamples) : 1u;
 
 	const float resolutionFactor = profile.GetResolutionFactor(outputExtent);
 	// Check if cache hit

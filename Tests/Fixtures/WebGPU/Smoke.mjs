@@ -450,7 +450,8 @@ function publishAnimated(scene) {
     } });
     writeFileSync(scene, stringify(world));
     writeFileSync(join(workspace, "ProjectSettings.yaml"), stringify({ graphics: { defaultQuality: "High", presets: {
-        High: { msaaSamples: 4, cloudsDithering: true, cacheSkyEnvironmentMaps: true, shadowCascadeCount: 4, shadowCascadeResolutions: [1024,512,512,256] } } } }));
+        Low: { resolutionFactor: 0.5, msaaSamples: 1, cloudsResolutionMultiplier: 0.25 },
+        High: { msaaSamples: 2, cloudsDithering: true, cacheSkyEnvironmentMaps: true, shadowCascadeCount: 4, shadowCascadeResolutions: [1024,512,512,256] } } } }));
     const graph = join(content, "DefaultRenderer.renderer");
     const pipeline = parse(readFileSync(join(engine, "Content/DefaultRenderer.renderer"), "utf8"));
     const { frame } = pipeline;
@@ -1133,13 +1134,16 @@ async function verify(browser, directory, channel, expectedSizes) {
             assert.deepEqual(slots.slice(2, 5).sort((a, b) => a - b), [6, 12, 18]);
             assert.deepEqual([slots[0], slots[1], slots[5]], [0x7fffffff, 5, 0x7fffffff]);
             assert.deepEqual(await page.evaluate(() => [window.atlasPages, window.lastPage]), [2, 1]);
-            // The alternate preset keeps the directional cascades but drops all local shadow indices.
+            // High requests 2x, which WebGPU rounds to 4x. Low must disable MSAA for both depth and color.
+            const profile = () => page.evaluate(() => [window.samples.depth, window.samples.opaque, ...window.sceneSize]);
+            const high = await profile();
             await page.evaluate(() => window.pipelines.clear());
             await page.keyboard.down("t");
             await page.waitForFunction(() => window.pipelines.has("SSLR.shader COMPOSITE") &&
                 window.pipelines.has("Tonemapping.shader AGX ENVIRONMENT_EXPOSURE") && window.shadowSlots.every(s => s === 0x7fffffff));
             // A busy device may skip a browser callback. Observe a rendered frame with the key released.
             await page.keyboard.up("t");
+            assert.deepEqual(await profile(), [1, 1, high[2] / 2, high[3] / 2]);
             await page.evaluate(() => window.pipelines.clear());
             await page.waitForFunction(() => window.pipelines.has("SSLR.shader COMPOSITE"));
             assert.equal(await page.evaluate(() => window.pipelines.has("HBAO.shader") &&
@@ -1149,9 +1153,10 @@ async function verify(browser, directory, channel, expectedSizes) {
             await page.waitForFunction(() => window.shadowSlots[1] === 5 && window.pipelines.has("Particle.shader"));
             await page.keyboard.up("t");
             await page.waitForFunction(() => window.quadReleased);
+            assert.deepEqual(await profile(), high);
             assert.equal(await page.evaluate(() => window.shadowSlots.filter(s => s !== 0x7fffffff).length), 4);
             assert.deepEqual(errors, []);
-            console.log(browser.browserType().name(), "Skinning, terrain, MSAA depth, light culling, four cascades, EVSM, two local shadow pages and live renderer switching.");
+            console.log(browser.browserType().name(), "Skinning, terrain, MSAA depth, light culling, four cascades, EVSM, two local shadow pages and live renderer and quality switching.");
             return;
         }
         if (channel === undefined)
