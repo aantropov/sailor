@@ -137,7 +137,7 @@ namespace
 	{
 		auto& graph = cameras[index].graph;
 		auto& driver = Driver();
-		graph->SetRenderTarget("BackBuffer"_h, output);
+		graph->BindCameraOutput(output);
 		if (auto node = graph->GetGraphNode("Sky"_h).DynamicCast<SkyNode>())
 		{
 			auto sky = frame.world.GetECS<LightingECS>()->GetSky();

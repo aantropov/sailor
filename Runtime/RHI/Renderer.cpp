@@ -448,6 +448,21 @@ void Renderer::RemoveSceneView(WorldPtr worldPtr)
 	PruneCameraGraphEntries(worldPtr, 0ull);
 }
 
+static bool EnsureEditorReadback(RHIFrameGraph& graph)
+{
+	auto readback = Framegraph::EditorReadbackNode::Find(graph);
+#if defined(__APPLE__) || defined(__linux__)
+	// Mac and GTK hosts consume completed CPU frames; Windows copies the image on GPU.
+	if (App::HasEditor() && !readback)
+	{
+		readback = TRefPtr<Framegraph::EditorReadbackNode>::Make();
+		readback->SetTag("EditorReadback"_h);
+		graph.GetGraph().Add(readback);
+	}
+#endif
+	return readback.IsValid();
+}
+
 FrameGraphPtr Renderer::ResolveCameraGraph(WorldPtr world, const CameraData& camera, uint64_t epoch, RHIRenderTargetPtr& outOutput, glm::ivec2& outRenderExtent)
 {
 	outRenderExtent = glm::ivec2(1);
@@ -630,6 +645,11 @@ FrameGraphPtr Renderer::ResolveCameraGraph(WorldPtr world, const CameraData& cam
 		return {};
 	}
 
+	if (camera.GetEditorRole())
+	{
+		EnsureEditorReadback(*newGraph->GetRHI());
+	}
+
 	RHIRenderTargetPtr newOutput{};
 	if (targetTexture)
 	{
@@ -732,18 +752,7 @@ bool Renderer::EnsureFrameGraph()
 	m_bFrameGraphOutdated = false;
 	if (m_frameGraph)
 	{
-		auto graph = m_frameGraph->GetRHI();
-		auto readback = Framegraph::EditorReadbackNode::Find(*graph);
-#if defined(__APPLE__) || defined(__linux__)
-		// Mac and GTK hosts consume completed CPU frames; Windows copies the image on GPU.
-		if (App::HasEditor() && !readback)
-		{
-			readback = TRefPtr<Framegraph::EditorReadbackNode>::Make();
-			readback->SetTag("EditorReadback"_h);
-			graph->GetGraph().Add(readback);
-		}
-#endif
-		m_bHasEditorReadback = readback.IsValid();
+		m_bHasEditorReadback = EnsureEditorReadback(*m_frameGraph->GetRHI());
 	}
 	return m_frameGraph.IsValid();
 }
@@ -908,14 +917,13 @@ bool Renderer::PushFrame(const Sailor::FrameState& frame)
 	{
 		RefreshGpuTimings();
 		m_editorReadback.Clear();
+		m_bHasEditorReadback = Framegraph::EditorReadbackNode::Find(*primaryGraph->GetRHI()).IsValid();
 		++m_frameGraphResourceGeneration;
 	}
 
 	m_frameGraph = primaryGraph;
 	submission->m_frameGraph = primaryPass.m_frameGraph;
 	submission->m_frameGraphResourceGeneration = m_frameGraphResourceGeneration;
-
-	m_bHasEditorReadback = Framegraph::EditorReadbackNode::Find(*submission->m_frameGraph).IsValid();
 
 	CaptureSceneView(*submission, frame);
 
@@ -989,14 +997,7 @@ bool Renderer::PushFrame(const Sailor::FrameState& frame)
 
 					// Bind BackBuffer if needed
 					pass.m_bUsesNativeOutput = pass.m_bWantsPresent && current->m_bHasSwapchainImage && (!m_pViewport || !m_pViewport->IsIconic());
-					if (pass.m_bUsesNativeOutput)
-					{
-						pass.m_frameGraph->SetRenderTarget("BackBuffer"_h, m_driverInstance->GetBackBuffer());
-					}
-					else
-					{
-						pass.m_frameGraph->SetRenderTarget("BackBuffer"_h, pass.m_output);
-					}
+					pass.m_frameGraph->BindCameraOutput(pass.m_bUsesNativeOutput ? m_driverInstance->GetBackBuffer() : pass.m_output);
 
 					// Prepare graph
 					auto passTasks = pass.m_frameGraph->Prepare(current->m_sceneView, pass.m_cameraIndex);

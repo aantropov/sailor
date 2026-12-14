@@ -523,10 +523,15 @@ bool RHIFrameGraph::Build(const FrameGraphAsset& asset)
 			{
 				// Resolve per-frame resources, such as DepthBuffer and BackBuffer,
 				// when the frame is recorded.
+				m_bUsesCameraOutput |= resourceName == "BackBuffer"_h;
 				pNewNode->SetRHIResource_Unresolved(StringHash::Runtime(param.m_first), resourceName);
 			}
 		}
-		// TODO: Build params
+		// PostProcess defaults to the camera output when no color target is specified.
+		if (name == "PostProcess"_h && !node.m_renderTargets.ContainsKey("color") && !GetRenderTarget("BackBuffer"_h))
+		{
+			m_bUsesCameraOutput = true;
+		}
 		m_graph.Add(pNewNode);
 	}
 
@@ -548,6 +553,7 @@ void RHIFrameGraph::Clear()
 	m_graph.Clear();
 	m_values.Clear();
 	m_renderTargets.Clear();
+	m_bUsesCameraOutput = false;
 	m_surfaces.Clear();
 	m_msaaSources.Clear();
 	m_msaaSurfaces.Clear();

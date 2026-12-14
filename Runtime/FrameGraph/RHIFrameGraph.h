@@ -41,6 +41,13 @@ namespace Sailor::RHI
 
 		SAILOR_API void SetSampler(StringHash name, RHI::RHITexturePtr sampler);
 		SAILOR_API void SetRenderTarget(StringHash name, RHI::RHIRenderTargetPtr sampler);
+		void BindCameraOutput(const RHIRenderTargetPtr& output)
+		{
+			if (m_bUsesCameraOutput)
+			{
+				SetRenderTarget("BackBuffer"_h, output);
+			}
+		}
 		SAILOR_API void SetSurface(StringHash name, RHI::RHISurfacePtr surface);
 
 		SAILOR_API RHI::RHIResourcePtr GetResource(StringHash name) const;
@@ -145,6 +152,7 @@ namespace Sailor::RHI
 
 		RHI::RHIMeshPtr m_postEffectPlane;
 
+		bool m_bUsesCameraOutput = false;
 		Settings::GraphicsExtent m_cameraOutputExtent{0u, 0u};
 		Settings::EGraphicsQuality m_cameraQuality = Settings::EGraphicsQuality::Medium;
 		Settings::GraphicsQualityProfile m_cameraQualityProfile{};

@@ -5222,7 +5222,8 @@ frame: []
 
 #if defined(__APPLE__)
 	void WriteEditorReadbackGraph(const std::filesystem::path& path, size_t firstTarget,
-		glm::ivec2 extent, bool authored = false, bool surface = false, bool unsupportedFirst = false, bool multiple = false)
+		glm::ivec2 extent, bool authored = false, bool surface = false, bool multiple = false,
+		ETextureFormat output = ETextureFormat::B8G8R8A8_UNORM)
 	{
 		constexpr const char* names[] = { "EditorOutput", "Main", "BackBuffer", "Secondary" };
 		constexpr const char* colors[] = { "1, 0, 0, 1", "0, 1, 0, 1", "0, 0, 1, 1", "1, 1, 1, 1" };
@@ -5230,14 +5231,19 @@ frame: []
 		graph << "renderTargets:\n";
 		for (size_t i = firstTarget; i < std::size(names); ++i)
 		{
-			graph << "- name: " << names[i] << "\n  format: " << (unsupportedFirst && i == 0 ? "R32_SFLOAT" : "B8G8R8A8_UNORM") <<
+			const char* format = "B8G8R8A8_UNORM";
+			if (i == 0 && output == ETextureFormat::R32_SFLOAT) format = "R32_SFLOAT";
+			if (i == 0 && output == ETextureFormat::B8G8R8A8_SRGB) format = "B8G8R8A8_SRGB";
+			graph << "- name: " << names[i] << "\n  format: " << format <<
 				"\n  width: " << extent.x <<
 				"\n  height: " << extent.y << "\n  bIsSurface: " << (surface ? "true" : "false") << '\n';
 		}
 		graph << "frame:\n";
 		for (size_t i = firstTarget; i < std::size(names); ++i)
 		{
-			graph << "- name: Clear\n  vec4:\n  - clearColor: [" << colors[i] <<
+			// A linear red of 0.21586 encodes to 128 on an sRGB attachment.
+			const char* color = output == ETextureFormat::B8G8R8A8_SRGB && i == 0 ? "0.21586, 0, 0, 1" : colors[i];
+			graph << "- name: Clear\n  vec4:\n  - clearColor: [" << color <<
 				"]\n  renderTargets:\n  - target: " << names[i] << '\n';
 		}
 		if (authored)
@@ -5253,6 +5259,7 @@ frame: []
 		auto* renderer = App::GetSubmodule<Renderer>();
 		auto* scheduler = App::GetSubmodule<Tasks::Scheduler>();
 		auto world = App::GetSubmodule<EngineLoop>()->CreateEmptyWorld("Readback graph", static_cast<uint8_t>(EWorldBehaviourBit::EcsTickable));
+		world->GetGameObjects()[0]->GetComponent<CameraComponent>()->SetEditorRole(true);
 		uint64_t tick = 0;
 		auto pushFrame = [&]()
 			{
@@ -5263,7 +5270,7 @@ frame: []
 				scheduler->ProcessTasksOnMainThread();
 			};
 		ReadbackFramePtr previousGeneration;
-		for (size_t scenario = 0; scenario < 11; ++scenario)
+		for (size_t scenario = 0; scenario < 12; ++scenario)
 		{
 			const size_t firstTarget = scenario < 4 ? scenario : 0;
 			const bool authored = scenario == 4 || scenario == 9;
@@ -5272,7 +5279,9 @@ frame: []
 			const glm::ivec2 extent = scenario == 10 ? glm::ivec2(3840, 2160) :
 				scenario == 6 ? glm::ivec2(1280, 720) : scenario == 7 ? glm::ivec2(1920, 1080) :
 				scenario < 4 ? glm::ivec2(32, 24) : glm::ivec2(67, 39);
-			WriteEditorReadbackGraph(path, firstTarget, extent, authored, surface, scenario == 8, multiple);
+			const auto output = scenario == 8 ? ETextureFormat::R32_SFLOAT :
+				scenario == 11 ? ETextureFormat::B8G8R8A8_SRGB : ETextureFormat::B8G8R8A8_UNORM;
+			WriteEditorReadbackGraph(path, firstTarget, extent, authored, surface, multiple, output);
 			const bool appViewport = scenario == 6 || scenario == 7 || scenario == 10;
 			if (appViewport)
 			{
@@ -5282,6 +5291,8 @@ frame: []
 			renderer->RefreshFrameGraph();
 			Require(Tests::WaitForRendererGraph() && renderer->HasEditorReadback(),
 				"an editor graph without an authored readback must receive an asynchronous producer");
+			// PushFrame selects the active camera graph, which can differ from the initial graph.
+			pushFrame();
 			auto graph = renderer->GetFrameGraph()->GetRHI();
 			size_t producers = 0;
 			TRefPtr<Framegraph::EditorReadbackNode> node;
@@ -5306,7 +5317,8 @@ frame: []
 			Require(EditorRuntime::TryAcquireEditorReadbackFrameSource(source) && source.m_readback &&
 				source.m_readback->m_extent == extent, "actual Render-to-Main publication must expose completed pixels at the current size");
 			constexpr uint32_t expected[] = { 0xffff0000u, 0xff00ff00u, 0xff0000ffu, 0xffffffffu };
-			const uint32_t color = expected[multiple || scenario == 8 ? 1 : authored ? 3 : firstTarget];
+			const uint32_t color = output == ETextureFormat::B8G8R8A8_SRGB ? 0xff800000u :
+				expected[multiple || output == ETextureFormat::R32_SFLOAT ? 1 : authored ? 3 : firstTarget];
 			for (int y = 0; y < extent.y; ++y)
 				for (int x = 0; x < extent.x; ++x)
 					Require(std::memcmp(source.GetCpuBytes() + y * source.m_bytesPerRow + x * 4, &color, sizeof(color)) == 0,
