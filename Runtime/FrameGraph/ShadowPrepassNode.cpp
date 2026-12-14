@@ -242,10 +242,9 @@ Tasks::TaskPtr<void, void> ShadowPrepassNode::Prepare(RHIFrameGraphPtr frameGrap
 			auto submissionResources = sceneView.m_submissionContext->GetOrAddFrameGraphResources<SubmissionResources>(
 				this, sceneView.m_cameraIndex, 0u);
 			const uint32_t NumShadowPasses = static_cast<uint32_t>(sceneView.m_shadowMapsToUpdate.Num());
-			submissionResources->m_activeShadowViews.Clear(false);
+			submissionResources->ResetShadowViews();
 			submissionResources->m_activeShadowViews.Reserve(NumShadowPasses);
 			auto& bShadowPayloadComplete = submissionResources->m_shadowPayloadComplete;
-			bShadowPayloadComplete.Clear(false);
 			bShadowPayloadComplete.Resize(NumShadowPasses);
 			for (uint32_t passIndex = 0; passIndex < NumShadowPasses; ++passIndex)
 			{
@@ -261,7 +260,6 @@ Tasks::TaskPtr<void, void> ShadowPrepassNode::Prepare(RHIFrameGraphPtr frameGrap
 				{
 					viewResources = TSharedPtr<SubmissionResources::ShadowViewResources>::Make();
 				}
-				viewResources->Begin(viewKey);
 				submissionResources->m_activeShadowViews.Add(viewResources);
 
 				bShadowPayloadComplete[passIndex].fill(true);

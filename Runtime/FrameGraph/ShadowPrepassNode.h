@@ -95,28 +95,28 @@ namespace Sailor
 		public:
 			struct ShadowViewResources
 			{
-				uint64_t m_viewKey = 0ull;
 				RHI::TPackedDrawPacket<PerInstanceData> m_packet{};
 				size_t m_sizePerInstanceData = 0u;
 				size_t m_sizeInstanceIndices = 0u;
 				RHI::RHIShaderBindingSetPtr m_perInstanceData{};
 				RHI::RHIBufferPtr m_indirectBuffer{};
-
-				void Begin(uint64_t viewKey)
-				{
-					if (m_viewKey != viewKey)
-					{
-						*this = {};
-						m_viewKey = viewKey;
-					}
-					m_packet.Reset();
-				}
 			};
+
+			void ResetShadowViews()
+			{
+				// A cached cascade can skip updates indefinitely. Keep its upload
+				// buffers for reuse, but release the previous flight's casters.
+				for (auto& view : m_activeShadowViews)
+				{
+					view->m_packet.Reset();
+				}
+				m_activeShadowViews.Clear(false);
+				m_shadowPayloadComplete.Clear(false);
+			}
 
 			void ResetForSubmission() override
 			{
-				m_activeShadowViews.Clear(false);
-				m_shadowPayloadComplete.Clear(false);
+				ResetShadowViews();
 				m_renderPassColorAttachments.Clear(false);
 				m_blurDrawBindingSets.Clear(false);
 				m_arenaRangeInstances.Clear(false);

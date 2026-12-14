@@ -69,6 +69,7 @@ namespace
 	class ShadowPrepassNodeProbe : public ShadowPrepassNode
 	{
 	public:
+		using Resources = SubmissionResources;
 		using MaterialKey = CustomShadowMaterialKey;
 	};
 
@@ -1126,9 +1127,20 @@ renderTargets:
 		main.m_packet.Finalize(false);
 		capture();
 		depth.m_preparedDrawCache.Capture(view, "Opaque"_h.GetHash(), 1u, textures, 0u, true);
+		auto caster = RHI::RHIMeshPtr::Make();
+		using Shadows = ShadowPrepassNodeProbe::Resources;
+		auto shadows = view.m_submissionContext->GetOrAddFrameGraphResources<Shadows>(caster.GetRawPtr(), 0u, 0u);
+		auto& cascade = shadows->m_shadowViewCache[1u];
+		cascade = TSharedPtr<Shadows::ShadowViewResources>::Make();
+		shadows->m_activeShadowViews.Add(cascade);
+		cascade->m_packet.Add(RHI::RHIBatch(material, caster), caster, {});
+		cascade->m_packet.Finalize(false);
+		Require(caster.IsShared(), "the active cascade must retain its caster");
 		++view.m_frame;
 		view.m_currentTime += 1.0f;
 		view.m_submissionContext->BeginSubmission(3u, 0u, 10u);
+		Require(cascade && !caster.IsShared() && shadows->m_activeShadowViews.IsEmpty(),
+			"a cached cascade skipped by the next submission must release its previous casters");
 		publish(); // A new wrapper retaining the same immutable scene publication.
 		main.ResetForSubmission();
 		depth.ResetForSubmission();
