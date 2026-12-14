@@ -3,6 +3,7 @@
 #include "Containers/Vector.h"
 #include "Math/Math.h"
 #include "Memory/LockFreeHeapAllocator.h"
+#include "Memory/MallocAllocator.hpp"
 
 #include <algorithm>
 #include <cmath>

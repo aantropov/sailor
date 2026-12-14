@@ -83,8 +83,9 @@ A click or key press may be needed for sound.
   with their instance overrides. Keep the imported sidecars alongside the
   source content. The exporter reads glTF and GLB meshes, material overrides,
   textures and referenced audio clips. Instances share geometry and index LODs.
-  The build runs meshoptimizer on the host and stores the reduced index ranges
-  with each mesh. Each camera uses the engine's screen coverage thresholds.
+  When the model requests generated LODs, the shared C++ importer and
+  meshoptimizer build them on first use. Each camera uses the engine's
+  screen coverage thresholds.
 - Audio sources and listeners use the same ECS, clip importer and miniaudio
   mixer as desktop. Referenced WAV, FLAC and MP3 files are mounted by virtual
   path before playback, including clips with auto-play disabled. Streaming
@@ -92,9 +93,10 @@ A click or key press may be needed for sound.
   at startup. Only projects with clips open a Web Audio device. The player
   suspends playback while the tab is hidden.
 - Skinned glTF and GLB models use the first skin, joint indices, weights and
-  inverse bind matrices. The export includes the original animation sources
-  and referenced buffers. The same C++ animation importer and controller code
-  run on desktop and in WASM, including step, linear and cubic interpolation. The player uploads bone matrices for color, depth,
+  inverse bind matrices. The animation importer and renderer share the
+  model's GLB. An inactive character can defer its embedded clips until
+  the first model request. Desktop and WASM use the same C++ controller
+  and interpolation code. The player uploads bone matrices for color, depth,
   shadow and reflection rendering. Morph target tracks are unsupported.
 - The game camera presents to the browser canvas. Additional cameras can
   render to project render textures sampled by materials. Each camera can
@@ -118,9 +120,13 @@ prefabs. Components and game code use the usual asset factories. A normal
 unload request runs during garbage collection. The `Force` variant waits for
 outstanding work and reports failure while a consumer still holds the object.
 
-The browser reads `game.json` to locate the startup geometry in `geometry.bin`,
-mesh and texture files, and source files for the engine. The player mounts
-hash-named `*.data` files, manifests and inline text at their virtual paths.
+The player uses `game.json` to locate models, material bindings, textures
+and source files. Each model has a single `<FileId>.glb` file with a
+32-digit hexadecimal name. Export copies self-contained GLBs byte for
+byte. For glTF sources with external buffers or images, it packs them
+into a self-contained GLB. The player mounts other binary resources
+as hash-named `*.data` files and places manifests and inline text at
+their engine paths.
 The desktop and web builds share the importers for `.mat` and `.renderer` files.
 Inlining these small files avoids one HTTP request per file. The shader
 catalog keeps defines and default values once per asset across permutations.
@@ -133,19 +139,20 @@ the same reflected offsets and block sizes. A replacement sampler keeps the
 previous image bound until the new preview is resident. Mip updates use the
 existing binding without rebuilding the shadow caster.
 
-The cooker writes vertex data and LOD indices once per model and mesh selection.
-Material overrides share those buffers. Static vertices use the RHI layout
-of 72 bytes (UV, position, normal, tangent, bitangent and color). Skinned
-vertices append four 32-bit joint indices and four weights for a total of
-104 bytes. Models and terrain upload directly from these layouts without a
-second CPU vertex array. Before a graphics device exists, the model factory
-already exposes the mesh handles, material slots and bounds.
-The upload fills those same handles and the usual `Model::IsReady()` reports GPU
-readiness. Each startup geometry file and each streamed mesh uses one GPU
-buffer for all its vertex, index and LOD ranges. The exporter aligns the start
-of each surface to its own vertex stride. Terrain shares one index buffer
-across the patch LODs. Rebuild and deploy all files together for catalog
-version 7.
+The startup world, streamed cells and gameplay requests use the same
+model loader. Mesh selection and material overrides share a download
+and GPU buffer by FileId. The engine creates mesh handles before upload.
+It imports the downloaded GLB with the desktop C++ glTF reader and
+computes the vertex, index and LOD offsets when filling the buffer.
+Static vertices occupy 72 bytes on the GPU. Skinned vertices add four
+32-bit joint indices and four weights for a total of 104 bytes.
+Each surface starts at a multiple of its vertex stride.
+`Model::IsReady()` reports when the GPU data is available.
+Terrain shares one index buffer across its patch LODs.
+
+Re-export the whole site when updating from an older player. Deploy the
+player, catalog and model files together. Invalidate stale HTTP cache
+entries when replacing a model because its FileId stays stable.
 
 ## World and texture streaming
 
@@ -157,7 +164,7 @@ startup world or spawn them through project code.
 On both platforms `WorldStreamingComponent` loads the manifest and `WorldChunkStreamer`
 chooses the detail level, orders requests by distance and applies the manifest's
 hysteresis, concurrency and publication limits. The browser fetches individual
-`.world` and `.mesh` files on demand. Each world contains ordinary static
+`.world` and `.glb` files on demand. Each world contains ordinary static
 prefabs with asset references. The browser cancels unused world and mesh
 requests once the last owner releases the asset. Late replies cannot affect a
 new request for the same file.
@@ -167,7 +174,8 @@ An unavailable startup file stops loading and reports the error. During play,
 a failed cell transfer keeps the previous detail visible. The engine can retry
 after 120 frames if the cell is still needed. A replacement becomes visible
 once its geometry, materials and texture previews are ready.
-Serve `.world` as `text/plain` and `.mesh` and `.bin` as `application/octet-stream`.
+Serve `.world` as `text/plain`, `.glb` as `model/gltf-binary` and other binary
+files such as `.data` and `.bin` as `application/octet-stream`.
 
 Project code can use `MeshRendererComponent::LoadModel("Content/Models/Car.glb")`
 for an imported project model with material sidecars. The exporter catalogs

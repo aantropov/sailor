@@ -28,11 +28,6 @@
 
 #include <limits>
 
-namespace tinygltf
-{
-	class Model;
-}
-
 namespace Sailor
 {
 	namespace GltfImporterUtils
@@ -260,6 +255,8 @@ namespace Sailor
 		SAILOR_API bool LoadModel_Immediate(FileId uid, ModelPtr& outModel);
 		SAILOR_API Tasks::TaskPtr<ModelPtr> CreateTransientModel(FileId uid,
 			const Memory::ObjectAllocatorPtr& allocator, ModelPtr& outModel);
+		static bool ImportGeometry(const std::string& path, float unitScale, bool batchByMaterial, bool flipTexcoordY,
+			Model& model, TVector<MeshContext>& meshes);
 		SAILOR_API static void GenerateLods(TVector<MeshContext>& meshes, uint32_t numLods, float reductionFactor);
 		SAILOR_API static std::string GetLodCacheFilename(const FileId& fileId, uint32_t lodLevel);
 
@@ -280,20 +277,6 @@ namespace Sailor
 			RHI::ETextureFiltration filtration = RHI::ETextureFiltration::Linear,
 			bool bShouldKeepCpuBuffers = false);
 		SAILOR_API bool GenerateAnimationAssets(ModelAssetInfoPtr assetInfo, bool& outChanged);
-		static bool ImportModel(ModelAssetInfoPtr assetInfo,
-			TVector<MeshContext>& outParsedMeshes,
-			Math::AABB& outBoundsAabb,
-			Math::Sphere& outBoundsSphere,
-			TVector<glm::mat4>& outInverseBind);
-		static bool ImportModel(const std::string& assetFilepath,
-			float unitScale,
-			bool bShouldBatchByMaterial,
-			bool bFlipTexcoordY,
-			TVector<MeshContext>& outParsedMeshes,
-			Math::AABB& outBoundsAabb,
-			Math::Sphere& outBoundsSphere,
-			TVector<glm::mat4>& outInverseBind,
-			tinygltf::Model* outGltfModel = nullptr);
 		static void PopulateModelSceneHierarchy(Model& model, TVector<GltfImporterUtils::SceneNode>& sourceNodes);
 		Tasks::TaskPtr<ModelPtr> CreateModelTask(ModelPtr model, ModelAssetInfoPtr assetInfo, bool bTransient,
 			const TSharedPtr<ModelAssetInfo>& settings = {});

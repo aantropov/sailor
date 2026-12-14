@@ -160,8 +160,8 @@ internal static class WebGpuBuild
             report("Compiling the engine and project code to WebAssembly");
             await CMake("--build", build, "--target", "SailorWeb", "--parallel", "4");
         }
-        else if (cache.Count == 0 || !File.Exists(Path.Combine(build, "SailorWebLods.mjs")) ||
-            !File.Exists(Path.Combine(build, "SailorWebLods.wasm")))
+        else if (cache.Count == 0 || !File.Exists(Path.Combine(build, "web", "SailorWeb.mjs")) ||
+            !File.Exists(Path.Combine(build, "web", "SailorWeb.wasm")))
         {
             throw new InvalidOperationException("Build the WebGPU runtime for this project before using --no-build-runtime.");
         }
@@ -200,7 +200,7 @@ internal static class WebGpuBuild
                 }
             }
         }
-        report("Preparing WebGPU geometry, materials and audio");
+        report("Preparing WebGPU models, materials and audio");
         var jobs = Path.Combine(staging, "shader-sources.json");
         var hasSky = await Task.Run(() => WebGpuAssets.Export(content, Path.Combine(engine, "Content"), scene, staging,
             jobs, report, cancellationToken, workspace), cancellationToken);
@@ -215,7 +215,7 @@ internal static class WebGpuBuild
         var node = environment.GetValueOrDefault("EMSDK_NODE") ?? GameBuildEnvironment.FindExecutable("node")
             ?? throw new InvalidOperationException("Install the Node.js runtime included in emsdk.");
         await run(new(node, [Path.Combine(engine, "Tools", "SailorBuild", "WebGPU", "Build.mjs"),
-            tools, jobs, staging, Path.Combine(build, "SailorWebLods.mjs")], engine) { EnvironmentVariables = environment });
+            tools, jobs, staging], engine) { EnvironmentVariables = environment });
         File.Delete(jobs);
         if (!File.Exists(Path.Combine(staging, "shaders.json")))
         {

@@ -32,7 +32,11 @@ add_library(SailorWebRuntime STATIC
   Runtime/AssetRegistry/Material/MaterialAssetInfo.cpp
   Runtime/AssetRegistry/Model/GltfAccessor.cpp
   Runtime/AssetRegistry/Model/GltfFileSystem.cpp
+  Runtime/AssetRegistry/Model/GltfModelImporter.cpp
   Runtime/AssetRegistry/Model/GltfModelLoader.cpp
+  Runtime/Raytracing/MaterialUtils.cpp
+  Runtime/AssetRegistry/Model/ModelGeometry.cpp
+  Runtime/AssetRegistry/Model/ModelLodGeneration.cpp
   Runtime/AssetRegistry/Model/GltfScene.cpp
   Runtime/AssetRegistry/Model/Model.cpp
   Runtime/AssetRegistry/Model/ModelAssetInfo.cpp
@@ -142,9 +146,11 @@ add_library(SailorWebRuntime STATIC
 target_compile_features(SailorWebRuntime PUBLIC cxx_std_20)
 target_compile_definitions(SailorWebRuntime PUBLIC SAILOR_WEBGPU TINYGLTF_NO_STB_IMAGE_WRITE SAILOR_ENGINE_VERSION="${PROJECT_VERSION}")
 target_include_directories(SailorWebRuntime PUBLIC Runtime External "${CMAKE_BINARY_DIR}/include" PRIVATE "${MINIAUDIO_INCLUDE_DIRS}")
+set_source_files_properties(Runtime/AssetRegistry/Model/GltfModelLoader.cpp
+  Runtime/AssetRegistry/Model/ModelLodGeneration.cpp PROPERTIES COMPILE_DEFINITIONS SAILOR_HAS_MESHOPT)
 target_compile_options(SailorWebRuntime PUBLIC --use-port=emdawnwebgpu -fwasm-exceptions -include type_traits)
 target_link_libraries(SailorWebRuntime PUBLIC glm::glm imgui::imgui magic_enum::magic_enum yaml-cpp::yaml-cpp
-  nlohmann_json::nlohmann_json Jolt::Jolt)
+  nlohmann_json::nlohmann_json Jolt::Jolt meshoptimizer::meshoptimizer)
 sailor_generate_workspace_interface(SailorWebRuntime "${PROJECT_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/include" "webgpu")
 
 # Bake the shared Perlin-Worley volumes once per build tree. Use the same
@@ -160,15 +166,6 @@ add_custom_command(OUTPUT Clouds.bin
   COMMAND "${CMAKE_COMMAND}" -E rename Clouds.bin.tmp Clouds.bin
   DEPENDS SailorWebClouds VERBATIM)
 add_custom_target(SailorCloudVolumes DEPENDS Clouds.bin)
-
-# Run the same simplifier as the desktop importer during packaging. Keep
-# meshoptimizer and the temporary index arrays out of the browser player.
-add_executable(SailorWebLods Tools/SailorBuild/WebGPU/ModelLods.cpp)
-target_link_libraries(SailorWebLods PRIVATE meshoptimizer::meshoptimizer)
-target_compile_options(SailorWebLods PRIVATE -O3)
-target_link_options(SailorWebLods PRIVATE --no-entry -O3 -sMODULARIZE -sEXPORT_ES6 -sENVIRONMENT=node
-  -sALLOW_MEMORY_GROWTH "-sEXPORTED_FUNCTIONS=_malloc,_free" "-sEXPORTED_RUNTIME_METHODS=HEAPU8")
-set_target_properties(SailorWebLods PROPERTIES SUFFIX ".mjs")
 
 # Node factories register at static initialization, so link their objects directly.
 add_executable(SailorWeb
@@ -212,7 +209,7 @@ add_executable(SailorWeb
   Runtime/FrameGraph/SkyNode.cpp
 )
 target_precompile_headers(SailorWeb PRIVATE <Sailor.h> <RHI/Shader.h> <RHI/Material.h> <AssetRegistry/Shader/ShaderCompiler.h>)
-add_dependencies(SailorWeb SailorCloudVolumes SailorWebLods)
+add_dependencies(SailorWeb SailorCloudVolumes)
 if(SAILOR_WEB_SOURCE)
   file(GLOB_RECURSE workspace_sources CONFIGURE_DEPENDS "${SAILOR_WEB_SOURCE}/*.cpp")
   if(NOT workspace_sources)

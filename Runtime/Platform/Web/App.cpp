@@ -280,7 +280,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE int SailorStartPackage(const char* data, size_t 
 	try
 	{
 		const auto manifest = YAML::Load(std::string(catalog, catalogLength));
-		if (manifest["version"].as<uint32_t>(0) != 7)
+		if (manifest["version"].as<uint32_t>(0) != 1)
 		{
 			throw std::runtime_error("Unsupported asset catalog version.");
 		}
@@ -322,11 +322,11 @@ extern "C" EMSCRIPTEN_KEEPALIVE const uint32_t* SailorStreamProgress()
 
 // The build validator publishes the effective settings, including engine defaults.
 extern "C" EMSCRIPTEN_KEEPALIVE bool SailorInitRenderer(const uint8_t* data, size_t length,
-	const uint8_t* geometry, size_t bytes, const uint8_t* clouds, size_t cloudBytes)
+	const uint8_t* clouds, size_t cloudBytes)
 {
 	try
 	{
-		Web::Initialize(*world, data, length, geometry, bytes, clouds, cloudBytes);
+		Web::Initialize(*world, data, length, clouds, cloudBytes);
 		// Only a browser player with packaged clips needs an audio device.
 		if (AssetRegistry::Source::Get().m_hasAudio)
 		{

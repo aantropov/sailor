@@ -21,11 +21,11 @@ namespace Sailor::Web
 		static Package& Get();
 		void Prepare(Json manifest);
 		uint32_t GetModelCount() const { return m_sourceCount; }
-		void Load(const uint8_t* geometry, size_t length, const uint8_t* noise, size_t noiseLength);
+		void Load(const uint8_t* noise, size_t noiseLength);
 		void BindSamplers(const FileId& id, RHIFrameGraph& graph);
 		void Publish(const Frame& frame);
 		bool Request(uint32_t source);
-		void MeshReady(uint32_t source, const uint8_t* bytes, size_t size);
+		void ModelReady(uint32_t index, bool loaded);
 		void ImageReady(uint32_t id, uint32_t width, uint32_t height);
 
 		void Stream();
@@ -76,43 +76,38 @@ namespace Sailor::Web
 			TVector<TexturePtr> targets;
 			uint64_t revision = 0;
 		};
-		struct Draw
+		struct Part
 		{
-			uint32_t slot, meshIndex;
-			uint32_t vertexOffset, vertexStride, indexOffset;
-			TVector<glm::uvec2> lods;
-			Math::AABB bounds;
-			RHIMeshPtr mesh;
-
-			RHIMeshPtr& GetMesh();
-			void Bind(const RHIBufferPtr& vertices, const RHIBufferPtr& indices);
+			uint32_t meshIndex, slot;
+			bool skinned;
 		};
 		enum class MeshState { Unloaded, Pending, Resident, Failed };
 		struct Geometry
 		{
 			FileId fileId;
-			int32_t meshIndex = -1;
 			std::string file;
-			TVector<Draw> draws;
-			Math::AABB bounds;
+			TVector<Part> parts;
 			TVector<uint32_t> variants;
-			uint32_t revision = 0;
 			uint32_t used = 0;
 			MeshState state = MeshState::Unloaded;
 
-			void Bind(const RHIBufferPtr& storage);
 			void SetUploadFailed(bool failed);
+			void Upload();
 		};
 		struct Model
 		{
 			uint32_t geometry;
-			TVector<uint32_t> materials;
+			int32_t meshIndex;
+			TVector<int32_t> materials;
 			TVector<FileId> overrides;
 			RHISceneProxyResourcePtr topology;
+			Math::AABB bounds;
+			uint32_t revision = 0;
 		};
 
 		uint32_t FindModel(FileId id, int32_t mesh, const TVector<MaterialPtr>& materials) const;
 		bool RequestGeometry(uint32_t index, bool retry = false);
+		void ReleaseGeometry(FileId id);
 		void Bind(Model& model, const TerrainMesh* terrain = nullptr);
 		friend class Sailor::ModelImporter;
 		friend class Sailor::Material;
@@ -129,13 +124,13 @@ namespace Sailor::Web
 			size_t identity = 0;
 			uint32_t source = UINT32_MAX;
 			RHISceneProxyResourcePtr overrideLods;
+			ModelPtr retained;
 		};
 		TVector<Instance> m_active;
 		Json m_manifest;
-		TMap<FileId, TVector<uint32_t>> m_geometryById;
+		TMap<FileId, uint32_t> m_geometryById;
 		TVector<Geometry> m_geometry;
 		TVector<Model> m_models;
-		uint32_t m_geometryCount = 0;
 		TVector<Material> m_materials;
 		TMap<FileId, TVector<uint32_t>> m_materialsById;
 		TVector<Image> m_images;

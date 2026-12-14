@@ -1,5 +1,4 @@
 #include "ModelImporter.h"
-#include "GltfImporterUtils.h"
 
 #include "AssetRegistry/AssetRegistry.h"
 #include "AssetRegistry/Animation/AnimationAssetInfo.h"
@@ -16,7 +15,6 @@
 #include <string>
 #include <utility>
 
-#include <tiny_gltf.h>
 
 using namespace Sailor;
 
@@ -148,48 +146,6 @@ bool ModelImporter::UpdateGeneratedAssets(ModelAssetInfoPtr assetInfo, bool bWas
 	return bSucceeded;
 }
 
-void ModelImporter::PopulateModelSceneHierarchy(Model& model, TVector<GltfImporterUtils::SceneNode>& sourceNodes)
-{
-	model.m_nodes.Clear();
-	model.m_renderInstances.Clear();
-	model.m_bSupportsEditableHierarchy = true;
-	model.m_nodes.Reserve(sourceNodes.Num());
-	for (auto& sourceNode : sourceNodes)
-	{
-		Model::Node node{};
-		node.m_name = std::move(sourceNode.m_name);
-		node.m_sourceNodeIndex = sourceNode.m_sourceNodeIndex;
-		node.m_parentIndex = sourceNode.m_parentIndex;
-		node.m_meshIndex = sourceNode.m_meshIndex;
-		node.m_skinIndex = sourceNode.m_skinIndex;
-		node.m_localTransform = sourceNode.m_localTransform;
-		node.m_localMatrix = sourceNode.m_localMatrix;
-		node.m_worldMatrix = sourceNode.m_worldMatrix;
-		node.m_bTransformDecomposable = sourceNode.m_bTransformDecomposable;
-		model.m_bSupportsEditableHierarchy &= node.m_bTransformDecomposable && node.m_skinIndex < 0;
-		model.m_nodes.Add(std::move(node));
-	}
-
-	for (size_t nodeIndex = 0; nodeIndex < model.m_nodes.Num(); ++nodeIndex)
-	{
-		const Model::Node& node = model.m_nodes[nodeIndex];
-		if (!model.IsSourceMeshIndexValid(node.m_meshIndex))
-		{
-			continue;
-		}
-
-		const Model::SourceMesh& sourceMesh = model.m_sourceMeshes[static_cast<size_t>(node.m_meshIndex)];
-		for (uint32_t renderMeshIndex : sourceMesh.m_renderMeshIndices)
-		{
-			Model::RenderInstance instance{};
-			instance.m_renderMeshIndex = renderMeshIndex;
-			instance.m_nodeIndex = static_cast<int32_t>(nodeIndex);
-			instance.m_modelMatrix = node.m_skinIndex >= 0 ? glm::mat4(1.0f) : node.m_worldMatrix;
-			model.m_renderInstances.Add(std::move(instance));
-		}
-	}
-}
-
 Tasks::TaskPtr<ModelPtr> ModelImporter::LoadModel(FileId uid, ModelPtr& outModel)
 {
 	SAILOR_PROFILE_FUNCTION();
@@ -307,16 +263,8 @@ Tasks::TaskPtr<ModelPtr> ModelImporter::CreateModelTask(ModelPtr pModel, ModelAs
 		]() mutable
 		{
 			TSharedPtr<Data> pData = TSharedPtr<Data>::Make();
-			tinygltf::Model gltfModel;
-			pData->m_bIsImported = ImportModel(sourcePath,
-				unitScale,
-				batchByMaterial,
-				flipTexcoordY,
-				pData->m_parsedMeshes,
-				pModel->m_boundsAabb,
-				pModel->m_boundsSphere,
-				pModel->m_inverseBind,
-				&gltfModel);
+			pData->m_bIsImported = ImportGeometry(sourcePath, unitScale, batchByMaterial, flipTexcoordY,
+				*pModel, pData->m_parsedMeshes);
 			if (!pData->m_bIsImported)
 			{
 				return pData;
@@ -326,47 +274,21 @@ Tasks::TaskPtr<ModelPtr> ModelImporter::CreateModelTask(ModelPtr pModel, ModelAs
 			{
 				ModelLodGeneration::Prepare(*pAssetInfo, pData->m_parsedMeshes);
 			}
-			TVector<GltfImporterUtils::SceneNode> sceneNodes;
-			pData->m_bIsImported = GltfImporterUtils::CollectSceneNodes(
-				gltfModel, unitScale, sceneNodes);
-			if (!pData->m_bIsImported)
-			{
-				return pData;
-			}
-
 #if defined(SAILOR_MODEL_IMPORT_TEST_HOOKS)
 			if (m_beforeCpuPreparationForTests)
 			{
 				m_beforeCpuPreparationForTests();
 			}
 #endif
-			pModel->m_sourceMeshes.Resize(gltfModel.meshes.size());
-			for (size_t meshIndex = 0; meshIndex < gltfModel.meshes.size(); ++meshIndex)
-			{
-				const auto& name = gltfModel.meshes[meshIndex].name;
-				pModel->m_sourceMeshes[meshIndex].m_name = name.empty() ? "Mesh_" + std::to_string(meshIndex) : name;
-			}
 			if (bKeepCpuBuffers || bGenerateBLAS)
 			{
 				pModel->m_cpuMeshes.Reserve(pData->m_parsedMeshes.Num());
-			}
-
-			uint32_t renderMeshIndex = 0;
-			for (const auto& mesh : pData->m_parsedMeshes)
-			{
-				if (!mesh.HasGeometry())
+				for (const auto& mesh : pData->m_parsedMeshes)
 				{
-					continue;
-				}
-				if (mesh.sourceMeshIndex >= 0 && static_cast<size_t>(mesh.sourceMeshIndex) < pModel->m_sourceMeshes.Num())
-				{
-					auto& sourceMesh = pModel->m_sourceMeshes[static_cast<size_t>(mesh.sourceMeshIndex)];
-					sourceMesh.m_renderMeshIndices.Add(renderMeshIndex);
-					sourceMesh.m_bounds.Extend(mesh.bounds);
-				}
-				++renderMeshIndex;
-				if (bKeepCpuBuffers || bGenerateBLAS)
-				{
+					if (!mesh.HasGeometry())
+					{
+						continue;
+					}
 					Model::MeshCpuData cpuMesh{};
 					cpuMesh.m_vertices = mesh.outVertices;
 					cpuMesh.m_indices = mesh.outIndices;
@@ -375,7 +297,6 @@ Tasks::TaskPtr<ModelPtr> ModelImporter::CreateModelTask(ModelPtr pModel, ModelAs
 					pModel->m_cpuMeshes.Add(std::move(cpuMesh));
 				}
 			}
-			PopulateModelSceneHierarchy(*pModel, sceneNodes);
 			pModel->ProceedCpuMeshes(bGenerateBLAS, bKeepCpuBuffers);
 			return pData;
 		});

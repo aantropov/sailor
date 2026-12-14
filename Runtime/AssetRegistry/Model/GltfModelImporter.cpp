@@ -131,41 +131,10 @@ static void GenerateNormals(ModelImporter::MeshContext& meshContext,
 	}
 }
 
-bool ModelImporter::ImportModel(ModelAssetInfoPtr assetInfo,
-	TVector<MeshContext>& outParsedMeshes,
-	Math::AABB& outBoundsAabb,
-	Math::Sphere& outBoundsSphere,
-	TVector<glm::mat4>& outInverseBind)
-{
-	return assetInfo && ImportModel(assetInfo->GetAssetFilepath(),
-							assetInfo->GetUnitScale(),
-							assetInfo->ShouldBatchByMaterial(),
-							assetInfo->ShouldFlipTexcoordY(),
-							outParsedMeshes,
-							outBoundsAabb,
-							outBoundsSphere,
-							outInverseBind);
-}
-
-bool ModelImporter::ImportModel(const std::string& assetFilepath,
-	float unitScale,
-	bool bShouldBatchByMaterial,
-	bool bFlipTexcoordY,
-	TVector<MeshContext>& outParsedMeshes,
-	Math::AABB& outBoundsAabb,
-	Math::Sphere& outBoundsSphere,
-	TVector<glm::mat4>& outInverseBind,
-	tinygltf::Model* outGltfModel)
+bool ModelImporter::ImportGeometry(const std::string& assetFilepath, float unitScale, bool bShouldBatchByMaterial,
+	bool bFlipTexcoordY, Model& model, TVector<MeshContext>& outParsedMeshes)
 {
 	outParsedMeshes.Clear();
-	outBoundsAabb = Math::AABB();
-	outBoundsSphere = Math::Sphere();
-	outInverseBind.Clear();
-	if (outGltfModel != nullptr)
-	{
-		*outGltfModel = tinygltf::Model();
-	}
-
 	if (!std::isfinite(unitScale))
 	{
 		return false;
@@ -476,11 +445,18 @@ bool ModelImporter::ImportModel(const std::string& assetFilepath,
 				vertex.m_boneWeights = glm::vec4(0.0f);
 				if (bHasWeights)
 				{
-					for (size_t component = 0; component < 4; ++component)
+					for (int32_t component = 0; component < 4; ++component)
 					{
-						vertex.m_boneWeights[static_cast<int32_t>(component)] =
-							ReadAccessorFloat(weightsView, i, component);
+						vertex.m_boneWeights[component] = ReadAccessorFloat(weightsView, i, component);
 					}
+					const float sum = glm::dot(vertex.m_boneWeights, glm::vec4(1.0f));
+					if (!std::isfinite(sum) || sum <= 0.0f || glm::any(glm::lessThan(vertex.m_boneWeights, glm::vec4(0))) ||
+						glm::any(glm::greaterThanEqual(glm::uvec4(vertex.m_boneIds), glm::uvec4(parsedInverseBind.Num()))))
+					{
+						SAILOR_LOG_ERROR("Invalid glTF skin weights or joint index: %s", assetFilepath.c_str());
+						return false;
+					}
+					vertex.m_boneWeights /= sum;
 				}
 
 				if (!Math::AllFinite(vertex.m_position) || !Math::AllFinite(vertex.m_normal) ||
@@ -529,8 +505,8 @@ bool ModelImporter::ImportModel(const std::string& assetFilepath,
 				return false;
 			}
 
-			const size_t existingVertices = pMeshContext != nullptr ? pMeshContext->outVertices.Num() : 0;
-			const size_t existingIndices = pMeshContext != nullptr ? pMeshContext->outIndices.Num() : 0;
+			const size_t existingVertices = pMeshContext->outVertices.Num();
+			const size_t existingIndices = pMeshContext->outIndices.Num();
 			const size_t maxMeshElements = std::numeric_limits<uint32_t>::max();
 			if (vertexCount > maxMeshElements - existingVertices ||
 				localIndices.Num() > maxMeshElements - existingIndices)
@@ -539,20 +515,23 @@ bool ModelImporter::ImportModel(const std::string& assetFilepath,
 				continue;
 			}
 
-			const uint32_t startIndex = static_cast<uint32_t>(pMeshContext->outVertices.Num());
-			const uint32_t indicesStart = static_cast<uint32_t>(pMeshContext->outIndices.Num());
-			for (const auto& vertex : localVertices)
-			{
-				pMeshContext->outVertices.Add(vertex);
-				pMeshContext->bounds.Extend(vertex.m_position);
-			}
-
-			for (uint32_t index : localIndices)
-			{
-				pMeshContext->outIndices.Add(startIndex + index);
-			}
-
+			const uint32_t startIndex = static_cast<uint32_t>(existingVertices);
+			const uint32_t indicesStart = static_cast<uint32_t>(existingIndices);
 			const uint32_t indexCount = static_cast<uint32_t>(localIndices.Num());
+			if (existingVertices == 0)
+			{
+				pMeshContext->outVertices = std::move(localVertices);
+				pMeshContext->outIndices = std::move(localIndices);
+			}
+			else
+			{
+				pMeshContext->outVertices.AddRange(localVertices);
+				for (uint32_t index : localIndices)
+				{
+					pMeshContext->outIndices.Add(startIndex + index);
+				}
+			}
+
 			if (!bHasNormals)
 			{
 				GenerateNormals(
@@ -567,29 +546,39 @@ bool ModelImporter::ImportModel(const std::string& assetFilepath,
 
 			for (size_t i = 0; i < vertexCount; ++i)
 			{
-				ModelGeometry::SanitizeVertexFrame(pMeshContext->outVertices[startIndex + i]);
+				auto& vertex = pMeshContext->outVertices[startIndex + i];
+				pMeshContext->bounds.Extend(vertex.m_position);
+				ModelGeometry::SanitizeVertexFrame(vertex);
 			}
 		}
 	}
 
-	TVector<Math::AABB> sourceMeshBounds(gltfModel.meshes.size());
-	for (const MeshContext& meshContext : outParsedMeshes)
+	TVector<Model::SourceMesh> sources(gltfModel.meshes.size());
+	for (size_t i = 0; i < sources.Num(); ++i)
 	{
-		if (meshContext.HasGeometry() && meshContext.sourceMeshIndex >= 0 &&
-			static_cast<size_t>(meshContext.sourceMeshIndex) < sourceMeshBounds.Num())
+		const auto& name = gltfModel.meshes[i].name;
+		sources[i].m_name = name.empty() ? "Mesh_" + std::to_string(i) : name;
+	}
+	uint32_t renderIndex = 0;
+	for (const auto& mesh : outParsedMeshes)
+	{
+		if (mesh.HasGeometry())
 		{
-			sourceMeshBounds[static_cast<size_t>(meshContext.sourceMeshIndex)].Extend(meshContext.bounds);
+			auto& source = sources[mesh.sourceMeshIndex];
+			source.m_renderMeshIndices.Add(renderIndex++);
+			source.m_bounds.Extend(mesh.bounds);
 		}
 	}
 
+	Math::AABB bounds;
 	for (const GltfImporterUtils::SceneNode& node : sceneNodes)
 	{
-		if (node.m_meshIndex < 0 || static_cast<size_t>(node.m_meshIndex) >= sourceMeshBounds.Num())
+		if (node.m_meshIndex < 0 || static_cast<size_t>(node.m_meshIndex) >= sources.Num())
 		{
 			continue;
 		}
 
-		Math::AABB instanceBounds = sourceMeshBounds[static_cast<size_t>(node.m_meshIndex)];
+		Math::AABB instanceBounds = sources[node.m_meshIndex].m_bounds;
 		if (!instanceBounds.IsValid())
 		{
 			continue;
@@ -598,34 +587,69 @@ bool ModelImporter::ImportModel(const std::string& assetFilepath,
 		{
 			instanceBounds.Apply(node.m_worldMatrix);
 		}
-		outBoundsAabb.Extend(instanceBounds);
+		bounds.Extend(instanceBounds);
 	}
 
-	bool bImported = outParsedMeshes.Num() > 0 && outBoundsAabb.IsValid();
-	if (bImported)
-	{
-		outBoundsSphere.m_center = 0.5f * outBoundsAabb.m_min + 0.5f * outBoundsAabb.m_max;
-		outBoundsSphere.m_radius = glm::distance(outBoundsAabb.m_max, outBoundsSphere.m_center);
-		bImported = Math::AllFinite(outBoundsSphere.m_center) && std::isfinite(outBoundsSphere.m_radius);
-	}
-
-	if (!bImported)
+	if (!bounds.IsValid())
 	{
 		outParsedMeshes.Clear();
-		outBoundsAabb = Math::AABB();
-		outBoundsSphere = Math::Sphere();
-		outInverseBind.Clear();
+		return false;
 	}
-
-	if (outGltfModel != nullptr && bImported)
+	const auto center = 0.5f * bounds.m_min + 0.5f * bounds.m_max;
+	const auto radius = glm::distance(bounds.m_max, center);
+	if (!Math::AllFinite(center) || !std::isfinite(radius))
 	{
-		*outGltfModel = std::move(gltfModel);
+		outParsedMeshes.Clear();
+		return false;
 	}
 
-	if (bImported)
+	model.m_boundsAabb = bounds;
+	model.m_boundsSphere.m_center = center;
+	model.m_boundsSphere.m_radius = radius;
+	model.m_inverseBind = std::move(parsedInverseBind);
+	model.m_sourceMeshes = std::move(sources);
+	PopulateModelSceneHierarchy(model, sceneNodes);
+	return true;
+}
+
+void ModelImporter::PopulateModelSceneHierarchy(Model& model, TVector<GltfImporterUtils::SceneNode>& sourceNodes)
+{
+	model.m_nodes.Clear();
+	model.m_renderInstances.Clear();
+	model.m_bSupportsEditableHierarchy = true;
+	model.m_nodes.Reserve(sourceNodes.Num());
+	for (auto& sourceNode : sourceNodes)
 	{
-		outInverseBind = std::move(parsedInverseBind);
+		Model::Node node{};
+		node.m_name = std::move(sourceNode.m_name);
+		node.m_sourceNodeIndex = sourceNode.m_sourceNodeIndex;
+		node.m_parentIndex = sourceNode.m_parentIndex;
+		node.m_meshIndex = sourceNode.m_meshIndex;
+		node.m_skinIndex = sourceNode.m_skinIndex;
+		node.m_localTransform = sourceNode.m_localTransform;
+		node.m_localMatrix = sourceNode.m_localMatrix;
+		node.m_worldMatrix = sourceNode.m_worldMatrix;
+		node.m_bTransformDecomposable = sourceNode.m_bTransformDecomposable;
+		model.m_bSupportsEditableHierarchy &= node.m_bTransformDecomposable && node.m_skinIndex < 0;
+		model.m_nodes.Add(std::move(node));
 	}
 
-	return bImported;
+	for (size_t nodeIndex = 0; nodeIndex < model.m_nodes.Num(); ++nodeIndex)
+	{
+		const Model::Node& node = model.m_nodes[nodeIndex];
+		if (!model.IsSourceMeshIndexValid(node.m_meshIndex))
+		{
+			continue;
+		}
+
+		const Model::SourceMesh& sourceMesh = model.m_sourceMeshes[static_cast<size_t>(node.m_meshIndex)];
+		for (uint32_t renderMeshIndex : sourceMesh.m_renderMeshIndices)
+		{
+			Model::RenderInstance instance{};
+			instance.m_renderMeshIndex = renderMeshIndex;
+			instance.m_nodeIndex = static_cast<int32_t>(nodeIndex);
+			instance.m_modelMatrix = node.m_skinIndex >= 0 ? glm::mat4(1.0f) : node.m_worldMatrix;
+			model.m_renderInstances.Add(std::move(instance));
+		}
+	}
 }

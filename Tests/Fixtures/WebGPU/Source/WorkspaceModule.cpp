@@ -94,7 +94,6 @@ namespace WebProbe
 		void BeginPlay() override
 		{
 			auto* registry = App::GetSubmodule<AssetRegistry>();
-			auto* importer = App::GetSubmodule<ModelImporter>();
 			const auto retained = registry->GetOrLoadFile("Content/Retained.png");
 			auto* textures = App::GetSubmodule<TextureImporter>();
 			TexturePtr image;
@@ -114,7 +113,42 @@ namespace WebProbe
 			{
 				throw std::runtime_error("CPU height samples lost precision");
 			}
+		}
 
+		void Tick(float) override
+		{
+			const auto& input = GetWorld()->GetInput();
+			constexpr float distances[] = { 0, 11, 13, 24, 34 };
+			for (uint32_t i = 0; i < 5; ++i)
+			{
+				if (input.IsKeyDown('1' + i))
+				{
+					GetOwner()->GetTransformComponent().SetPosition(glm::vec3(distances[i], 0, 3));
+				}
+			}
+			if (!m_spawned && input.IsKeyDown('N'))
+			{
+				CheckModelFactory();
+				m_spawned = GetWorld()->Instantiate("Runtime mesh");
+				m_spawned->GetTransformComponent().SetPosition(glm::vec3(34, 0, 0));
+				m_spawned->AddComponent<MeshRendererComponent>()->LoadModel("Content/Runtime.gltf");
+			}
+			if (m_spawned && input.IsKeyDown('M'))
+			{
+				m_spawned->GetComponent<MeshRendererComponent>()->LoadModel("Content/full.gltf");
+			}
+			if (m_spawned && input.IsKeyDown('X'))
+			{
+				GetWorld()->Destroy(m_spawned);
+				m_spawned = nullptr;
+			}
+		}
+
+	private:
+		static void CheckModelFactory()
+		{
+			auto* registry = App::GetSubmodule<AssetRegistry>();
+			auto* importer = App::GetSubmodule<ModelImporter>();
 			const auto id = registry->GetOrLoadFile("Content/Runtime.gltf");
 			auto model = registry->LoadAssetFromFile<Model>(id);
 			ModelPtr async;
@@ -136,35 +170,6 @@ namespace WebProbe
 			}
 		}
 
-		void Tick(float) override
-		{
-			const auto& input = GetWorld()->GetInput();
-			constexpr float distances[] = { 0, 11, 13, 24, 34 };
-			for (uint32_t i = 0; i < 5; ++i)
-			{
-				if (input.IsKeyDown('1' + i))
-				{
-					GetOwner()->GetTransformComponent().SetPosition(glm::vec3(distances[i], 0, 3));
-				}
-			}
-			if (!m_spawned && input.IsKeyDown('N'))
-			{
-				m_spawned = GetWorld()->Instantiate("Runtime mesh");
-				m_spawned->GetTransformComponent().SetPosition(glm::vec3(34, 0, 0));
-				m_spawned->AddComponent<MeshRendererComponent>()->LoadModel("Content/Runtime.gltf");
-			}
-			if (m_spawned && input.IsKeyDown('M'))
-			{
-				m_spawned->GetComponent<MeshRendererComponent>()->LoadModel("Content/full.gltf");
-			}
-			if (m_spawned && input.IsKeyDown('X'))
-			{
-				GetWorld()->Destroy(m_spawned);
-				m_spawned = nullptr;
-			}
-		}
-
-	private:
 		GameObjectPtr m_spawned;
 	};
 

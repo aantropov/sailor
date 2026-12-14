@@ -112,11 +112,12 @@ internal sealed class WebGpuPreview : IDisposable
         "SailorWeb.wasm" => "application/wasm",
         "game.json" or "shaders.json" => "application/json",
         "scene.world" or "assets.yaml" or "ThirdPartyLicenses.txt" => "text/plain; charset=utf-8",
-        "geometry.bin" or "Clouds.bin" => "application/octet-stream",
+        "Clouds.bin" => "application/octet-stream",
         _ when name.Length > 33 && Guid.TryParseExact(name[..32], "N", out _) => name[32..] switch
         {
             ".world" => "text/plain; charset=utf-8",
-            ".mesh" or ".data" => "application/octet-stream",
+            ".glb" => "model/gltf-binary",
+            ".data" => "application/octet-stream",
             ".png" => "image/png",
             ".jpg" or ".jpeg" => "image/jpeg",
             ".webp" => "image/webp",

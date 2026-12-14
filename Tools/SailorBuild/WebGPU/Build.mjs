@@ -1,65 +1,10 @@
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { compileShaders } from "./CompileShaders.mjs";
 
-const [tools, jobs, output, simplifier] = process.argv.slice(2);
+const [tools, jobs, output] = process.argv.slice(2);
 const read = name => readFileSync(join(output, name));
-
-// Append reduced index ranges to the owning file. All levels share one
-// vertex/skin buffer and arrive with the model's initial request.
-async function generateLods(manifest) {
-    const { default: createSimplifier } = await import(pathToFileURL(simplifier));
-    const module = await createSimplifier();
-    const shared = read("geometry.bin");
-    const groups = manifest.meshes.map(() => []);
-    for (const draw of manifest.draws)
-    {
-        groups[draw.source].push(draw);
-    }
-    let end = shared.length;
-    for (const [index, mesh] of manifest.meshes.entries())
-    {
-        if (!mesh.lods)
-        {
-            continue;
-        }
-        const bytes = mesh.file ? read(mesh.file) : shared;
-        let offset = mesh.file ? bytes.length : end;
-        for (const draw of groups[index])
-        {
-            const { vertexOffset, vertexStride, indexOffset, count } = draw;
-            const range = bytes.subarray(vertexOffset, indexOffset + count * 4);
-            const input = module._malloc(range.length + count * 4);
-            if (!input)
-            {
-                throw new Error("Not enough memory for LOD generation.");
-            }
-            const result = input + range.length;
-            module.HEAPU8.set(range, input);
-            draw.lods = [{ offset: indexOffset, count }];
-            for (let level = 1; level <= mesh.lods; ++level)
-            {
-                const n = module._SailorSimplify(result, input + indexOffset - vertexOffset,
-                    count, input, (indexOffset - vertexOffset) / vertexStride, vertexStride, mesh.reduction ** level);
-                if (!n || n >= draw.lods.at(-1).count)
-                {
-                    draw.lods.push(draw.lods.at(-1));
-                    continue;
-                }
-                draw.lods.push({ offset, count: n });
-                appendFileSync(join(output, mesh.file ?? "geometry.bin"), module.HEAPU8.subarray(result, result + n * 4));
-                offset += n * 4;
-                mesh.bytes += n * 4;
-            }
-            module._free(input);
-        }
-        if (!mesh.file)
-        {
-            end = offset;
-        }
-    }
-}
 
 function checkBindings(program, resources, material = false) {
     for (const { group, slot, fields, name } of program.vert.bindings.concat(program.frag.bindings))
@@ -136,12 +81,10 @@ try
         throw new Error("WebAssembly scene validation failed.");
     }
     if (!game._SailorFpsCap || !game._SailorDisplayScale ||
-        !game._SailorStreamProgress || !game._SailorWorldReady || !game._SailorCanRender)
+        !game._SailorStreamProgress || !game._SailorWorldReady || !game._SailorModelReady || !game._SailorCanRender)
     {
         throw new Error("Rebuild the WebAssembly runtime for graphics and chunk streaming.");
     }
-    await generateLods(manifest);
-    writeFileSync(join(output, "game.json"), JSON.stringify(manifest));
     console.log("WebAssembly validated " + count + " game objects.");
     const shaders = JSON.parse(readFileSync(jobs));
     for (const material of manifest.materials)

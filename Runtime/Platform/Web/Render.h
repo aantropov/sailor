@@ -19,7 +19,6 @@ namespace Sailor::Web
 	};
 
 	void ValidateRenderer(FileId uid);
-	void Initialize(World& world, const uint8_t* data, size_t length, const uint8_t* geometry, size_t bytes,
-		const uint8_t* clouds, size_t cloudBytes);
+	void Initialize(World& world, const uint8_t* data, size_t length, const uint8_t* clouds, size_t cloudBytes);
 	void Render(const Frame& frame);
 }

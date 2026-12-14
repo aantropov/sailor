@@ -72,6 +72,8 @@ test("Content is mounted by virtual path before game startup, without a packed b
     await assert.rejects(startGame(game, data, data, { files: { valid: file } }, async () => { throw new Error("missing file"); }), /missing file/);
 });
 
+const road = "0123456789abcdef0123456789abcdef.glb";
+
 function transport() {
     const game = wasm();
     const requests = [], completed = [];
@@ -89,8 +91,15 @@ function transport() {
         completed.push([new TextDecoder().decode(key), ...game.HEAPU8.subarray(ptr, ptr + size)]);
         return true;
     };
-    game._SailorMeshReady = (id, ptr, size) => {
-        completed.push([id, ...game.HEAPU8.subarray(ptr, ptr + size)]);
+    const mounted = new Map();
+    game.FS = {
+        writeFile: (path, data, options) => mounted.set(path, options.canOwn ? data : data.slice()),
+        unlink: path => assert.ok(mounted.delete(path)),
+        mkdirTree() {},
+        symlink: (path, name) => mounted.set(name, mounted.get(path))
+    };
+    game._SailorModelReady = (id, loaded) => {
+        completed.push([id, ...loaded ? mounted.get("/Cache/" + road) : []]);
         return true;
     };
     const files = assets(game, (file, signal) => {
@@ -103,7 +112,7 @@ function transport() {
         requests.push({ file, signal, reject, finish });
         return promise;
     }, assert.fail);
-    return { game, requests, completed, files };
+    return { game, requests, completed, files, mounted };
 }
 
 test("A canceled HTTP response cannot complete a new load of the same world", async () => {
@@ -119,16 +128,16 @@ test("A canceled HTTP response cannot complete a new load of the same world", as
     assert.equal(game.freed.length, 2);
 });
 
-test("A retired mesh cannot complete or fail a newer request for its slot", async () => {
+test("A retired model cannot complete or fail a newer request for its slot", async () => {
     const { game, requests, completed, files } = transport();
     game.requestWorld("1", "cell.world");
     for (let i = 0; i < 2; i++)
     {
-        game.requestMesh(1, "road.mesh");
-        game.cancelMesh(1);
+        game.requestModel(1, road);
+        game.cancelModel(1);
         assert.equal(requests.at(-1).signal.aborted, true);
     }
-    game.requestMesh(1, "road.mesh");
+    game.requestModel(1, road);
     assert.equal(requests[0].signal.aborted, false);
     const stale = requests[1].finish(1);
     requests[2].reject(new Error("late failure"));
@@ -140,7 +149,7 @@ test("A retired mesh cannot complete or fail a newer request for its slot", asyn
         assert.equal(current.byteLength, 0);
     }
     assert.deepEqual(completed, [[1, 3]]);
-    assert.equal(game.freed.length, 1);
+    assert.equal(game.freed.length, 0);
     assert.equal(files.progress().error, false);
     requests[0].finish(7);
     await setImmediate();
@@ -151,11 +160,52 @@ test("An empty startup mesh reports a failed upload even without world streaming
     t.mock.method(console, "warn", () => {});
     const { game, requests, completed, files } = transport();
     game._SailorStreamProgress = () => 0;
-    game.requestMesh(1, "road.mesh");
+    game.requestModel(1, road);
     requests[0].finish();
     await files.ready();
     assert.deepEqual(completed, [[1]]);
-    assert.match(files.progress().error.message, /road\.mesh/);
+    assert.ok(files.progress().error.message.includes(road));
+});
+
+test("A GLB is shared by simultaneous users and the temporary mount is released", async () => {
+    const { game, requests, completed, files, mounted } = transport();
+    game.requestModel(1, road);
+    game.requestModel(1, road);
+    assert.equal(requests.length, 1);
+    requests[0].finish(1, 2, 3);
+    await files.ready();
+    assert.deepEqual(completed, [[1, 1, 2, 3]]);
+    assert.equal(mounted.size, 0);
+    assert.throws(() => game.requestModel(1, "../" + road), /Invalid model/);
+});
+
+test("The model importer reuses a GLB mounted for animation", async () => {
+    const { game, requests, completed } = transport();
+    game._SailorStartPackage = () => 1;
+    const bytes = Uint8Array.of(7, 8);
+    await startGame(game, bytes, bytes, { files: { "character.glb": road } }, async file => {
+        assert.equal(file, road);
+        return bytes;
+    }, 1, 1);
+    game.requestModel(1, road);
+    assert.deepEqual(requests, []);
+    assert.deepEqual(completed, [[1, 7, 8]]);
+});
+
+test("An inactive character mounts its clips only while the GLB is resident", async () => {
+    const { game, requests, completed, files, mounted } = transport();
+    game._SailorStartPackage = () => 1;
+    const bytes = Uint8Array.of(7, 8);
+    await startGame(game, bytes, bytes, { files: { "actor.glb": { model: road } } }, assert.fail, 1, 1);
+    assert.equal(requests.length, 0);
+    assert.ok(!mounted.has("/Cache/" + road));
+    game.requestModel(2, road);
+    requests[0].finish(4, 5);
+    await files.ready();
+    assert.deepEqual(completed, [[2, 4, 5]]);
+    assert.deepEqual([...mounted.get("/Cache/" + road)], [4, 5]);
+    game.releaseModel(road);
+    assert.ok(!mounted.has("/Cache/" + road));
 });
 
 test("World transport reports failures to the importer and leaves retries to the engine", async t => {

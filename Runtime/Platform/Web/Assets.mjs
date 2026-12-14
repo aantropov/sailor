@@ -30,21 +30,36 @@ export async function startGame(game, scene, catalog, manifest, read, width, hei
     }
     game.FS.mkdirTree("/Cache");
     game.FS.mkdirTree("/Content");
+    game.modelSources = new Map();
     const entries = Object.entries(files);
     const queue = entries.values();
     async function mount() {
         for (const [path, file] of queue)
         {
             const inline = typeof file?.text === "string";
-            if ((!inline && (typeof file !== "string" || !/^[a-f0-9]{32}\.data$/i.test(file))) || /[\\:\0]/.test(path) ||
-                path.split("/").some(part => !part || part === "." || part === ".."))
+            const source = file?.model ?? file;
+            const model = typeof source === "string" && /^[a-f0-9]{32}\.glb$/.test(source);
+            if ((!inline && !model && (typeof file !== "string" || !/^[a-f0-9]{32}\.data$/i.test(file))) ||
+                /[\\:\0]/.test(path) || path.split("/").some(part => !part || part === "." || part === ".."))
             {
                 throw new Error("Invalid content entry " + path);
             }
             const dest = "/Content/" + path;
-            const bytes = inline ? new TextEncoder().encode(file.text) : await read(file);
             game.FS.mkdirTree(dest.slice(0, dest.lastIndexOf("/")));
+            if (model && file.model)
+            {
+                // An inactive character's clips follow the lifetime of its model.
+                game.FS.symlink("/Cache/" + source, dest);
+                game.modelSources.set(source, "streamed");
+                continue;
+            }
+            const bytes = inline ? new TextEncoder().encode(file.text) : await read(file);
             game.FS.writeFile(dest, bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), { canOwn: true });
+            if (model)
+            {
+                game.FS.symlink(dest, "/Cache/" + source);
+                game.modelSources.set(source, "mounted");
+            }
         }
     }
     await Promise.all(Array.from({ length: Math.min(6, entries.length) }, mount));
@@ -104,10 +119,10 @@ export function assets(game, load, fail, limit) {
         }
     }
     game.requestImage = (id, file) => track(decode(id, file));
-    // Numeric mesh slots and string world FileIds occupy distinct keys.
+    // Numeric model slots and string world FileIds occupy distinct keys.
     const requests = new Map();
     let error;
-    game.cancelMesh = game.cancelWorld = id => {
+    game.cancelModel = game.cancelWorld = id => {
         requests.get(id)?.abort();
         requests.delete(id);
     };
@@ -143,8 +158,51 @@ export function assets(game, load, fail, limit) {
         // when the browser keeps the fetch promise reachable for several frames.
         bytes?.transfer?.(0);
     }
-    game.requestMesh = (id, file) => track(transfer(id, file, bytes =>
-        withBytes(game, bytes, (ptr, length) => game._SailorMeshReady(id, ptr, length))));
+    game.requestModel = (id, file) => {
+        if (!/^[a-f0-9]{32}\.glb$/.test(file))
+        {
+            throw new Error("Invalid model filename " + file);
+        }
+        if (requests.has(id))
+        {
+            return;
+        }
+        if (game.modelSources?.get(file) === "mounted")
+        {
+            if (!game._SailorModelReady(id, true))
+            {
+                throw new Error("Invalid model " + file);
+            }
+            return;
+        }
+        track(transfer(id, file, bytes => {
+            if (!bytes)
+            {
+                return game._SailorModelReady(id, false);
+            }
+            const path = "/Cache/" + file;
+            const streamed = game.modelSources?.get(file) === "streamed";
+            // Static geometry borrows the download only for the synchronous import.
+            game.FS.writeFile(path, new Uint8Array(bytes), { canOwn: !streamed });
+            try
+            {
+                return game._SailorModelReady(id, true);
+            }
+            finally
+            {
+                if (!streamed)
+                {
+                    game.FS.unlink(path);
+                }
+            }
+        }));
+    };
+    game.releaseModel = file => {
+        if (game.modelSources?.get(file) === "streamed")
+        {
+            game.FS.unlink("/Cache/" + file);
+        }
+    };
     game.requestWorld = (id, file) => transfer(id, file, bytes => {
         const key = new TextEncoder().encode(id + "\0");
         return withBytes(game, key, uid => withBytes(game, bytes,

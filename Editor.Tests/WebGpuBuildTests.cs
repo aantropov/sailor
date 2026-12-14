@@ -189,8 +189,12 @@ public sealed class WebGpuBuildTests : IDisposable
         using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(Output, "game.json")));
         var game = manifest.RootElement;
         var mesh = Assert.Single(game.GetProperty("meshes").EnumerateArray());
-        Assert.Equal(new FileInfo(Path.Combine(Output, "geometry.bin")).Length, mesh.GetProperty("bytes").GetInt64());
-        Assert.Single(game.GetProperty("draws").EnumerateArray());
+        var glb = Assert.Single(Directory.GetFiles(Output, "*.glb"));
+        Assert.Equal(Path.GetFileName(glb), mesh.GetProperty("file").GetString());
+        Assert.False(File.Exists(Path.Combine(Output, "geometry.bin")));
+        Assert.Empty(Directory.GetFiles(Output, "*.mesh"));
+        Assert.False(game.TryGetProperty("draws", out _));
+        Assert.Single(mesh.GetProperty("parts").EnumerateArray());
         var models = game.GetProperty("models");
         Assert.Equal(2, models.GetArrayLength());
         Assert.Equal(0, models[0].GetProperty("geometry").GetInt32());
@@ -204,7 +208,7 @@ public sealed class WebGpuBuildTests : IDisposable
     [InlineData(false, false, -2)]
     [InlineData(true, true, 1)]
     [InlineData(true, true, -2)]
-    public void CookMatchesNativeTangentFrames(bool authored, bool collapsed, int scale)
+    public void GlbPreservesNodeScaleUvAndOptionalTangentAttributes(bool authored, bool collapsed, int scale)
     {
         var engine = PrepareProbe();
         const string id = "026B6356-57B0-45AD-B189-96503921533D";
@@ -238,39 +242,39 @@ public sealed class WebGpuBuildTests : IDisposable
         }));
 
         Export(engine);
-        var bytes = File.ReadAllBytes(Path.Combine(Output, "geometry.bin"));
-        Vector3 Direction(int offset) => new(BitConverter.ToSingle(bytes, offset),
-            BitConverter.ToSingle(bytes, offset + 4), BitConverter.ToSingle(bytes, offset + 8));
-        bool fallback = collapsed && !authored;
-        Assert.Equal(fallback ? Vector3.UnitZ : Vector3.UnitX * Math.Sign(scale), Direction(32));
-        Assert.Equal(fallback ? Vector3.UnitX : Vector3.UnitZ, Direction(44));
+        var file = Assert.Single(Directory.GetFiles(Output, "*.glb"));
+        using var doc = WorldChunkGeometry.OpenGltf(file, out var binary);
+        var gltf = doc.RootElement;
+        Assert.Equal(scale, gltf.GetProperty("nodes")[0].GetProperty("scale")[0].GetInt32());
+        var exported = gltf.GetProperty("meshes")[0].GetProperty("primitives")[0].GetProperty("attributes");
+        Assert.Equal(authored, exported.TryGetProperty("TANGENT", out _));
+        Assert.False(gltf.GetProperty("buffers")[0].TryGetProperty("uri", out _));
+        Assert.Equal(Convert.FromBase64String(buffer), Assert.Single(binary).ToArray());
     }
 
     [Fact]
-    public void CookWritesVerticesInTheRuntimeLayout()
+    public void ModelSourcesAreIndividualGlbsAndKeepTheirOriginalGeometry()
     {
         var engine = PrepareProbe();
-        Export(engine);
+        const string material = "{607948CB-4F49-4EF8-8B49-57E350DB38B1}";
         var box = Path.Combine(engine, "Models", "PhysicsBox", "PhysicsBox.gltf");
-        var source = Assert.Single(WorldChunkGeometry.Read(box, System.Numerics.Matrix4x4.Identity,
-            ["{607948CB-4F49-4EF8-8B49-57E350DB38B1}"], -1, false, default));
+        var surface = Assert.Single(WorldChunkGeometry.Read(box, Matrix4x4.Identity, [material], -1, false, default));
+        var id = Guid.NewGuid();
+        var path = Path.Combine(Content, "Standalone.glb");
+        WorldChunkGeometry.WriteGlb(path, [surface]);
+        File.WriteAllText(path + ".asset",
+            $"assetInfoType: Sailor::ModelAssetInfo\nfileId: '{id}'\nfilename: Standalone.glb\nmaterials: ['{material}']\n");
+        Export(engine);
         using var game = JsonDocument.Parse(File.ReadAllText(Path.Combine(Output, "game.json")));
-        var draw = Assert.Single(game.RootElement.GetProperty("draws").EnumerateArray());
-        const int stride = 72;
-        Assert.Equal(stride, draw.GetProperty("vertexStride").GetInt32());
-        Assert.False(draw.TryGetProperty("skinOffset", out _));
-        var bytes = File.ReadAllBytes(Path.Combine(Output, "geometry.bin"));
-        int offset = draw.GetProperty("vertexOffset").GetInt32();
-        foreach (var v in source.Vertices)
-        {
-            float At(int field) => BitConverter.ToSingle(bytes, offset + field);
-            Assert.Equal(v.Uv, new System.Numerics.Vector2(At(0), At(4)));
-            Assert.Equal(v.Position, new System.Numerics.Vector3(At(8), At(12), At(16)));
-            Assert.Equal(v.Normal, new System.Numerics.Vector3(At(20), At(24), At(28)));
-            Assert.Equal(v.Color, new System.Numerics.Vector4(At(56), At(60), At(64), At(68)));
-            offset += stride;
-        }
-        Assert.Equal(draw.GetProperty("indexOffset").GetInt32(), offset);
+        var meshes = game.RootElement.GetProperty("meshes").EnumerateArray().ToArray();
+        Assert.Equal(2, meshes.Length);
+        Assert.Equal(File.ReadAllBytes(path), File.ReadAllBytes(Path.Combine(Output, $"{id:N}.glb")));
+        Assert.False(game.RootElement.GetProperty("files").TryGetProperty("Standalone.glb", out _));
+        var converted = meshes.Single(mesh => mesh.GetProperty("fileId").GetGuid() != id);
+        var model = Path.Combine(Output, converted.GetProperty("file").GetString()!);
+        var result = Assert.Single(WorldChunkGeometry.Read(model, Matrix4x4.Identity, [material], -1, false, default));
+        Assert.Equal(surface.Vertices, result.Vertices);
+        Assert.Equal(surface.Indices, result.Indices);
     }
 
     [Theory]
@@ -307,9 +311,12 @@ public sealed class WebGpuBuildTests : IDisposable
         var bloom = frame.Single(pass => pass["name"].ToString() == "Bloom");
         Assert.Equal("0.35", Parameter(bloom, "vec4", "bloomIntensity")[0].ToString());
         Assert.Equal("AGX", Parameter(passes[^1], "string", "defines").ToString());
-        var draw = Assert.Single(game.GetProperty("draws").EnumerateArray());
-        Assert.Equal(36, draw.GetProperty("count").GetInt32());
-        Assert.Equal(draw.GetProperty("indexOffset").GetInt64() + 36 * 4, new FileInfo(Path.Combine(Output, "geometry.bin")).Length);
+        var mesh = Assert.Single(game.GetProperty("meshes").EnumerateArray());
+        var draw = Assert.Single(mesh.GetProperty("parts").EnumerateArray());
+        using var document = WorldChunkGeometry.OpenGltf(Path.Combine(Output, mesh.GetProperty("file").GetString()!), out _);
+        var primitive = document.RootElement.GetProperty("meshes")[0].GetProperty("primitives")[0];
+        var indices = primitive.GetProperty("indices").GetInt32();
+        Assert.Equal(36, document.RootElement.GetProperty("accessors")[indices].GetProperty("count").GetInt32());
         var material = Assert.Single(game.GetProperty("materials").EnumerateArray());
         var sampler = material.GetProperty("textures").GetProperty("baseColorSampler");
         Assert.True(sampler.GetProperty("srgb").GetBoolean());
@@ -334,7 +341,7 @@ public sealed class WebGpuBuildTests : IDisposable
         var variant = game.GetProperty("models")[0];
         int geometry = variant.GetProperty("geometry").GetInt32();
         Assert.Equal(model, game.GetProperty("meshes")[geometry].GetProperty("fileId").GetGuid());
-        Assert.Equal(geometry, draw.GetProperty("source").GetInt32());
+        Assert.Equal(-1, variant.GetProperty("meshIndex").GetInt32());
         Assert.Equal(0, draw.GetProperty("slot").GetInt32());
         Assert.Equal(new[] { "Sailor::MeshRendererComponent", "WebProbe::Spinner" },
             components.Children.Select(component => component["typename"].ToString()));
@@ -472,7 +479,7 @@ public sealed class WebGpuBuildTests : IDisposable
     JsonElement GraphSamplers(JsonElement game)
     {
         var catalog = (YamlMappingNode)ReadCatalog();
-        Assert.Equal("7", catalog["version"].ToString());
+        Assert.Equal("1", catalog["version"].ToString());
         Assert.False(catalog.Children.ContainsKey("renderers"));
         var assets = ((YamlMappingNode)catalog["assets"]).Children;
         var graph = assets.Single(entry => entry.Value["path"].ToString() == "DefaultRenderer.renderer");
@@ -689,11 +696,11 @@ public sealed class WebGpuBuildTests : IDisposable
         File.WriteAllText(Path.Combine(root, "index.html"), "game");
         File.WriteAllBytes(Path.Combine(root, "SailorWeb.wasm"), [0, 97, 115, 109]);
         File.WriteAllText(Path.Combine(root, "Assets.mjs"), "");
-        const string mesh = "cfccff90a045470799a34ad2fd8b0c87.mesh";
+        const string mesh = "cfccff90a045470799a34ad2fd8b0c87.glb";
         const string cell = "cfccff90a045470799a34ad2fd8b0c87.world";
-        File.WriteAllText(Path.Combine(root, mesh), "mesh");
+        File.WriteAllText(Path.Combine(root, mesh), "glb");
         File.WriteAllText(Path.Combine(root, cell), "world");
-        File.WriteAllText(Path.Combine(root, "secret.mesh"), "private");
+        File.WriteAllText(Path.Combine(root, "secret.glb"), "private");
         File.WriteAllText(Path.Combine(root, "secret.json"), "unrelated");
         File.WriteAllText(Path.Combine(root, "secret.png"), "unrelated");
         using var preview = new WebGpuPreview(root);
@@ -708,10 +715,10 @@ public sealed class WebGpuBuildTests : IDisposable
         foreach (var resource in new[] { mesh, cell })
         {
             using var response = await client.GetAsync(resource);
-            Assert.Equal(resource == mesh ? "application/octet-stream" : "text/plain", response.Content.Headers.ContentType?.MediaType);
+            Assert.Equal(resource == mesh ? "model/gltf-binary" : "text/plain", response.Content.Headers.ContentType?.MediaType);
             Assert.Equal(Path.GetExtension(resource)[1..], await response.Content.ReadAsStringAsync());
         }
-        foreach (var file in new[] { "secret.mesh", "secret.json", "secret.png", "sub/index.html", "..%2findex.html", "missing" })
+        foreach (var file in new[] { "secret.glb", "secret.json", "secret.png", "sub/index.html", "..%2findex.html", "missing" })
         {
             using var missing = await client.GetAsync(file);
             Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);

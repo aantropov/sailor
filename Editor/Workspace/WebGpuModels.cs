@@ -1,0 +1,250 @@
+#nullable enable
+
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Map = YamlDotNet.RepresentationModel.YamlMappingNode;
+
+namespace SailorEditor.Workspace;
+
+internal sealed partial class WebGpuAssets
+{
+    readonly Dictionary<string, string> _glbs = new(StringComparer.Ordinal);
+
+    int AddModel(Map properties, bool onDemand = false)
+    {
+        var id = Reference(properties, "model") ?? throw new InvalidDataException("A streamed mesh needs a model.");
+        var asset = Resolve(id, "Model");
+        int mesh = Integer(properties, "meshIndex", -1);
+        var overrides = Items(properties, "overrideMaterials").Select(item => AssetId(item, "overrideMaterials")).ToArray();
+        string key = $"{id}/{mesh}/" + string.Join("/", overrides);
+        if (_modelIds.TryGetValue(key, out int source))
+        {
+            return source;
+        }
+        var materials = Items(asset.Metadata, "materials").Select(item => item.ToString()).ToList();
+        for (int slot = 0; slot < overrides.Length; ++slot)
+        {
+            if (slot >= materials.Count)
+            {
+                materials.Add("");
+            }
+            if (overrides[slot] is { } material)
+            {
+                materials[slot] = material.ToString();
+            }
+        }
+        // Mesh selection and material overrides share a single request and upload per FileId.
+        if (!_geometryIds.TryGetValue(id, out int buffer))
+        {
+            buffer = _meshes.Count;
+            _geometryIds.Add(id, buffer);
+            _meshes.Add(ExportModel(id, asset, onDemand));
+        }
+        var bindings = _meshes[buffer].Parts.Select(draw =>
+        {
+            if (mesh != -1 && draw.MeshIndex != mesh)
+            {
+                return -1;
+            }
+            if (draw.Slot >= materials.Count || !Guid.TryParse(materials[draw.Slot], out var material))
+            {
+                throw new InvalidDataException($"Missing material slot {draw.Slot} in {asset.Path}.");
+            }
+            var binding = (material, draw.Skinned, -1);
+            _materialIds.TryAdd(binding, _materialIds.Count);
+            return _materialIds[binding];
+        }).ToArray();
+        if (bindings.All(i => i < 0))
+        {
+            throw new InvalidDataException($"Missing mesh {mesh} in {asset.Path}.");
+        }
+        source = _models.Count;
+        _modelIds.Add(key, source);
+        _models.Add(new(buffer, mesh, bindings, overrides.Select(value => value?.ToString() ?? "NullFileId").ToArray()));
+        return source;
+    }
+
+    Mesh ExportModel(Guid id, Asset asset, bool onDemand)
+    {
+        token.ThrowIfCancellationRequested();
+        if (Path.GetExtension(asset.Path).ToLowerInvariant() is not (".gltf" or ".glb"))
+        {
+            throw new InvalidDataException($"WebGPU requires a glTF or GLB model. {Path.GetFileName(asset.Path)}");
+        }
+        using var document = WorldChunkGeometry.OpenGltf(asset.Path, out var buffers);
+        var root = document.RootElement;
+        var file = WriteModelFile(id, asset.Path, root, buffers);
+        var parts = new List<Part>();
+        bool batch = Bool(asset.Metadata, "bShouldBatchByMaterial", true);
+        int index = 0;
+        foreach (var mesh in root.GetProperty("meshes").EnumerateArray())
+        {
+            var seen = new HashSet<int>();
+            foreach (var primitive in mesh.GetProperty("primitives").EnumerateArray())
+            {
+                if ((primitive.TryGetProperty("mode", out var mode) && mode.GetInt32() != 4) ||
+                    primitive.TryGetProperty("targets", out _) || primitive.TryGetProperty("extensions", out _))
+                {
+                    throw new InvalidDataException($"Unsupported glTF primitive in {asset.Path}.");
+                }
+                int material = primitive.TryGetProperty("material", out var slot) ? slot.GetInt32() : -1;
+                var attributes = primitive.GetProperty("attributes");
+                bool skinned = attributes.TryGetProperty("JOINTS_0", out _);
+                if (skinned != attributes.TryGetProperty("WEIGHTS_0", out _))
+                {
+                    throw new InvalidDataException($"Incomplete skin in {asset.Path}.");
+                }
+                if (!batch || seen.Add(material))
+                {
+                    parts.Add(new(index, batch ? Math.Max(material, 0) : parts.Count, skinned));
+                }
+            }
+            index++;
+        }
+        _package.Add(id.ToString(), CatalogAsset("model", asset));
+        if (parts.Any(part => part.Skinned))
+        {
+            if (!root.TryGetProperty("skins", out var skins) || skins.GetArrayLength() == 0)
+            {
+                throw new InvalidDataException($"Missing glTF skin in {asset.Path}.");
+            }
+            foreach (var skin in skins.EnumerateArray())
+            {
+                int bones = skin.GetProperty("joints").GetArrayLength();
+                if (bones is < 1 or > ushort.MaxValue || (skin.TryGetProperty("inverseBindMatrices", out var bind) &&
+                    root.GetProperty("accessors")[bind.GetInt32()].GetProperty("count").GetInt32() != bones))
+                {
+                    throw new InvalidDataException("Invalid inverse bind matrices.");
+                }
+            }
+            foreach (var node in Items(asset.Metadata, "animations"))
+            {
+                if (AssetId(node, "animations") is { } clip)
+                {
+                    AddClip(clip, onDemand ? asset.Path : null);
+                }
+            }
+        }
+        return new(id, file, parts.ToArray());
+    }
+
+    // GLBs pass through unchanged. For JSON glTF, combine its buffers without converting
+    // vertex attributes, hierarchy, skin or animation samplers to an engine-specific format.
+    string WriteModelFile(Guid id, string path, JsonElement root, List<ReadOnlyMemory<byte>> buffers)
+    {
+        if (_glbs.TryGetValue(path, out var file))
+        {
+            return file;
+        }
+        file = id.ToString("N") + ".glb";
+        _glbs.Add(path, file);
+        var destination = Path.Combine(output, file);
+        if (buffers.Count == 1 && root.GetProperty("buffers").GetArrayLength() == 1 &&
+            (!root.TryGetProperty("images", out var images) || images.EnumerateArray().All(image =>
+                !image.TryGetProperty("uri", out var uri) || uri.GetString()!.StartsWith("data:", StringComparison.OrdinalIgnoreCase))))
+        {
+            File.Copy(path, destination);
+            return file;
+        }
+
+        var directory = Path.GetDirectoryName(path)!;
+        var json = JsonObject.Create(root)!;
+        var offsets = new List<int>();
+        using var binary = new MemoryStream();
+        foreach (var source in root.GetProperty("buffers").EnumerateArray())
+        {
+            var bytes = source.TryGetProperty("uri", out var uri)
+                ? WorldChunkGeometry.ReadGltfUri(directory, uri.GetString()) : buffers[offsets.Count];
+            offsets.Add(checked((int)binary.Length));
+            binary.Write(bytes.Span[..source.GetProperty("byteLength").GetInt32()]);
+            while (binary.Length % 4 != 0)
+            {
+                binary.WriteByte(0);
+            }
+        }
+        foreach (var view in json["bufferViews"]!.AsArray())
+        {
+            view!["byteOffset"] = checked(offsets[view["buffer"]!.GetValue<int>()] + (view["byteOffset"]?.GetValue<int>() ?? 0));
+            view["buffer"] = 0;
+        }
+        json["buffers"] = new JsonArray(new JsonObject { ["byteLength"] = binary.Length });
+        if (json["images"] is JsonArray textures)
+        {
+            foreach (var texture in textures)
+            {
+                if (texture!["uri"]?.GetValue<string>() is { } uri && !uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+                {
+                    var bytes = WorldChunkGeometry.ReadGltfUri(directory, uri);
+                    string type = Path.GetExtension(uri).ToLowerInvariant() switch
+                    {
+                        ".jpg" or ".jpeg" => "jpeg", ".webp" => "webp", _ => "png",
+                    };
+                    texture["uri"] = $"data:image/{type};base64,{Convert.ToBase64String(bytes.Span)}";
+                }
+            }
+        }
+        WorldChunkGeometry.WriteGlb(destination, JsonSerializer.SerializeToUtf8Bytes(json), binary);
+        return file;
+    }
+
+    // Clips and CPU readers share the GLB with the renderer, even if they are exported first.
+    string IncludeModelSource(Guid id, Asset asset, string? onDemandModel = null)
+    {
+        if (!_glbs.TryGetValue(asset.Path, out var file))
+        {
+            using var document = WorldChunkGeometry.OpenGltf(asset.Path, out var buffers);
+            var modelId = File.Exists(asset.Path + ".asset") ? Reference(Read(asset.Path + ".asset"), "fileId") : null;
+            file = WriteModelFile(modelId ?? id, asset.Path, document.RootElement, buffers);
+        }
+        var path = ContentPath(asset.Path);
+        if (!path.EndsWith(".glb", StringComparison.OrdinalIgnoreCase))
+        {
+            path += ".glb";
+        }
+        if (asset.Path == onDemandModel)
+        {
+            _contentFiles.TryAdd(path, new { model = file });
+        }
+        else
+        {
+            _contentFiles[path] = file;
+        }
+        return path;
+    }
+
+    void AddClip(Guid id, string? onDemandModel = null)
+    {
+        if (_package.Children.ContainsKey(id.ToString()))
+        {
+            return;
+        }
+        var asset = Resolve(id, "Animation");
+        var entry = CatalogAsset("clip", asset);
+        entry.Children["path"] = IncludeModelSource(id, asset, onDemandModel);
+        _package.Add(id.ToString(), entry);
+    }
+
+    void AddAnimator(Map properties)
+    {
+        if (Reference(properties, "animation") is { } clip)
+        {
+            AddClip(clip);
+        }
+        if (Reference(properties, "controller") is { } controller && !_package.Children.ContainsKey(controller.ToString()))
+        {
+            _package.Add(controller.ToString(), SourceAsset("controller", Resolve(controller, "AnimationController")));
+        }
+        if (Reference(properties, "animationSet") is { } set && !_package.Children.ContainsKey(set.ToString()))
+        {
+            var asset = Resolve(set, "AnimationSet");
+            _package.Add(set.ToString(), SourceAsset("set", asset));
+            foreach (Map item in Items(Read(asset.Path), "clips"))
+            {
+                if (Reference(item, "animation") is { } slot)
+                {
+                    AddClip(slot);
+                }
+            }
+        }
+    }
+}

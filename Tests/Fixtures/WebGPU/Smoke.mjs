@@ -277,7 +277,8 @@ function publishStreaming(scene) {
     writeFileSync(path, stringify(probe));
     const site = publish("stream");
     writeFileSync(path, saved);
-    assert.equal(readFileSync(join(site, "geometry.bin")).length, 0);
+    assert.ok(!existsSync(join(site, "geometry.bin")));
+    assert.ok(!readdirSync(site).some(file => file.endsWith(".mesh")));
     write("full.world", readFileSync(join(content, "full.world"), "utf8").replace("Static", "Dynamic"));
     publish("dynamic-chunk", /only static objects/);
     writeFileSync(scene, original);
@@ -295,6 +296,8 @@ async function observeStreaming(page, site) {
     const files = [0, 1, 2].map(i => meshes.find(mesh =>
         mesh.fileId === "50966f00-59a9-4a28-bee3-45b72335cc6" + i).file);
     const dynamic = meshes.find(mesh => !files.includes(mesh.file)).file;
+    assert.equal(new Set([...files, dynamic]).size, 4);
+    assert.ok([...files, dynamic].every(name => name.endsWith(".glb")));
     const move = async (key, x) => {
         await page.keyboard.down(key);
         if (x !== undefined)
@@ -305,6 +308,8 @@ async function observeStreaming(page, site) {
     };
     const wait = file => page.waitForFunction(name => window.resident.includes(name), file);
     await wait(files[0]);
+    assert.deepEqual(await page.evaluate(() => performance.getEntriesByType("resource")
+        .filter(r => r.name.endsWith(".glb")).map(r => r.name.split("/").at(-1))), [files[0]]);
     await move("2", 11);
     const frame = await page.evaluate(() => window.framesUploaded);
     await page.waitForFunction(n => window.framesUploaded > n + 4, frame);
@@ -401,6 +406,13 @@ function publishAnimated(scene) {
         filename: "Skinned.gltf", fileId: model, animations: [clip], materials: ["607948CB-4F49-4EF8-8B49-57E350DB38B1"] }));
     writeFileSync(join(content, "Skinned.anim.asset"), stringify({ assetInfoType: "Sailor::AnimationAssetInfo",
         filename: "Skinned.gltf", fileId: clip, animationIndex: 0, skinIndex: 0 }));
+    const dormant = "21929C18-DFDD-40A0-BDD8-50F05412345A";
+    const dormantClip = "21929C18-DFDD-40A0-BDD8-50F05412345B";
+    writeFileSync(join(content, "Dormant.gltf"), JSON.stringify(mesh));
+    writeFileSync(join(content, "Dormant.gltf.asset"), stringify({ assetInfoType: "Sailor::ModelAssetInfo",
+        filename: "Dormant.gltf", fileId: dormant, animations: [dormantClip], materials: ["607948CB-4F49-4EF8-8B49-57E350DB38B1"] }));
+    writeFileSync(join(content, "Dormant.anim.asset"), stringify({ assetInfoType: "Sailor::AnimationAssetInfo",
+        filename: "Dormant.gltf", fileId: dormantClip, animationIndex: 0, skinIndex: 0 }));
     const world = parse(readFileSync(join(fixture, "Content/Probe.world"), "utf8"));
     const [renderer, animator] = world.prefabs[1].components;
     renderer.overrideProperties.model = model;
@@ -480,24 +492,18 @@ function publishAnimated(scene) {
     const effects = web.frame.filter(p => p.name === "PostProcess").map(p => p.tag);
     assert.deepEqual(effects, ["HBAO", "HBAOVertical", "HBAOHorizontal", "SSLR", "SSLRReconstruct", "SSLRComposite", "Tonemapping"]);
     assert.equal(web.frame.some(p => ["TAA", "MotionBlur", "EyeAdaptation", "Bloom", "AtmosphericFog"].includes(p.name)), false);
-    const source = game.meshes.findIndex(mesh => mesh.fileId === model.toLowerCase());
-    const draw = game.draws.find(draw => draw.source === source);
-    assert.equal(draw.vertexStride, 104);
-    for (const surface of game.draws)
-    {
-        assert.equal(surface.vertexOffset % surface.vertexStride, 0);
-        assert.equal(surface.indexOffset % 4, 0);
-    }
-    assert.equal(draw.indexOffset - draw.vertexOffset, count * draw.vertexStride);
-    const geometry = readFileSync(join(site, "geometry.bin"));
-    for (let i = draw.vertexOffset; i < draw.indexOffset; i += draw.vertexStride)
-    {
-        for (let joint = 0; joint < 4; ++joint)
-        {
-            assert.equal(geometry.readUInt32LE(i + 72 + joint * 4), 1);
-            assert.equal(geometry.readFloatLE(i + 88 + joint * 4), 0.25);
-        }
-    }
+    const character = game.meshes.find(entry => entry.fileId === model.toLowerCase());
+    assert.deepEqual(character.parts, [{ meshIndex: 0, slot: 0, skinned: true }]);
+    assert.equal(files["Skinned.gltf.glb"], character.file);
+    const inactive = game.meshes.find(entry => entry.fileId === dormant.toLowerCase());
+    assert.deepEqual(files["Dormant.gltf.glb"], { model: inactive.file });
+    const glb = readFileSync(join(site, character.file));
+    assert.equal(glb.readUInt32LE(0), 0x46546c67);
+    const gltf = JSON.parse(glb.subarray(20, 20 + glb.readUInt32LE(12)));
+    assert.equal(gltf.buffers.length, 1);
+    assert.equal(gltf.buffers[0].uri, undefined);
+    assert.deepEqual(gltf.skins, mesh.skins);
+    assert.deepEqual(gltf.animations, mesh.animations);
     // The particle node resolves its model and materials through the asset registry.
     assert.ok(!("particles" in game));
     const { assets } = parse(readFileSync(join(site, "assets.yaml"), "utf8"));
@@ -505,7 +511,7 @@ function publishAnimated(scene) {
     {
         assert.ok(Object.values(assets).some(entry => entry.path === "Experimental/MeshParticles/" + name));
     }
-    assert.deepEqual(readFileSync(join(site, files["Skinned.gltf"])), readFileSync(join(content, "Skinned.gltf")));
+    assert.ok(!files["Skinned.gltf"]);
     rmSync(graph);
     rmSync(trace);
     rmSync(join(content, "Trace.yaml"));
@@ -650,7 +656,7 @@ async function pointerCoordinates(page) {
 
 // Observe actual RHI commands. EmDawn passes byte ranges of the Wasm heap.
 function observeGpu(channel) {
-    const views = new WeakMap(), meshes = new Set(), landscape = new WeakSet();
+    const views = new WeakMap(), meshes = new Set(), landscape = new WeakSet(), uploads = new WeakMap();
     const vertexHeights = new WeakMap();
     window.heightSamples = [];
     window.framesUploaded = window.chunks = 0;
@@ -778,7 +784,11 @@ function observeGpu(channel) {
         ++window.framesUploaded;
     });
     observe(GPURenderPassEncoder, "setVertexBuffer", (_, pass, slot, buffer) => {
-        if (buffer.label.endsWith(".mesh"))
+        if (buffer.label === "11929c18dfdd40a0bdd850f05412345a.glb" && !window.skinUpload)
+        {
+            window.skinUpload = uploads.get(buffer);
+        }
+        if (buffer.label.endsWith(".glb"))
         {
             meshes.add(buffer.label);
         }
@@ -825,6 +835,14 @@ function observeGpu(channel) {
             vertexHeights.set(buffer, [data[3], data[8 * 18 + 3]]);
         }
         const words = new Uint32Array(data.buffer, address, data.length);
+        if (channel === "animation" && (buffer.usage & GPUBufferUsage.VERTEX) && (buffer.usage & GPUBufferUsage.INDEX))
+        {
+            // Check the actual data delivered to WebGPU, including the joint and weight fields.
+            uploads.set(buffer, Array.from({ length: 24 }, (_, vertex) => {
+                const first = vertex * 26 + 18;
+                return [...words.slice(first, first + 4), ...data.slice(first + 4, first + 8)];
+            }));
+        }
         if (buffer.label === "frameData" && data.length >= 54 && offset === 0)
         {
             window.observer = data[48];
@@ -932,8 +950,9 @@ async function verifyMipBudget(page, directory, address) {
         await route.fulfill({ contentType: "image/png", body: Buffer.from(pixels[levels.indexOf(size)], "base64") });
     });
     // At a distance of 3 m a 2 m radius requests the top mip at this resolution.
-    game.draws[0].bounds.fill(2, 3);
     const catalog = parse(readFileSync(join(directory, "assets.yaml"), "utf8"));
+    const box = catalog.assets[game.meshes[0].fileId].metadata;
+    box.unitScale = 4;
     // A cooked but initially invisible material contributes an unrequested texture.
     const replacement = { ...detailSampler, fileId: "10b696b5-bfb6-4c05-a7c6-f1cae2930ec1", file: "replacement.png" };
     const entry = structuredClone(catalog.assets[detailSampler.fileId]);
@@ -978,7 +997,7 @@ async function verifyMipBudget(page, directory, address) {
     assert.deepEqual(await page.evaluate(() => window.boundMips.at(-1).sort((a, b) => a - b)), [256, 512]);
     assert.equal(requested.filter(size => size === 512).length, 1);
     // A surface extending beyond the viewport still needs its full texture.
-    game.draws[0].bounds.fill(12, 3);
+    box.unitScale = 24;
     profile.textureStreamingBudgetMiB = 4;
     await page.setViewportSize({ width: 192, height: 128 });
     await page.reload();
@@ -1123,6 +1142,12 @@ async function verify(browser, directory, channel, expectedSizes) {
         if (channel === "animation")
         {
             await page.waitForFunction(() => window.joint > 0.15);
+            assert.deepEqual(await page.evaluate(() => window.skinUpload),
+                Array.from({ length: 24 }, () => [1, 1, 1, 1, .25, .25, .25, .25]));
+            assert.equal(await page.evaluate(() => performance.getEntriesByType("resource")
+                .filter(r => r.name.endsWith("11929c18dfdd40a0bdd850f05412345a.glb")).length), 1);
+            assert.equal(await page.evaluate(() => performance.getEntriesByType("resource")
+                .some(r => r.name.endsWith("21929c18dfdd40a0bdd850f05412345a.glb"))), false);
             const result = await page.evaluate(() => [window.firstJoint, window.tiles, window.rotation, window.chunks,
                 window.pipelines.has("Blur.shader HORIZONTAL EVSM"), window.pipelines.has("ComputeLightCulling.shader"),
                 window.samples.depth, window.samples.opaque]);
@@ -1367,7 +1392,7 @@ try
     assert.deepEqual(catalog.graphics.presets.High.maxResolution, webGPU.maxResolution);
     assert.equal(readFileSync(settings, "utf8"), desktop);
     rmSync(settings);
-    // Displace the box away from the camera and mask it with a texture.
+    // The glTF root rotates local +Y to world -Z. Offset the vertex before applying that matrix.
     // The front face must be 2.75 m away in both the depth and color passes.
     const graph = join(workspace, "Content/DefaultRenderer.renderer");
     const renderer = parse(readFileSync(join(engine, "Content/DefaultRenderer.renderer"), "utf8"));
@@ -1403,7 +1428,7 @@ try
     const originalMaterial = readFileSync(material, "utf8");
     writeFileSync(material, originalMaterial + "\nbCustomDepthShader: true\n");
     writeFileSync(source, original.replace("tint.rgba", "tint.bgra")
-        .replace("vec4(position, 1.0)", "vec4(position - vec3(0.0, 0.0, 0.25), 1.0)")
+        .replace("vec4(position, 1.0)", "vec4(position + vec3(0.0, 0.25, 0.0), 1.0)")
         .replace("    MaterialData m =", "    if (d > 0.99)\n    {\n      discard;\n    }\n    MaterialData m =")
         .replace("  struct MaterialData", "  layout(set=2, binding=3) uniform sampler2D g_sceneDepthSampler; struct MaterialData")
         .replace("if(base", "if(abs(texture(g_sceneDepthSampler, vec2(0.5)).r - 2.75) > 0.02 || base"));

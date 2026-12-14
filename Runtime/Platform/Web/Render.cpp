@@ -176,13 +176,12 @@ Package& Package::Get()
 	return package;
 }
 
-void Web::Initialize(World& world, const uint8_t* data, size_t length, const uint8_t* geometry, size_t bytes,
-	const uint8_t* clouds, size_t cloudBytes)
+void Web::Initialize(World& world, const uint8_t* data, size_t length, const uint8_t* clouds, size_t cloudBytes)
 {
 	const auto samples = App::GetActiveGraphicsSettings().m_msaaSamples > 1 ? EMsaaSamples::Samples_4 : EMsaaSamples::Samples_1;
 	App::AddSubmodule(TSubmodule<Renderer>::Make(App::GetMainWindowPlatform(), samples, false));
 	ShaderCompiler::Source::Get().LoadPackage(Json::parse(data, data + length), world.GetAllocator());
-	package.Load(geometry, bytes, clouds, cloudBytes);
+	package.Load(clouds, cloudBytes);
 	view = RHISceneViewPtr::Make();
 }
 
@@ -301,11 +300,11 @@ void Web::Render(const Frame& frame)
 	driver.CollectGarbage_RenderThread();
 }
 
-extern "C" EMSCRIPTEN_KEEPALIVE bool SailorMeshReady(uint32_t id, const uint8_t* bytes, size_t size)
+extern "C" EMSCRIPTEN_KEEPALIVE bool SailorModelReady(uint32_t id, bool loaded)
 {
 	try
 	{
-		package.MeshReady(id, bytes, size);
+		package.ModelReady(id, loaded);
 		return true;
 	}
 	catch (const std::exception& error)

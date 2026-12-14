@@ -127,12 +127,11 @@ function bindInput(game) {
 }
 
 // Keep the borrowed upload buffers out of the animation loop's closure.
-function initRenderer(game, programs, geometry, clouds) {
+function initRenderer(game, programs, clouds) {
     const data = new TextEncoder().encode(JSON.stringify(programs));
     return withBytes(game, data, (pointer, length) =>
-        withBytes(game, geometry, (mesh, bytes) =>
-            withBytes(game, clouds, (volume, size) =>
-                game._SailorInitRenderer(pointer, length, mesh, bytes, volume, size))));
+        withBytes(game, clouds, (volume, size) =>
+            game._SailorInitRenderer(pointer, length, volume, size)));
 }
 
 async function start() {
@@ -141,11 +140,11 @@ async function start() {
         throw new Error("WebGPU is unavailable. Open this game in a WebGPU browser on localhost or HTTPS.");
     }
     let diagnostic;
-    const [adapter, game, manifest, scene, catalog, geometry, { programs, requiredLimits }] = await Promise.all([
+    const [adapter, game, manifest, scene, catalog, { programs, requiredLimits }] = await Promise.all([
         navigator.gpu.requestAdapter({ powerPreference: "high-performance" }),
         createSailor({ canvas, printErr: text => { diagnostic = text; console.error(text); } }),
         load("game.json").then(r => r.json()), load("scene.world").then(r => r.arrayBuffer()),
-        load("assets.yaml").then(r => r.arrayBuffer()), load("geometry.bin").then(r => r.arrayBuffer()),
+        load("assets.yaml").then(r => r.arrayBuffer()),
         load("shaders.json").then(r => r.json())
     ]);
     if (!adapter)
@@ -163,8 +162,7 @@ async function start() {
         features.push("indirect-first-instance");
     }
     const requiredFeatures = features.filter(name => adapter.features.has(name));
-    requiredLimits.maxBufferSize = manifest.meshes.reduce((max, mesh) => Math.max(max, mesh.bytes),
-        Math.max(Math.min(256 * 1024 * 1024, adapter.limits.maxBufferSize), geometry.byteLength));
+    requiredLimits.maxBufferSize = adapter.limits.maxBufferSize;
     for (const [limit, value] of Object.entries(requiredLimits))
     {
         if (value > adapter.limits[limit])
@@ -208,7 +206,7 @@ async function start() {
         throw new Error(diagnostic || "The scene does not match the build.");
     }
     run.signal.addEventListener("abort", () => game._SailorCloseAudio(), { once: true });
-    if (!initRenderer(game, programs, geometry, clouds))
+    if (!initRenderer(game, programs, clouds))
     {
         throw new Error(diagnostic || "Could not initialize WebGPU.");
     }

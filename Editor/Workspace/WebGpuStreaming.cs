@@ -1,7 +1,5 @@
 #nullable enable
 
-using System.Security.Cryptography;
-using System.Text;
 using YamlDotNet.RepresentationModel;
 using Map = YamlDotNet.RepresentationModel.YamlMappingNode;
 
@@ -11,11 +9,8 @@ internal sealed partial class WebGpuAssets
 {
     readonly HashSet<string> _streamRequests = new(StringComparer.Ordinal);
 
-    static string MeshName(string key) =>
-        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key)).AsSpan(0, 16)) + ".mesh";
-
     // Game code can select a model by its content path at run time. Keep the catalog in
-    // the package and fetch vertex/index buffers only when a renderer first selects it.
+    // the package and fetch the GLB only when a renderer first selects it.
     void IncludeRuntimeModels()
     {
         foreach (var (id, asset) in _assets)
@@ -34,7 +29,7 @@ internal sealed partial class WebGpuAssets
                 continue;
             }
             token.ThrowIfCancellationRequested();
-            AddModel(new Map { { "model", id.ToString() } }, true);
+            AddModel(new Map { { "model", id.ToString() } }, onDemand: true);
         }
     }
 
@@ -91,8 +86,8 @@ internal sealed partial class WebGpuAssets
                 {
                     throw new InvalidDataException($"Unexpected component or undeclared model in {path}.");
                 }
-                int source = AddModel(properties, true);
-                if (_draws[_models[source].Geometry].Any(draw => draw.VertexStride == SkinnedStride))
+                int source = AddModel(properties);
+                if (_meshes[_models[source].Geometry].Parts.Any(part => part.Skinned))
                 {
                     throw new InvalidDataException($"Skinned models cannot be streamed as static world chunks. {path}");
                 }

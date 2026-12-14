@@ -3,9 +3,7 @@
 #include <emscripten.h>
 #include "AssetRegistry/Animation/AnimationImporter.h"
 #include "AssetRegistry/Animation/AnimationControllerImporter.h"
-#include "AssetRegistry/Model/GltfImporterUtils.h"
 #include "AssetRegistry/Shader/ShaderAssetInfo.h"
-#include <tiny_gltf.h>
 #include "Platform/Web/Assets.h"
 #include "Platform/Web/Package.h"
 #include "AssetRegistry/Material/MaterialImporter.h"
@@ -344,64 +342,33 @@ Tasks::TaskPtr<ModelPtr> ModelImporter::LoadModel(FileId uid, ModelPtr& out)
 {
 	auto& source = AssetRegistry::Source::Get();
 	auto& package = Package::Get();
-	auto task = source.Load(uid, out, this, [&](const YAML::Node& record, const auto& allocator)
+	auto task = source.Load(uid, out, this, [&](const YAML::Node&, const auto& allocator)
 	{
-		const auto& indices = package.m_geometryById[uid];
-		if (indices.IsEmpty())
+		const uint32_t* index = nullptr;
+		if (!package.m_geometryById.Find(uid, index))
 		{
 			throw std::runtime_error("Missing geometry for " + uid.ToString());
 		}
 		auto model = ModelPtr::Make(allocator, uid);
-		// Draw vertices already include the glTF node transform. The importer
-		// and the scene share each RHIMesh, including its pending GPU upload.
-		model->m_bSupportsEditableHierarchy = false;
-		for (const auto index : indices)
+		// Publish stable mesh handles before the asynchronous GLB and GPU upload.
+		for (const auto& part : package.m_geometry[*index].parts)
 		{
-			auto& geometry = package.m_geometry[index];
-			for (auto& draw : geometry.draws)
+			if (part.meshIndex >= model->m_sourceMeshes.Num())
 			{
-				const auto part = static_cast<uint32_t>(model->m_meshes.Num());
-				model->m_meshes.Add(draw.GetMesh());
-				model->m_renderInstances.Add({ part });
-				if (draw.meshIndex >= model->m_sourceMeshes.Num())
-				{
-					model->m_sourceMeshes.Resize(draw.meshIndex + 1);
-				}
-				auto& mesh = model->m_sourceMeshes[draw.meshIndex];
-				mesh.m_renderMeshIndices.Add(part);
-				mesh.m_bounds.Extend(draw.bounds);
+				model->m_sourceMeshes.Resize(part.meshIndex + 1);
 			}
-			model->m_boundsAabb.Extend(geometry.bounds);
-			if (geometry.meshIndex == Model::AllMeshes)
-			{
-				break;
-			}
-		}
-		model->m_boundsSphere = model->m_boundsAabb.ToSphere();
-		if (record["skinned"].as<bool>(false))
-		{
-			const auto file = m_assetRegistry->GetAssetInfoPtr(uid)->GetAssetFilepath();
-			tinygltf::Model gltf;
-			std::string error, warning;
-			if (!GltfImporterUtils::LoadModel(file, true, gltf, error, warning) ||
-				!GltfImporterUtils::ReadInverseBind(gltf, model->GetInverseBind()) || model->GetInverseBind().IsEmpty())
-			{
-				throw std::runtime_error("Invalid skin in " + file + " " + error);
-			}
+			const auto i = static_cast<uint32_t>(model->m_meshes.Num());
+			model->m_sourceMeshes[part.meshIndex].m_renderMeshIndices.Add(i);
+			auto mesh = RHI::RHIMeshPtr::Make();
+			mesh->m_materialIndex = part.slot;
+			model->m_meshes.Add(std::move(mesh));
 		}
 		model->Flush();
 		return model;
 	});
 	if (out && source.m_deviceReady && !out->IsReady())
 	{
-		for (const auto index : package.m_geometryById[uid])
-		{
-			package.RequestGeometry(index, true);
-			if (package.m_geometry[index].meshIndex == Model::AllMeshes)
-			{
-				break;
-			}
-		}
+		package.RequestGeometry(package.m_geometryById[uid], true);
 	}
 	return task;
 }
@@ -515,7 +482,16 @@ Tasks::TaskPtr<MaterialPtr> MaterialImporter::LoadMaterial(FileId uid, MaterialP
 
 // Cooked loads complete synchronously. The same ownership check applies to
 // deferred collection and Force, which has no pending worker to wait for here.
-bool ModelImporter::TryUnloadAsset(FileId uid, bool) { return AssetRegistry::Source::Get().TryUnload(uid, this); }
+bool ModelImporter::TryUnloadAsset(FileId uid, bool)
+{
+	if (!AssetRegistry::Source::Get().TryUnload(uid, this))
+	{
+		return false;
+	}
+	Package::Get().ReleaseGeometry(uid);
+	return true;
+}
+
 bool TextureImporter::TryUnloadAsset(FileId uid, bool bForce)
 {
 	const auto slot = static_cast<uint32_t>(GetTextureIndex(uid));

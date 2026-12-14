@@ -52,7 +52,7 @@ internal sealed partial class WebGpuAssets
                 renderer.Add("overrideMaterials", new Sequence(Enumerable.Range(0, slots)
                     .Select(_ => (YamlNode)new YamlScalarNode(replacement.ToString()))));
             }
-            sources.Add(Number(AddModel(renderer, true)));
+            sources.Add(Number(AddModel(renderer)));
         }
         record.Add("sources", sources);
         _landscapes.Add(record);
