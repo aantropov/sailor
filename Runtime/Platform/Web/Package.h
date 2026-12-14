@@ -87,6 +87,7 @@ namespace Sailor::Web
 			RHIMeshPtr& GetMesh();
 			void Bind(const RHIBufferPtr& vertices, const RHIBufferPtr& indices);
 		};
+		enum class MeshState { Unloaded, Pending, Resident, Failed };
 		struct Geometry
 		{
 			FileId fileId;
@@ -97,10 +98,10 @@ namespace Sailor::Web
 			TVector<uint32_t> variants;
 			uint32_t revision = 0;
 			uint32_t used = 0;
-			bool pending = false;
-			bool resident = false;
+			MeshState state = MeshState::Unloaded;
 
 			void Bind(const RHIBufferPtr& storage);
+			void SetUploadFailed(bool failed);
 		};
 		struct Model
 		{
@@ -111,7 +112,7 @@ namespace Sailor::Web
 		};
 
 		uint32_t FindModel(FileId id, int32_t mesh, const TVector<MaterialPtr>& materials) const;
-		bool RequestGeometry(uint32_t index);
+		bool RequestGeometry(uint32_t index, bool retry = false);
 		void Bind(Model& model, const TerrainMesh* terrain = nullptr);
 		friend class Sailor::ModelImporter;
 		friend class Sailor::Material;

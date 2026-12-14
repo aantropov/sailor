@@ -158,12 +158,16 @@ On both platforms `WorldStreamingComponent` loads the manifest and `WorldChunkSt
 chooses the detail level, orders requests by distance and applies the manifest's
 hysteresis, concurrency and publication limits. The browser fetches individual
 `.world` and `.mesh` files on demand. Each world contains ordinary static
-prefabs with asset references. The browser cancels discarded requests and
-ignores stale responses, including late replies for the same FileId.
+prefabs with asset references. The browser cancels unused world and mesh
+requests once the last owner releases the asset. Late replies cannot affect a
+new request for the same file.
 
 Simulation waits for the first observer update and all initial transitions.
-A replacement becomes visible once its geometry, materials and texture previews
-are ready. Serve `.world` as `text/plain` and `.mesh` and `.bin` as `application/octet-stream`.
+An unavailable startup file stops loading and reports the error. During play,
+a failed cell transfer keeps the previous detail visible. The engine can retry
+after 120 frames if the cell is still needed. A replacement becomes visible
+once its geometry, materials and texture previews are ready.
+Serve `.world` as `text/plain` and `.mesh` and `.bin` as `application/octet-stream`.
 
 Project code can use `MeshRendererComponent::LoadModel("Content/Models/Car.glb")`
 for an imported project model with material sidecars. The exporter catalogs

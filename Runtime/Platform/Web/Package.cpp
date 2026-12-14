@@ -279,8 +279,16 @@ void Package::Geometry::Bind(const RHIBufferPtr& storage)
 		}
 		draw.Bind(storage, storage);
 	}
-	pending = false;
-	resident = true;
+	state = MeshState::Resident;
+}
+
+void Package::Geometry::SetUploadFailed(bool failed)
+{
+	state = failed ? MeshState::Failed : MeshState::Unloaded;
+	for (auto& draw : draws)
+	{
+		draw.GetMesh()->SetUploadFailed(failed);
+	}
 }
 
 void Package::Bind(Model& model, const TerrainMesh* terrain)
@@ -539,17 +547,22 @@ uint32_t Package::FindModel(FileId id, int32_t mesh, const TVector<MaterialPtr>&
 	return best;
 }
 
-bool Package::RequestGeometry(uint32_t index)
+bool Package::RequestGeometry(uint32_t index, bool retry)
 {
 	auto& mesh = m_geometry[index];
 	mesh.used = m_frame;
-	if (!mesh.resident && !mesh.pending && !mesh.file.empty())
+	// The streamer retries through the model factory. A draw must not retry every frame.
+	if (retry && mesh.state == MeshState::Failed)
 	{
-		mesh.pending = true;
+		mesh.SetUploadFailed(false);
+	}
+	if (mesh.state == MeshState::Unloaded && !mesh.file.empty())
+	{
+		mesh.state = MeshState::Pending;
 		++m_pending;
 		EM_ASM({ Module.requestMesh($0, UTF8ToString($1)); }, index, mesh.file.c_str());
 	}
-	return mesh.resident;
+	return mesh.state == MeshState::Resident;
 }
 
 bool Package::Request(uint32_t source)
@@ -576,13 +589,18 @@ bool Package::Request(uint32_t source)
 
 void Package::MeshReady(uint32_t source, const uint8_t* bytes, size_t size)
 {
-	if (source >= m_geometryCount || !m_geometry[source].pending)
+	if (source >= m_geometryCount || m_geometry[source].state != MeshState::Pending)
 	{
 		throw std::runtime_error("Unexpected mesh upload.");
 	}
 	auto& mesh = m_geometry[source];
-	mesh.Bind(UploadGeometry(bytes, size, mesh.file));
 	--m_pending;
+	if (!bytes)
+	{
+		mesh.SetUploadFailed(true);
+		return;
+	}
+	mesh.Bind(UploadGeometry(bytes, size, mesh.file));
 }
 
 void Package::Publish(const Frame& frame)
@@ -615,7 +633,7 @@ void Package::Publish(const Frame& frame)
 		driver->SetDebugName(draw.mesh->m_vertexBuffer, "Landscape"_h);
 		mesh.draws.Clear(false);
 		mesh.draws.Add(std::move(draw));
-		mesh.resident = true;
+		mesh.state = MeshState::Resident;
 		model.materials.Clear(false);
 		model.materials.Add(terrain.material);
 		Bind(model, &terrain);
@@ -699,9 +717,10 @@ void Package::Publish(const Frame& frame)
 		meshes->SetPackagedInstance(i, &record);
 	}
 	m_active.Resize(count);
-	for (auto& mesh : m_geometry)
+	for (uint32_t i = 0; i < m_geometryCount; ++i)
 	{
-		if (mesh.file.empty() || !mesh.resident || mesh.used == m_frame)
+		auto& mesh = m_geometry[i];
+		if (mesh.file.empty() || mesh.state == MeshState::Unloaded || mesh.used == m_frame)
 		{
 			continue;
 		}
@@ -716,6 +735,11 @@ void Package::Publish(const Frame& frame)
 			}
 			continue;
 		}
+		if (mesh.state == MeshState::Pending)
+		{
+			EM_ASM({ Module.cancelMesh($0); }, i);
+			--m_pending;
+		}
 		for (auto source : mesh.variants)
 		{
 			m_models[source].topology.Clear();
@@ -724,7 +748,7 @@ void Package::Publish(const Frame& frame)
 		{
 			draw.mesh.Clear();
 		}
-		mesh.resident = false;
+		mesh.state = MeshState::Unloaded;
 	}
 	++m_frame;
 }

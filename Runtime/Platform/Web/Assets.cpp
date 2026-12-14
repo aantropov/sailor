@@ -396,7 +396,7 @@ Tasks::TaskPtr<ModelPtr> ModelImporter::LoadModel(FileId uid, ModelPtr& out)
 	{
 		for (const auto index : package.m_geometryById[uid])
 		{
-			package.RequestGeometry(index);
+			package.RequestGeometry(index, true);
 			if (package.m_geometry[index].meshIndex == Model::AllMeshes)
 			{
 				break;

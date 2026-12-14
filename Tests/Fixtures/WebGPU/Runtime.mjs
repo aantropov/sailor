@@ -89,9 +89,13 @@ function transport() {
         completed.push([new TextDecoder().decode(key), ...game.HEAPU8.subarray(ptr, ptr + size)]);
         return true;
     };
+    game._SailorMeshReady = (id, ptr, size) => {
+        completed.push([id, ...game.HEAPU8.subarray(ptr, ptr + size)]);
+        return true;
+    };
     const files = assets(game, (file, signal) => {
         const { promise, resolve, reject } = Promise.withResolvers();
-        requests.push({ file, signal, reject, finish: value => resolve(new Response(Uint8Array.of(value))) });
+        requests.push({ file, signal, reject, finish: (...bytes) => resolve(new Response(Uint8Array.of(...bytes))) });
         return promise;
     }, assert.fail);
     return { game, requests, completed, files };
@@ -108,6 +112,40 @@ test("A canceled HTTP response cannot complete a new load of the same world", as
     await setImmediate();
     assert.deepEqual(completed, [["road", 2]]);
     assert.equal(game.freed.length, 2);
+});
+
+test("A retired mesh cannot complete or fail a newer request for its slot", async () => {
+    const { game, requests, completed, files } = transport();
+    game.requestWorld("1", "cell.world");
+    for (let i = 0; i < 2; i++)
+    {
+        game.requestMesh(1, "road.mesh");
+        game.cancelMesh(1);
+        assert.equal(requests.at(-1).signal.aborted, true);
+    }
+    game.requestMesh(1, "road.mesh");
+    assert.equal(requests[0].signal.aborted, false);
+    requests[1].finish(1);
+    requests[2].reject(new Error("late failure"));
+    requests[3].finish(3);
+    await files.ready();
+    assert.deepEqual(completed, [[1, 3]]);
+    assert.equal(game.freed.length, 1);
+    assert.equal(files.progress().error, false);
+    requests[0].finish(7);
+    await setImmediate();
+    assert.deepEqual(completed[1], ["1", 7]);
+});
+
+test("An empty startup mesh reports a failed upload even without world streaming", async t => {
+    t.mock.method(console, "warn", () => {});
+    const { game, requests, completed, files } = transport();
+    game._SailorStreamProgress = () => 0;
+    game.requestMesh(1, "road.mesh");
+    requests[0].finish();
+    await files.ready();
+    assert.deepEqual(completed, [[1]]);
+    assert.match(files.progress().error.message, /road\.mesh/);
 });
 
 test("World transport reports failures to the importer and leaves retries to the engine", async t => {

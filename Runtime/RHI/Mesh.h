@@ -34,7 +34,7 @@ namespace Sailor::RHI
 
 		SAILOR_API virtual bool IsReady() const override;
 
-	protected:
-
+		// An upload can also fail before a GPU fence exists.
+		void SetUploadFailed(bool bFailed) { m_bHasInitializationFailed.store(bFailed, std::memory_order_release); }
 	};
 };

@@ -309,16 +309,36 @@ async function observeStreaming(page, site) {
     const frame = await page.evaluate(() => window.framesUploaded);
     await page.waitForFunction(n => window.framesUploaded > n + 4, frame);
     assert.deepEqual(await page.evaluate(() => window.resident), [files[0]]);
-    let resume;
-    const blocked = new Promise(resolve => { resume = resolve; });
-    await page.route("**/" + files[1], async route => { await blocked; await route.continue(); });
-    const request = page.waitForRequest("**/" + files[1]);
+    // Block one near mesh until canceled and fail one far mesh during play.
+    await page.evaluate(([near, far]) => {
+        const load = window.fetch;
+        window.fetch = (file, options) => {
+            if (file === near && !window.blockedMesh)
+            {
+                window.blockedMesh = options.signal;
+                return new Promise((_, reject) => {
+                    options.signal.onabort = () => reject(options.signal.reason);
+                });
+            }
+            if (file === far)
+            {
+                window.fetch = load;
+                window.missedFrame = window.framesUploaded;
+                return Promise.resolve(new Response(null, { status: 503 }));
+            }
+            return load(file, options);
+        };
+    }, files.slice(1));
     await move("3", 13);
-    await request;
+    await page.waitForFunction(() => !!window.blockedMesh);
     assert.deepEqual(await page.evaluate(() => window.resident), [files[0]]);
-    resume();
+    await move("1", 0);
+    await page.waitForFunction(() => window.blockedMesh.aborted);
+    await move("3", 13);
     await wait(files[1]);
     await move("4", 24);
+    await page.waitForFunction(() => window.framesUploaded > window.missedFrame + 5);
+    assert.deepEqual(await page.evaluate(() => window.resident), [files[1]]);
     await wait(files[2]);
     await move("5", 34);
     await page.waitForFunction(() => !window.resident.length);
@@ -344,7 +364,7 @@ async function observeStreaming(page, site) {
     await page.keyboard.up("x");
     await move("1", 0);
     await wait(files[0]);
-    console.log("Streamed full/near/far, retained the previous mesh during a delayed load, unloaded, spawned, replaced and retired a runtime model.");
+    console.log("Streamed full/near/far, verified mesh cancellation, retry and runtime model replacement and retirement.");
 }
 
 // Use the engine's box with a two-joint skin. Its object transform remains
@@ -1031,7 +1051,7 @@ async function verify(browser, directory, channel, expectedSizes) {
         if (channel === "stream")
         {
             await observeStreaming(page, directory);
-            assert.deepEqual(errors, []);
+            assert.deepEqual(errors, ["World streaming: road: chunk GPU upload failed"]);
             return;
         }
         if (channel === "animation")

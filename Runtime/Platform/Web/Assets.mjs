@@ -61,12 +61,6 @@ export function assets(game, load, fail, limit) {
         pending.add(promise);
         promise.catch(fail).finally(() => pending.delete(promise));
     }
-    game.requestMesh = (id, file) => track(load(file).then(r => r.arrayBuffer()).then(bytes => {
-        if (!withBytes(game, bytes, (ptr, length) => game._SailorMeshReady(id, ptr, length)))
-        {
-            throw new Error("Failed to upload " + file);
-        }
-    }));
     async function decode(id, file) {
         let bitmap;
         try
@@ -110,46 +104,57 @@ export function assets(game, load, fail, limit) {
         }
     }
     game.requestImage = (id, file) => track(decode(id, file));
-    const worlds = new Map();
+    // Numeric mesh slots and string world FileIds occupy distinct keys.
+    const requests = new Map();
     let error;
-    game.cancelWorld = id => {
-        worlds.get(id)?.abort();
-        worlds.delete(id);
+    game.cancelMesh = game.cancelWorld = id => {
+        requests.get(id)?.abort();
+        requests.delete(id);
     };
-    game.requestWorld = (id, file) => {
+    async function transfer(id, file, complete) {
         const request = new AbortController();
-        worlds.set(id, request);
-        function complete(bytes) {
-            const key = new TextEncoder().encode(id + "\0");
-            return withBytes(game, key, uid => withBytes(game, bytes,
-                (ptr, length) => game._SailorWorldReady(uid, ptr, length)));
+        requests.set(id, request);
+        let bytes, failure;
+        try
+        {
+            const response = await load(file, request.signal);
+            bytes = await response.arrayBuffer();
         }
-        load(file, request.signal).then(response => response.arrayBuffer()).then(bytes => {
-            if (worlds.get(id) === request)
-            {
-                worlds.delete(id);
-                if (!complete(bytes))
-                {
-                    throw new Error("Invalid world " + file);
-                }
-            }
-        }, reason => {
-            if (worlds.get(id) === request)
-            {
-                worlds.delete(id);
-                complete(null);
-                error = reason;
-                console.warn("Cannot load " + file, reason);
-            }
-        }).catch(fail);
-    };
+        catch (reason)
+        {
+            failure = reason;
+        }
+        // A late response can arrive after this slot was requested again.
+        if (requests.get(id) !== request)
+        {
+            return;
+        }
+        requests.delete(id);
+        if (!bytes?.byteLength)
+        {
+            complete(null);
+            error = failure || new Error("Empty asset " + file);
+            console.warn("Cannot load " + file, error);
+        }
+        else if (!complete(bytes))
+        {
+            throw new Error("Invalid asset " + file);
+        }
+    }
+    game.requestMesh = (id, file) => track(transfer(id, file, bytes =>
+        withBytes(game, bytes, (ptr, length) => game._SailorMeshReady(id, ptr, length))));
+    game.requestWorld = (id, file) => transfer(id, file, bytes => {
+        const key = new TextEncoder().encode(id + "\0");
+        return withBytes(game, key, uid => withBytes(game, bytes,
+            (ptr, length) => game._SailorWorldReady(uid, ptr, length)));
+    }).catch(fail);
     return {
         ready: () => Promise.all(pending),
         progress() {
             const pointer = game._SailorStreamProgress();
             if (!pointer)
             {
-                return { pending: false };
+                return { pending: false, error };
             }
             const [loaded, queued, failed] = new Uint32Array(game.HEAPU8.buffer, pointer, 3);
             return { loaded, total: loaded + queued, pending: queued > 0, error: error || !!failed };
