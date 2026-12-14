@@ -29,7 +29,7 @@ namespace Sailor::GraphicsDriver::WebGPU
 		WebGPUGraphicsDriver();
 		~WebGPUGraphicsDriver() override;
 
-		void PackReflections(RHISceneReflectionsSnapshot& snapshot);
+		void PrepareReflectionTextures(RHISceneReflectionsSnapshot& snapshot) override;
 		const wgpu::Queue& Queue() const { return m_queue; }
 		uint64_t GetPresentedFrameCount() const override { return m_presented; }
 		void Resize(glm::ivec2 extent);

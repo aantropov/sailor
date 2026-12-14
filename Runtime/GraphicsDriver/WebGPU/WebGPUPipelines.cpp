@@ -347,9 +347,7 @@ void PipelineCache::Bind(Commands& cmd, wgpu::ComputePassEncoder* compute)
 			}
 			else
 			{
-				const uint32_t mip = binding && resource.m_type == EShaderBindingType::StorageImage &&
-					(*binding)->GetTextureBindings().Num() > 1 ? cmd.storageMip : 0;
-				auto image = binding ? (*binding)->GetTextureBinding(mip) : RHITexturePtr{};
+				auto image = binding ? (*binding)->GetTextureBinding() : RHITexturePtr{};
 				if (!image)
 				{
 					missing();
@@ -426,12 +424,6 @@ void WebGPUGraphicsDriver::Dispatch(RHICommandListPtr cmd, RHIShaderPtr computeS
 	if (sizePushConstantsData)
 	{
 		PushConstants(cmd, {}, sizePushConstantsData, pPushConstantsData);
-	}
-	// Writable cubemap arrays bind one six-layer view at the mip selected by the first push word.
-	list.storageMip = 0;
-	if (groupSizeZ == 6 && sizePushConstantsData >= sizeof(list.storageMip))
-	{
-		std::memcpy(&list.storageMip, pPushConstantsData, sizeof(list.storageMip));
 	}
 	list.pipeline = m_pipelines->Compute(computeShader);
 	list.bindings = bindings;

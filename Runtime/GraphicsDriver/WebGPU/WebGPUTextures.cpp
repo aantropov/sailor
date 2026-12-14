@@ -305,7 +305,7 @@ void WebGPUGraphicsDriver::CopyImageToBuffer(RHICommandListPtr cmd, RHITexturePt
 
 // WGSL has cube arrays, but no unbounded table of independently sized cubes.
 // Align every probe's last mip and publish the first usable level per slot.
-void WebGPUGraphicsDriver::PackReflections(RHISceneReflectionsSnapshot& snapshot)
+void WebGPUGraphicsDriver::PrepareReflectionTextures(RHISceneReflectionsSnapshot& snapshot)
 {
 	uint32_t levels = 0, count = 0;
 	for (uint32_t slot = 0; slot < MaxReflectionProbes; ++slot)

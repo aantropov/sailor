@@ -2416,6 +2416,14 @@ void main() { result.value = params.value; }
 			requireEnvironmentGroup(filter);
 			RequireSpirvCombinedImageSamplerBinding(filter, 0u, 0u);
 			RequireSpirvStorageImageBinding(filter, 0u, 1u);
+			Require(filter.FindBinding(0u, 1u)->count == 1u, "each dispatch writes one cubemap mip");
+			const auto& module = filter.GetModule();
+			if (module.push_constant_block_count)
+			{
+				const auto& block = module.push_constant_blocks[0];
+				Require(block.member_count == 1u && block.members[0].offset == 0u && block.members[0].size == sizeof(float),
+					"the reflection filter only pushes roughness");
+			}
 		}
 		const ReflectedShader giResolve(compileRuntimeCompute("Shaders/GlobalIlluminationResolve.shader"));
 		for (uint32_t binding = 12u; binding <= 14u; ++binding)

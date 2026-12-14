@@ -186,6 +186,7 @@ add_executable(SailorWeb
   Runtime/FrameGraph/DepthHighZNode.cpp
   Runtime/FrameGraph/DepthPrepassNode.cpp
   Runtime/FrameGraph/EnvironmentNode.cpp
+  Runtime/FrameGraph/ReflectionFilter.cpp
   Runtime/FrameGraph/EnvironmentSource.cpp
   Runtime/FrameGraph/EyeAdaptationNode.cpp
   Runtime/FrameGraph/FrameGraphNode.cpp

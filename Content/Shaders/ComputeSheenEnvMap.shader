@@ -11,14 +11,12 @@ glslCompute: |
   const float Epsilon = 0.00001;
   const uint NumSamples = 1024;
   const float InvNumSamples = 1.0 / float(NumSamples);
-  const int NumMipLevels = 8;
 
   layout(set=0, binding=0) uniform samplerCube rawEnvMap;
-  layout(set=0, binding=1, rgba16f) restrict writeonly uniform imageCube sheenEnvMap[NumMipLevels];
+  layout(set=0, binding=1, rgba16f) restrict writeonly uniform imageCube envMap;
 
   layout(push_constant) uniform PushConstants
   {
-    int level;
     float roughness;
   } pushConstants;
 
@@ -31,7 +29,7 @@ glslCompute: |
   {
     vec2 st =
       (vec2(gl_GlobalInvocationID.xy) + vec2(0.5)) /
-      vec2(imageSize(sheenEnvMap[pushConstants.level]));
+      vec2(imageSize(envMap));
     vec2 uv = 2.0 * vec2(st.x, 1.0 - st.y) - vec2(1.0);
 
     vec3 direction;
@@ -69,7 +67,7 @@ glslCompute: |
   layout(local_size_x=ENVIRONMENT_GROUP_SIZE, local_size_y=ENVIRONMENT_GROUP_SIZE) in;
   void main(void)
   {
-    ivec2 outputSize = imageSize(sheenEnvMap[pushConstants.level]);
+    ivec2 outputSize = imageSize(envMap);
     if(gl_GlobalInvocationID.x >= outputSize.x ||
       gl_GlobalInvocationID.y >= outputSize.y)
     {
@@ -126,7 +124,7 @@ glslCompute: |
       ? color / weight
       : textureLod(rawEnvMap, normal, 0.0).rgb;
     imageStore(
-      sheenEnvMap[pushConstants.level],
+      envMap,
       ivec3(gl_GlobalInvocationID),
       vec4(color, 1.0));
   }

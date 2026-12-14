@@ -1,14 +1,9 @@
 #include "ECS/ReflectionProbeRendering.h"
-#include "AssetRegistry/AssetRegistry.h"
-#include "AssetRegistry/Shader/ShaderCompiler.h"
 #include "RHI/CommandList.h"
 #include "RHI/Cubemap.h"
 #include "RHI/Renderer.h"
 #include "RHI/Shader.h"
 #include "RHI/Texture.h"
-#if defined(SAILOR_WEBGPU)
-#include "GraphicsDriver/WebGPU/WebGPUGraphicsDriver.h"
-#endif
 
 #include <algorithm>
 
@@ -25,22 +20,7 @@ void ReflectionProbeRenderState::EnsureWarmup()
 	m_warmup = Tasks::CreateTaskWithResult<bool>("Prepare reflection probe shaders"_h,
 		[]()
 		{
-			if (!LocalReflectionCaptureJob::WarmupShaders())
-			{
-				return false;
-			}
-			auto registry = App::GetSubmodule<AssetRegistry>();
-			auto compiler = App::GetSubmodule<ShaderCompiler>();
-			for (const auto path : { "Shaders/ComputeEnvMap_IBL.shader", "Shaders/ComputeSheenEnvMap.shader" })
-			{
-				auto info = registry->GetAssetInfoPtr(path);
-				ShaderSetPtr shader;
-				if (!info || !compiler->LoadShader_Immediate(info->GetFileId(), shader) || !shader || !shader->IsReady())
-				{
-					return false;
-				}
-			}
-			return true;
+			return LocalReflectionCaptureJob::WarmupShaders() && ReflectionFilter{}.Prepare(true);
 		}, EThreadType::Worker);
 	m_warmup->Run();
 }
@@ -171,6 +151,7 @@ void ReflectionProbeRenderState::PublishSnapshot()
 {
 	auto snapshot = TRefPtr<RHISceneReflectionsSnapshot>::Make();
 	snapshot->m_revision = ++m_revision;
+	bool hasTextures = false;
 	for (uint32_t slot = 0u; slot < MaxReflectionProbes; ++slot)
 	{
 		const auto& probe = m_probes[slot];
@@ -178,6 +159,7 @@ void ReflectionProbeRenderState::PublishSnapshot()
 		{
 			continue;
 		}
+		hasTextures = true;
 		auto& data = snapshot->m_probes[slot];
 		const auto& parameters = probe.m_request.m_parameters;
 		data.m_positionRadius = glm::vec4(glm::vec3(parameters.m_positionBlend),
@@ -187,9 +169,10 @@ void ReflectionProbeRenderState::PublishSnapshot()
 		snapshot->m_textures[slot * 2u] = probe.m_specular;
 		snapshot->m_textures[slot * 2u + 1u] = probe.m_sheen;
 	}
-#if defined(SAILOR_WEBGPU)
-	static_cast<GraphicsDriver::WebGPU::WebGPUGraphicsDriver*>(Renderer::GetDriver().GetRawPtr())->PackReflections(*snapshot);
-#endif
+	if (hasTextures)
+	{
+		Renderer::GetDriver()->PrepareReflectionTextures(*snapshot);
+	}
 	m_snapshot = std::move(snapshot);
 }
 
@@ -314,53 +297,7 @@ bool ReflectionProbeRenderState::StartFiltering(Work& work)
 			return false;
 		}
 	}
-	const auto filter = [&](const RHICubemapPtr& target, bool isSheen)
-	{
-		const uint32_t first = isSheen ? 0u : 1u;
-		if (!isSheen)
-		{
-			commands->ImageMemoryBarrier(command, raw, EImageLayout::TransferSrcOptimal);
-			commands->ImageMemoryBarrier(command, target, EImageLayout::TransferDstOptimal);
-			if (!commands->BlitImage(command, raw, target, glm::ivec4(0, 0, size, size), glm::ivec4(0, 0, size, size)))
-			{
-				return false;
-			}
-		}
-		commands->ImageMemoryBarrier(command, raw, EImageLayout::ShaderReadOnlyOptimal);
-		commands->ImageMemoryBarrier(command, target, EImageLayout::ComputeWrite);
-		for (uint32_t level = first; level < levels; ++level)
-		{
-			auto bindings = driver->CreateShaderBindings();
-			const RHITexturePtr mip = level == 0u ? target : target->GetMipLevel(level);
-			TVector<RHITexturePtr> outputs;
-			// Each dispatch addresses output zero. Repeating that view also keeps
-			// the existing fixed-size shader interface valid at every resolution.
-			for (uint32_t output = 0u; output < (isSheen ? 8u : 9u); ++output)
-			{
-				outputs.Add(mip);
-			}
-			driver->AddSamplerToShaderBindings(bindings, "rawEnvMap"_h, raw, 0u);
-			driver->AddStorageImageToShaderBindings(bindings, isSheen ? "sheenEnvMap"_h : "envMap"_h, outputs, 1u);
-			bindings->RecalculateCompatibility();
-			struct PushConstants
-			{
-				int32_t m_level;
-				float m_roughness;
-			};
-			const PushConstants push{ 0, float(level) / float(levels - 1u) };
-			const uint32_t groups = EnvironmentGroupCount(size >> level);
-			const uint32_t before = command->GetNumRecordedCommands();
-			commands->Dispatch(command, (isSheen ? m_sheenShader : m_specularShader)->GetComputeShaderRHI(),
-				groups, groups, 6u, { bindings }, &push, sizeof(push));
-			if (command->GetNumRecordedCommands() == before)
-			{
-				return false;
-			}
-		}
-		commands->ImageMemoryBarrier(command, target, EImageLayout::ShaderReadOnlyOptimal);
-		return true;
-	};
-	const bool recorded = filter(specular, false) && filter(sheen, true);
+	const bool recorded = m_filter.Record(command, raw, specular, sheen);
 	commands->ImageMemoryBarrier(command, raw, EImageLayout::ShaderReadOnlyOptimal);
 	commands->EndCommandList(command);
 	if (!recorded)
@@ -391,21 +328,7 @@ void ReflectionProbeRenderState::Poll(const RHIFrameGraphPtr& graph)
 		m_lock.Unlock();
 		return;
 	}
-	if (!m_specularShader || !m_sheenShader)
-	{
-		auto registry = App::GetSubmodule<AssetRegistry>();
-		auto compiler = App::GetSubmodule<ShaderCompiler>();
-		for (const auto entry : { std::pair("Shaders/ComputeEnvMap_IBL.shader", &m_specularShader),
-			std::pair("Shaders/ComputeSheenEnvMap.shader", &m_sheenShader) })
-		{
-			auto info = registry->GetAssetInfoPtr(entry.first);
-			if (info)
-			{
-				compiler->LoadShader(info->GetFileId(), *entry.second);
-			}
-		}
-	}
-	if (!m_specularShader || !m_sheenShader || !m_specularShader->IsReady() || !m_sheenShader->IsReady())
+	if (!m_filter.Prepare())
 	{
 		m_lock.Unlock();
 		return;

@@ -3193,7 +3193,7 @@ frame:
 
 		ShaderSetPtr ExchangeLocalFilterShader(bool bSheen, ShaderSetPtr replacement)
 		{
-			auto& shader = bSheen ? m_pComputeSheenShader : m_pComputeSpecularShader;
+			auto& shader = bSheen ? m_filter.m_sheen : m_filter.m_specular;
 			auto previous = shader;
 			shader = std::move(replacement);
 			return previous;

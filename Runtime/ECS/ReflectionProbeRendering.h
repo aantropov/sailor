@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ECS/LightingReflection.h"
+#include "FrameGraph/ReflectionFilter.h"
 #include "RHI/Reflections.h"
 
 namespace Sailor
@@ -75,8 +76,7 @@ namespace Sailor
 		TVector<Work> m_work;
 		RHI::RHISceneReflectionsSnapshotPtr m_snapshot;
 		Tasks::TaskPtr<bool> m_warmup;
-		ShaderSetPtr m_specularShader;
-		ShaderSetPtr m_sheenShader;
+		Framegraph::ReflectionFilter m_filter;
 		uint64_t m_generation = 0u;
 		uint64_t m_revision = 0u;
 	};

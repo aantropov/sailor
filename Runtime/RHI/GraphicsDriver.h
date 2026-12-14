@@ -58,6 +58,8 @@ namespace Sailor::Platform
 
 namespace Sailor::RHI
 {
+	class RHISceneReflectionsSnapshot;
+
 	class IGraphicsDriver
 	{
 	public:
@@ -278,6 +280,9 @@ namespace Sailor::RHI
 		SAILOR_API void TrackDelayedInitialization(IDelayedInitialization* pResource, RHIFencePtr handle);
 
 		SAILOR_API virtual RHI::RHITexturePtr GetOrAddMsaaFramebufferRenderTarget(RHI::EFormat textureFormat, glm::ivec2 extent, uint32_t attachmentIndex = 0u) = 0;
+
+		// Backends with independent cubemap bindings consume the snapshot directly.
+		SAILOR_API virtual void PrepareReflectionTextures(RHISceneReflectionsSnapshot&) {}
 
 	protected:
 

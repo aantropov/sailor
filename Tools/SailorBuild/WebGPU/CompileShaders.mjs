@@ -137,8 +137,7 @@ function lowerBindings(source, slots, inputs) {
     source = source.replace(/\bwriteonly\s+buffer\b/g, "buffer");
     for (const [, name] of source.matchAll(/\bimageCube\s+(\w+)/g))
     {
-        source = source.replace(new RegExp("\\b" + name + "\\s*\\[[^\\]]+\\]", "g"), name)
-            .replace(new RegExp("imageSize\\(\\s*" + name + "\\s*\\)", "g"), "imageSize(" + name + ").xy");
+        source = source.replace(new RegExp("imageSize\\(\\s*" + name + "\\s*\\)", "g"), "imageSize(" + name + ").xy");
     }
     source = source.replace(/\bimageCube\b/g, "image2DArray");
     const group = /layout\s*\([^)]*set\s*=\s*2\b[^)]*\)\s+uniform\s+sampler2D\s+textureSamplers/.test(source) ? 2 : 3;

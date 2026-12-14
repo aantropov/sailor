@@ -45,7 +45,6 @@ namespace Sailor::GraphicsDriver::WebGPU
 		wgpu::TextureFormat depth{};
 		RHITexturePtr depthSource, depthResolve;
 		uint32_t samples = 1;
-		uint32_t storageMip = 0;
 		glm::ivec2 extent{};
 		glm::vec4 viewport{}, scissor{};
 		glm::vec2 depthRange{ 0, 1 };
