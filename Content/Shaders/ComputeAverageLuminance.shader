@@ -24,7 +24,7 @@ glslCompute: |
     float speedUp;
     float speedDown;
     float resetHistory;
-    float padding1;
+    float highlightProtectionEV;
     float padding2;
   } PushConstants;
   
@@ -67,6 +67,10 @@ glslCompute: |
               clamp(PushConstants.lowPercentile, 0.0f, 1.0f);
             const float highRank = float(nonBlackCount) *
               clamp(PushConstants.highPercentile, 0.0f, 1.0f);
+            // Meter the brightest tenth of the same trimmed range. Excluded
+            // outliers such as the sun disc never enter either average.
+            const float brightRank = mix(lowRank, highRank, 0.9f);
+            float brightBins = 0.0f;
             float cumulative = 0.0f;
             float includedCount = 0.0f;
             float weightedBins = 0.0f;
@@ -79,15 +83,23 @@ glslCompute: |
                   0.0f);
                 includedCount += included;
                 weightedBins += included * float(index);
+                brightBins += max(min(nextCumulative, highRank) - max(cumulative, brightRank), 0.0f) * float(index);
                 cumulative = nextCumulative;
             }
 
-            const float weightedLogAverage =
-              weightedBins / max(includedCount, 1.0f) - 1.0f;
-            weightedAvgLum = exp2(
-              (weightedLogAverage / 254.0f) *
-                PushConstants.log2LuminanceRange +
-              PushConstants.minLog2Luminance);
+            const float meanBin = weightedBins / max(includedCount, 1.0f);
+            const float stopsPerBin = PushConstants.log2LuminanceRange / 254.0f;
+            float logAverage = (meanBin - 1.0f) * stopsPerBin + PushConstants.minLog2Luminance;
+            if (PushConstants.highlightProtectionEV > 0.0f)
+            {
+                // Allow normal contrast, then hold bright regions near two stops
+                // above the meter. Fade out as the scene approaches night.
+                const float brightBin = brightBins / max(highRank - brightRank, 1.0f);
+                const float contrastEV = (brightBin - meanBin) * stopsPerBin;
+                logAverage += smoothstep(-1.0f, 3.0f, logAverage) *
+                    clamp(contrastEV - 1.9f, 0.0f, PushConstants.highlightProtectionEV);
+            }
+            weightedAvgLum = exp2(logAverage);
         }
 
         weightedAvgLum = clamp(

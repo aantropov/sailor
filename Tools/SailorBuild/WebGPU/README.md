@@ -258,6 +258,18 @@ linear depth, about 40 MiB at 1920 × 1080. A changed render size or camera
 cut starts a new history. Call `CameraComponent::ResetMotionHistory()` for
 an explicit cut, for instance when entering a vehicle.
 
+### Exposure in backlit scenes
+
+`EyeAdaptation` uses `metering` for centre weight, low percentile, high
+percentile and optional highlight protection in EV. The fourth value
+defaults to zero. For example, `metering: [1.5, 0.45, 0.98, 2.8]` allows up
+to 2.8 stops of compensation when a bright sky dominates a darker street.
+The meter uses the brightest tenth of the retained histogram interval.
+The sun disc and isolated lamps above the high percentile stay excluded.
+Protection fades out in dim scenes before temporal adaptation. This works
+in the existing histogram pass on both Vulkan and WebGPU. The lightweight
+Web graph continues to meter the environment directly.
+
 ## From a renderer asset to the canvas
 
 1. The exporter registers each referenced `.renderer` by `FileId`, including

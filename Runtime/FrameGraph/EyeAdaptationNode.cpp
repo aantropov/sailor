@@ -149,7 +149,7 @@ void EyeAdaptationNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 			speedUp,
 			speedDown,
 			m_bAverageLuminanceInitialized ? 0.0f : 1.0f,
-			0.0f,
+			std::max(metering.w, 0.0f),
 			0.0f
 		};
 
