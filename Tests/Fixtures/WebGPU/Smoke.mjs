@@ -695,6 +695,9 @@ function observeGpu(channel) {
     observe(GPURenderPassEncoder, "drawIndexedIndirect", () => window.usedIndirect = true);
     if (channel === "animation")
     {
+        observe(GPUAdapter, "requestDevice", adapter => {
+            window.adapterIndirect = adapter.features.has("indirect-first-instance");
+        });
         observe(GPUDevice, "createCommandEncoder", device => {
             window.canDrawIndirect = device.features.has("indirect-first-instance");
         });
@@ -1089,14 +1092,16 @@ async function verify(browser, directory, channel, expectedSizes) {
             assert.equal(Math.min(...samples), height(32768));
             assert.equal(Math.max(...samples), height(32769));
             // Opaque depth has CPU arguments. Only GPU-culled draws need an indirect buffer.
-            const { directDepth, indirect, supported, culling } = await page.evaluate(() => ({
-                directDepth: window.directDepth, indirect: Boolean(window.usedIndirect), supported: window.canDrawIndirect,
+            const { directDepth, indirect, advertised, enabled, culling } = await page.evaluate(() => ({
+                directDepth: window.directDepth, indirect: Boolean(window.usedIndirect),
+                advertised: window.adapterIndirect, enabled: window.canDrawIndirect,
                 culling: [...window.pipelines].some(name => name.startsWith("ComputeMeshCulling.shader"))
             }));
             assert.equal(directDepth, true);
             assert.equal(await page.evaluate(() => window.boxCastsShadow), true, "Skinned box missing from shadow draws");
-            assert.equal(culling, supported);
-            assert.equal(indirect, supported);
+            assert.equal(enabled, browser.browserType().name() !== "webkit" && advertised);
+            assert.equal(culling, enabled);
+            assert.equal(indirect, enabled);
             const particlePasses = await page.evaluate(() => [...window.pipelines].filter(name => name.includes("Particle")));
             assert.deepEqual(particlePasses.sort(), ["ComputeParticles.shader", "Particle.shader", "Particle.shader SHADOW_CASTER"]);
             const slots = await page.evaluate(() => window.shadowSlots);

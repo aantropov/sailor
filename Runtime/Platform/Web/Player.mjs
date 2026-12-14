@@ -155,7 +155,14 @@ async function start() {
     document.title = loading.querySelector("h1").textContent = manifest.name;
     progress.value = 1;
     message.textContent = "Preparing graphics…";
-    const requiredFeatures = ["float32-filterable", "indirect-first-instance"].filter(name => adapter.features.has(name));
+    const features = ["float32-filterable"];
+    // Apple WebKit can reuse one Metal argument slot across draws in a packet (WebKit #321876).
+    // Leave mesh selection and direct draws to the existing RHI fallback on that backend.
+    if (navigator.vendor !== "Apple Computer, Inc.")
+    {
+        features.push("indirect-first-instance");
+    }
+    const requiredFeatures = features.filter(name => adapter.features.has(name));
     requiredLimits.maxBufferSize = manifest.meshes.reduce((max, mesh) => Math.max(max, mesh.bytes),
         Math.max(Math.min(256 * 1024 * 1024, adapter.limits.maxBufferSize), geometry.byteLength));
     for (const [limit, value] of Object.entries(requiredLimits))

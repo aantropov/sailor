@@ -237,9 +237,12 @@ field, an alias or a conditional choice between two fields.
 
 - Depth, opaque, masked, transparent and viewmodel draws use the engine's
   draw packets. Passes with CPU-selected instances issue direct indexed
-  draws and skip the indirect buffer upload. On devices with
-  `indirect-first-instance`, GPU mesh culling writes the arguments for
-  indirect draws. Other devices use the CPU selection for those passes.
+  draws and skip the indirect buffer upload. With `indirect-first-instance`
+  enabled, GPU mesh culling writes the arguments for indirect draws.
+  Apple WebKit uses direct draws even when the adapter advertises the feature.
+  [WebKit bug 321876](https://github.com/WebKit/WebKit/commit/6dca6330dba27ff589985db50e5e259f71a44f61)
+  can mix arguments between consecutive draws in the same packet. The CPU
+  selects meshes there and on adapters without the feature.
   A project MSAA setting above 1 selects four samples.
   The reverse-Z depth resolve keeps the nearest covered sample.
 - Lighting includes tiled culling, up to four directional cascades, PCF,
