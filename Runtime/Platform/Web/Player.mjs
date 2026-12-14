@@ -126,6 +126,15 @@ function bindInput(game) {
     listen(canvas, "wheel", event => { event.preventDefault(); mouse(event); }, { passive: false });
 }
 
+// Keep the borrowed upload buffers out of the animation loop's closure.
+function initRenderer(game, programs, geometry, clouds) {
+    const data = new TextEncoder().encode(JSON.stringify(programs));
+    return withBytes(game, data, (pointer, length) =>
+        withBytes(game, geometry, (mesh, bytes) =>
+            withBytes(game, clouds, (volume, size) =>
+                game._SailorInitRenderer(pointer, length, mesh, bytes, volume, size))));
+}
+
 async function start() {
     if (!navigator.gpu)
     {
@@ -191,13 +200,8 @@ async function start() {
     {
         throw new Error(diagnostic || "The scene does not match the build.");
     }
-    const data = new TextEncoder().encode(JSON.stringify(programs));
     run.signal.addEventListener("abort", () => game._SailorCloseAudio(), { once: true });
-    const initialized = withBytes(game, data, (pointer, length) =>
-        withBytes(game, geometry, (mesh, bytes) =>
-            withBytes(game, clouds, (volume, size) =>
-                game._SailorInitRenderer(pointer, length, mesh, bytes, volume, size))));
-    if (!initialized)
+    if (!initRenderer(game, programs, geometry, clouds))
     {
         throw new Error(diagnostic || "Could not initialize WebGPU.");
     }

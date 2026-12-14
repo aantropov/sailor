@@ -2,6 +2,7 @@
 #include "Platform/Window.h"
 #include <emscripten.h>
 #include <stdexcept>
+#include <utility>
 
 using namespace Sailor;
 using namespace Sailor::RHI;
@@ -238,7 +239,13 @@ void WebGPUGraphicsDriver::SignalAfterSubmit(const RHIFencePtr& fence)
 bool WebGPUGraphicsDriver::SubmitCommandList(RHICommandListPtr commandList, RHIFencePtr fence, RHISemaphorePtr signalSemaphore, RHISemaphorePtr waitSemaphore)
 {
 	auto& commands = List(commandList);
-	if (!commands.recorded)
+	if (commands.recorded)
+	{
+		m_queue.Submit(1, &commands.recorded);
+		commands.recorded = nullptr;
+		++m_submissions;
+	}
+	else if (!std::exchange(commands.queueOnly, false))
 	{
 		if (fence)
 		{
@@ -246,13 +253,11 @@ bool WebGPUGraphicsDriver::SubmitCommandList(RHICommandListPtr commandList, RHIF
 		}
 		return false;
 	}
-	m_queue.Submit(1, &commands.recorded);
 	if (fence)
 	{
+		// This also covers ordered WriteBuffer calls on an upload-only list.
 		SignalAfterSubmit(fence);
 	}
-	commands.recorded = nullptr;
-	++m_submissions;
 	return true;
 }
 
@@ -325,9 +330,8 @@ void WebGPUGraphicsDriver::BeginSecondaryCommandList(RHICommandListPtr cmd, bool
 void WebGPUGraphicsDriver::BeginCommandList(RHICommandListPtr cmd, bool bOneTimeSubmit)
 {
 	auto& list = List(cmd);
-	wgpu::CommandEncoderDescriptor desc;
-	desc.label = list.Label();
-	list.encoder = m_device.CreateCommandEncoder(&desc);
+	list.m_recordedCommands = 0;
+	list.queueOnly = false;
 }
 
 void WebGPUGraphicsDriver::EndCommandList(RHICommandListPtr cmd)
@@ -338,10 +342,14 @@ void WebGPUGraphicsDriver::EndCommandList(RHICommandListPtr cmd)
 		list.bundle = list.secondary.Finish();
 		list.secondary = nullptr;
 	}
-	else
+	else if (list.encoder)
 	{
 		list.recorded = list.encoder.Finish();
 		list.encoder = nullptr;
+	}
+	else
+	{
+		list.queueOnly = true;
 	}
 }
 

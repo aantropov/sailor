@@ -36,8 +36,25 @@ namespace Sailor::GraphicsDriver::WebGPU
 	{
 		explicit Commands(ECommandListQueue queue) : RHICommandList(queue) {}
 
+		// Queue writes bypass command encoding. An unused list may be discarded
+		// by the frame graph without submission, so allocate on first use.
+		wgpu::CommandEncoder& Encoder(const wgpu::Device& device)
+		{
+			if (!encoder)
+			{
+				wgpu::CommandEncoderDescriptor desc;
+				if (!regions.IsEmpty())
+				{
+					desc.label = std::string_view(regions[0].ToString());
+				}
+				encoder = device.CreateCommandEncoder(&desc);
+			}
+			return encoder;
+		}
+
 		wgpu::CommandEncoder encoder;
 		wgpu::CommandBuffer recorded;
+		bool queueOnly = false;
 		wgpu::RenderPassEncoder pass;
 		wgpu::RenderBundleEncoder secondary;
 		wgpu::RenderBundle bundle;

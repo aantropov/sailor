@@ -12,6 +12,7 @@ glslCommon: |
   #extension GL_EXT_nonuniform_qualifier : require
    
 glslVertex: |
+  invariant gl_Position;
   layout(location=DefaultPositionBinding) in vec3 inPosition;
 
   #ifdef SKINNING

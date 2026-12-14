@@ -289,7 +289,7 @@ void WebGPUGraphicsDriver::CopyBufferToImage(RHICommandListPtr cmd, RHIBufferPtr
 	texture.mipLevel = dst->m_webgpu.m_mip;
 	texture.origin.z = dst->m_webgpu.m_layer;
 	const wgpu::Extent3D extent{ uint32_t(dst->GetExtent().x), uint32_t(dst->GetExtent().y), 1 };
-	List(cmd).encoder.CopyBufferToTexture(&buffer, &texture, &extent);
+	List(cmd).Encoder(m_device).CopyBufferToTexture(&buffer, &texture, &extent);
 }
 
 void WebGPUGraphicsDriver::CopyImageToBuffer(RHICommandListPtr cmd, RHITexturePtr src, RHIBufferPtr dst)
@@ -300,7 +300,7 @@ void WebGPUGraphicsDriver::CopyImageToBuffer(RHICommandListPtr cmd, RHITexturePt
 	texture.mipLevel = src->m_webgpu.m_mip;
 	texture.origin.z = src->m_webgpu.m_layer;
 	const wgpu::Extent3D extent{ uint32_t(src->GetExtent().x), uint32_t(src->GetExtent().y), 1 };
-	List(cmd).encoder.CopyTextureToBuffer(&texture, &buffer, &extent);
+	List(cmd).Encoder(m_device).CopyTextureToBuffer(&texture, &buffer, &extent);
 }
 
 // WGSL has cube arrays, but no unbounded table of independently sized cubes.

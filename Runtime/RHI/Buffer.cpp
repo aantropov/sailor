@@ -42,7 +42,16 @@ uint32_t RHIBuffer::GetOffset() const
 	return 0;
 }
 
-RHIBuffer::~RHIBuffer() = default;
+RHIBuffer::~RHIBuffer()
+{
+#if defined(SAILOR_WEBGPU)
+	// Release storage with the last engine reference. JS collection can lag several cell loads.
+	if (m_buffer)
+	{
+		m_buffer.Destroy();
+	}
+#endif
+}
 
 size_t RHIBuffer::GetCompatibilityHashCode() const
 {

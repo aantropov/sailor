@@ -192,7 +192,7 @@ bool WebGPUGraphicsDriver::BeginRenderPass(RHICommandListPtr cmd, const TVector<
 		}
 	}
 	list.activePipeline = nullptr;
-	list.pass = list.encoder.BeginRenderPass(&desc);
+	list.pass = list.Encoder(m_device).BeginRenderPass(&desc);
 	list.meshDirty = true;
 	SetViewport(cmd, renderArea.x, renderArea.y, renderArea.z, renderArea.w,
 		glm::vec2(renderArea) + glm::vec2(offset), glm::vec2(renderArea.z, renderArea.w), 0, 1);
@@ -300,7 +300,7 @@ bool WebGPUGraphicsDriver::BlitImage(RHICommandListPtr cmd, RHITexturePtr src, R
 		to.origin = { uint32_t(dstRegionRect.x), uint32_t(dstRegionRect.y), b.m_layer };
 		to.mipLevel = b.m_mip;
 		const wgpu::Extent3D extent{ uint32_t(srcRegionRect.z), uint32_t(srcRegionRect.w), 1 };
-		List(cmd).encoder.CopyTextureToTexture(&from, &to, &extent);
+		List(cmd).Encoder(m_device).CopyTextureToTexture(&from, &to, &extent);
 		++cmd->m_recordedCommands;
 		return true;
 	}
@@ -320,20 +320,41 @@ bool WebGPUGraphicsDriver::BlitImage(RHICommandListPtr cmd, RHITexturePtr src, R
 void WebGPUGraphicsDriver::GenerateMipMaps(RHICommandListPtr cmd, RHITexturePtr target)
 {
 	const auto levels = target->m_webgpu.m_levels;
-	const bool cube = bool(target.DynamicCast<RHICubemap>());
+	if (levels <= 1)
+	{
+		return;
+	}
+	const auto cube = target.DynamicCast<RHICubemap>();
+	const auto renderTarget = target.DynamicCast<RHIRenderTarget>();
+	// Reuse single-level views so the transfer bind groups survive across frames.
+	const bool linear = target->GetFiltration() == ETextureFiltration::Linear && target->GetClamping() == ETextureClamping::Clamp;
+	auto mip = [&](uint32_t layer, uint32_t level)
+	{
+		if (linear && cube)
+		{
+			return cube->GetFace(layer, level);
+		}
+		if (linear && renderTarget)
+		{
+			return renderTarget->GetMipLayer(level);
+		}
+		auto view = RHITexturePtr::Make(ETextureFiltration::Linear, ETextureClamping::Clamp, false);
+		MakeView(*view, *target, level, 1, layer);
+		return view;
+	};
+
 	BeginDebugRegion(cmd, "Generate mipmaps"_h, {});
 	for (uint32_t layer = 0; layer < (cube ? 6u : 1u); ++layer)
 	{
+		auto read = mip(layer, 0);
 		for (uint32_t level = 1; level < levels; ++level)
 		{
-			auto read = RHITexturePtr::Make(ETextureFiltration::Linear, ETextureClamping::Clamp, false);
-			auto write = RHITexturePtr::Make(ETextureFiltration::Linear, ETextureClamping::Clamp, false);
-			MakeView(*read, *target, level - 1, 1, layer);
-			MakeView(*write, *target, level, 1, layer);
+			auto write = mip(layer, level);
 			const auto extent = write->GetExtent();
 			BeginRenderPass(cmd, TVector<RHITexturePtr>{ write }, {}, { 0, 0, extent.x, extent.y }, {}, true, {}, 0, false, true);
 			DrawTransfer(cmd, "filter"_h, read);
 			EndRenderPass(cmd);
+			read = std::move(write);
 		}
 	}
 	EndDebugRegion(cmd);

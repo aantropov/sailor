@@ -125,21 +125,23 @@ export function assets(game, load, fail, limit) {
             failure = reason;
         }
         // A late response can arrive after this slot was requested again.
-        if (requests.get(id) !== request)
+        if (requests.get(id) === request)
         {
-            return;
+            requests.delete(id);
+            if (!bytes?.byteLength)
+            {
+                complete(null);
+                error = failure || new Error("Empty asset " + file);
+                console.warn("Cannot load " + file, error);
+            }
+            else if (!complete(bytes))
+            {
+                throw new Error("Invalid asset " + file);
+            }
         }
-        requests.delete(id);
-        if (!bytes?.byteLength)
-        {
-            complete(null);
-            error = failure || new Error("Empty asset " + file);
-            console.warn("Cannot load " + file, error);
-        }
-        else if (!complete(bytes))
-        {
-            throw new Error("Invalid asset " + file);
-        }
+        // The engine copied its payload synchronously. Retire large downloads even
+        // when the browser keeps the fetch promise reachable for several frames.
+        bytes?.transfer?.(0);
     }
     game.requestMesh = (id, file) => track(transfer(id, file, bytes =>
         withBytes(game, bytes, (ptr, length) => game._SailorMeshReady(id, ptr, length))));

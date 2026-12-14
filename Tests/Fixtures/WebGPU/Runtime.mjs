@@ -95,7 +95,12 @@ function transport() {
     };
     const files = assets(game, (file, signal) => {
         const { promise, resolve, reject } = Promise.withResolvers();
-        requests.push({ file, signal, reject, finish: (...bytes) => resolve(new Response(Uint8Array.of(...bytes))) });
+        function finish(...values) {
+            const bytes = Uint8Array.of(...values).buffer;
+            resolve({ arrayBuffer: async () => bytes });
+            return bytes;
+        }
+        requests.push({ file, signal, reject, finish });
         return promise;
     }, assert.fail);
     return { game, requests, completed, files };
@@ -125,10 +130,15 @@ test("A retired mesh cannot complete or fail a newer request for its slot", asyn
     }
     game.requestMesh(1, "road.mesh");
     assert.equal(requests[0].signal.aborted, false);
-    requests[1].finish(1);
+    const stale = requests[1].finish(1);
     requests[2].reject(new Error("late failure"));
-    requests[3].finish(3);
+    const current = requests[3].finish(3);
     await files.ready();
+    if (ArrayBuffer.prototype.transfer)
+    {
+        assert.equal(stale.byteLength, 0);
+        assert.equal(current.byteLength, 0);
+    }
     assert.deepEqual(completed, [[1, 3]]);
     assert.equal(game.freed.length, 1);
     assert.equal(files.progress().error, false);

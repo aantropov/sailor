@@ -18,7 +18,7 @@ glslVertex: |
   {
     PerInstanceData object = data.instance[instanceIndices.instance[gl_InstanceIndex]];
     index = object.materialInstance;
-    gl_Position = frame.projection * frame.view * object.model * vec4(position, 1.0);
+    gl_Position = frame.projection * (frame.view * (object.model * vec4(position, 1.0)));
   }
 glslFragment: |
   layout(location=16) flat in uint index;

@@ -430,7 +430,7 @@ void WebGPUGraphicsDriver::Dispatch(RHICommandListPtr cmd, RHIShaderPtr computeS
 	list.dirty = true;
 	wgpu::ComputePassDescriptor desc;
 	desc.label = std::string_view(list.pipeline->vertex->m_name.ToString());
-	auto pass = list.encoder.BeginComputePass(&desc);
+	auto pass = list.Encoder(m_device).BeginComputePass(&desc);
 	pass.SetPipeline(list.pipeline->compute);
 	m_pipelines->Bind(list, &pass);
 	pass.DispatchWorkgroups(groupSizeX, groupSizeY, groupSizeZ);

@@ -364,7 +364,8 @@ async function observeStreaming(page, site) {
     await page.keyboard.up("x");
     await move("1", 0);
     await wait(files[0]);
-    console.log("Streamed full/near/far, verified mesh cancellation, retry and runtime model replacement and retirement.");
+    await page.waitForFunction(names => names.every(name => window.retired.has(name)), [...files, dynamic]);
+    console.log("Streamed full/near/far, verified mesh cancellation, retry, runtime replacement and GPU buffer retirement.");
 }
 
 // Use the engine's box with a two-joint skin. Its object transform remains
@@ -540,6 +541,15 @@ async function verifyShaderCatalog(page) {
         job.inputs = inputs;
     }
     const compiled = await compileShaders(tools, jobs, () => {});
+    // The depth and forward passes must agree at subpixel precision on moving meshes.
+    for (const shader of ["DepthOnly.shader", "Standard_glTF.shader", "Unlit.shader", "Simple.shader"])
+    {
+        assert.ok(compiled.programs[shader], shader);
+        for (const program of Object.values(compiled.programs).filter(p => p.name.startsWith(shader)))
+        {
+            assert.match(program.vert.code, /@builtin\(position\)\s+@invariant\b/, program.name);
+        }
+    }
     // The color sampler travels through the trace helper, while surface is read directly.
     const trace = compiled.programs["SSLR.shader"].frag.bindings;
     for (const name of ["colorSampler", "surfaceSampler"])
@@ -644,6 +654,11 @@ function observeGpu(channel) {
             return result;
         };
     }
+    if (channel === "stream")
+    {
+        window.retired = new Set();
+        observe(GPUBuffer, "destroy", buffer => window.retired.add(buffer.label));
+    }
     observe(GPUTexture, "createView", (texture, view, descriptor) => {
         views.set(view, texture);
         if (descriptor?.dimension === "2d-array" && texture.width === 4096)
@@ -653,10 +668,17 @@ function observeGpu(channel) {
     });
     if (channel === 0)
     {
+        window.encoders = window.mipGroups = 0;
+        observe(GPUDevice, "createCommandEncoder", () => ++window.encoders);
+        observe(GPUQueue, "submit", (_, result, buffers) => window.encoders -= buffers.length);
         observe(GPUDevice, "createBindGroup", (device, _, group) => {
             for (const entry of group.entries)
             {
                 const texture = views.get(entry.resource);
+                if (texture?.label === "Secondary" && group.entries.length === 2)
+                {
+                    ++window.mipGroups;
+                }
                 if (texture?.label === "g_brdfSampler")
                 {
                     window.brdf = { device, texture };
@@ -1131,6 +1153,11 @@ async function verify(browser, directory, channel, expectedSizes) {
                 return count;
             });
             assert.equal(missing, 0, "Invalid or unwritten BRDF texels");
+            const groups = await page.evaluate(() => window.mipGroups);
+            assert.ok(groups > 0);
+            await present();
+            assert.equal(await page.evaluate(() => window.mipGroups), groups, "Render-target mip views changed");
+            assert.equal(await page.evaluate(() => window.encoders), 0, "Unsubmitted command buffers");
         }
         await page.setViewportSize({ width: 420, height: 520 });
         await page.waitForFunction(() => document.querySelector("canvas").height === 520 * devicePixelRatio);

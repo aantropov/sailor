@@ -87,7 +87,7 @@ glslVertex: |
   void main() 
   {
       uint instanceIndex = instanceIndices.instance[gl_InstanceIndex];
-      gl_Position = frame.projection * frame.view * data.instance[instanceIndex].model * vec4(inPosition, 1.0);
+      gl_Position = frame.projection * (frame.view * (data.instance[instanceIndex].model * vec4(inPosition, 1.0)));
     #ifdef MOTIONS
       ObjectMotionData motion = data.instance[instanceIndex].motion;
       WriteMotionVertex(gl_Position, previousFrame.projection *
