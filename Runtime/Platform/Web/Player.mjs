@@ -250,7 +250,7 @@ async function start() {
     };
     resize();
     game.preinitializedWebGPUDevice = device;
-    const files = prepareAssets(game, manifest, load, stop, device.limits.maxTextureDimension2D);
+    const files = prepareAssets(game, load, stop, device.limits.maxTextureDimension2D);
     const clouds = manifest.sky ? await (await load("Clouds.bin")).arrayBuffer() : new ArrayBuffer(0);
     if (run.signal.aborted)
     {
@@ -314,11 +314,11 @@ async function start() {
                 elapsed += Math.min(now - previous, 100);
             }
             previous = now;
-            const chunks = files.publish();
-            const warming = !loading.hidden && chunks.pending;
-            if (warming && chunks.error)
+            const chunks = loading.hidden ? null : files.progress();
+            const warming = chunks?.pending ?? false;
+            if (chunks?.error)
             {
-                throw chunks.error;
+                throw diagnostic ? new Error(diagnostic) : chunks.error;
             }
             const address = game._SailorTick(Math.round(elapsed), canvas.clientWidth, canvas.clientHeight, warming);
             if (!game._SailorRunning())

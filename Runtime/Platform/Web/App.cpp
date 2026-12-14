@@ -5,7 +5,7 @@
 #include "AssetRegistry/Animation/AnimationImporter.h"
 #include "AssetRegistry/Material/MaterialImporter.h"
 #include "AssetRegistry/Shader/ShaderAssetInfo.h"
-#include "AssetRegistry/Prefab/PrefabImporter.h"
+#include "AssetRegistry/World/WorldPrefabImporter.h"
 #include "Engine/GameObject.h"
 #include "Components/CameraComponent.h"
 #include "Components/WorldStreamingComponent.h"
@@ -129,6 +129,10 @@ EAppInitializationResult App::Initialize(const char**, int32_t)
 	AddSubmodule(TSubmodule<AnimationAssetInfoHandler>::Make(registry));
 	AddSubmodule(TSubmodule<AnimationControllerAssetInfoHandler>::Make(registry));
 	AddSubmodule(TSubmodule<AnimationSetAssetInfoHandler>::Make(registry));
+	AddSubmodule(TSubmodule<PrefabAssetInfoHandler>::Make(registry));
+	AddSubmodule(TSubmodule<WorldPrefabAssetInfoHandler>::Make(registry));
+	AddSubmodule(TSubmodule<PrefabImporter>::Make(GetSubmodule<PrefabAssetInfoHandler>()));
+	AddSubmodule(TSubmodule<WorldPrefabImporter>::Make(GetSubmodule<WorldPrefabAssetInfoHandler>()));
 	AddSubmodule(TSubmodule<ShaderCompiler>::Make(GetSubmodule<ShaderAssetInfoHandler>()));
 	AddSubmodule(TSubmodule<TextureImporter>::Make(GetSubmodule<TextureAssetInfoHandler>()));
 	AddSubmodule(TSubmodule<MaterialImporter>::Make(GetSubmodule<MaterialAssetInfoHandler>()));
@@ -240,6 +244,14 @@ namespace
 				{
 					throw std::runtime_error("Cannot load object " + source.m_name);
 				}
+				if (auto stream = object->GetComponent<WorldStreamingComponent>())
+				{
+					if (!stream->PrepareManifest())
+					{
+						throw std::runtime_error("Invalid world chunk manifest " + stream->GetManifestPath());
+					}
+					streams.Add(std::move(stream));
+				}
 				++objectCount;
 			}
 			prefab.ForcelyDestroyObject();
@@ -283,17 +295,6 @@ namespace
 			}
 			world->GetECS<LandscapeECS>()->Configure(component->GetComponentIndex(), record);
 		}
-		for (const auto& stream : catalog["streams"])
-		{
-			auto owner = world->GetObjectByInstanceId(stream["owner"].as<InstanceId>()).DynamicCast<GameObject>();
-			auto component = owner ? owner->GetComponent<WorldStreamingComponent>() : TObjectPtr<WorldStreamingComponent>{};
-			if (!component)
-			{
-				throw std::runtime_error("Missing world streaming component.");
-			}
-			component->Configure(stream["manifest"].as<std::string>());
-			streams.Add(std::move(component));
-		}
 		world->GetECS<TransformECS>()->Tick(0.0f);
 	}
 
@@ -305,7 +306,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE int SailorStartPackage(const char* data, size_t 
 	try
 	{
 		const auto manifest = YAML::Load(std::string(catalog, catalogLength));
-		if (manifest["version"].as<uint32_t>(0) != 3)
+		if (manifest["version"].as<uint32_t>(0) != 4)
 		{
 			throw std::runtime_error("Unsupported asset catalog version.");
 		}
@@ -328,24 +329,22 @@ extern "C" EMSCRIPTEN_KEEPALIVE int SailorStartPackage(const char* data, size_t 
 	}
 }
 
-extern "C" EMSCRIPTEN_KEEPALIVE const WorldStreamingComponent::Request* SailorChunkRequests(size_t stream)
+// Polled only while the initial loading screen is visible.
+extern "C" EMSCRIPTEN_KEEPALIVE const uint32_t* SailorStreamProgress()
 {
-	return stream < streams.Num() && streams[stream] ? streams[stream]->GetRequests() : nullptr;
-}
-
-extern "C" EMSCRIPTEN_KEEPALIVE bool SailorPublishChunk(size_t stream, size_t index, uint32_t detail,
-	const char* data, size_t length)
-{
-	try
+	static uint32_t progress[3];
+	progress[0] = progress[1] = progress[2] = 0;
+	for (const auto& stream : streams)
 	{
-		return stream < streams.Num() && streams[stream] && streams[stream]->Publish(index, detail,
-			data ? std::string_view(data, length) : std::string_view());
+		if (stream)
+		{
+			const auto stats = stream->GetStatistics();
+			progress[0] += stats.m_fullChunks + stats.m_proxyChunks;
+			progress[1] += stats.m_bHasObserver ? stats.m_queuedChunks : 1;
+			progress[2] |= stats.m_bFailed;
+		}
 	}
-	catch (const std::exception& error)
-	{
-		SAILOR_LOG_ERROR("Sailor chunk failed. %s", error.what());
-		return false;
-	}
+	return streams.IsEmpty() ? nullptr : progress;
 }
 
 // The build validator publishes the effective settings, including engine defaults.
@@ -385,12 +384,14 @@ extern "C" EMSCRIPTEN_KEEPALIVE const AudioTransforms* SailorTick(int time, int 
 		auto& window = App::GetMainWindow();
 		FrameState current(world.GetRawPtr(), time, Win32::GlobalInput::GetInputState(), window->GetCenterPointClient(), &previous);
 		overlay.Begin(window->GetRenderArea(), clientWidth, clientHeight, current.GetDeltaTime());
+		world->ResolveExternalDependencies();
 		world->Tick(current);
 		const auto* ui = overlay.End(window->GetRenderArea());
 		if (App::IsShutdownRequested())
 		{
 			return nullptr;
 		}
+		App::GetSubmodule<WorldPrefabImporter>()->CollectGarbage();
 		App::GetSubmodule<ModelImporter>()->CollectGarbage();
 		App::GetSubmodule<MaterialImporter>()->CollectGarbage();
 		App::GetSubmodule<TextureImporter>()->CollectGarbage();

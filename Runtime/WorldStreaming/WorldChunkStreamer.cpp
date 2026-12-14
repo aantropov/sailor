@@ -45,7 +45,7 @@ namespace Sailor::WorldStreaming
 		Manifest m_manifest;
 		TVector<Instance> m_instances;
 		TVector<TPair<float, size_t>> m_order;
-		glm::vec2 m_lastPosition{};
+		glm::vec2 m_lastPosition{ std::numeric_limits<float>::infinity() };
 		Statistics m_totals;
 		std::string m_diagnostic;
 
@@ -197,9 +197,18 @@ namespace Sailor::WorldStreaming
 			{
 				return false;
 			}
-			if (!requests.m_world || !requests.m_world->GetResult() || !requests.m_world->GetResult()->IsReady())
+			const auto* world = requests.m_world ? requests.m_world->GetResult().GetRawPtr() : nullptr;
+			if (!world || !world->IsReady())
 			{
-				Fail(index, "chunk world did not load");
+				// An asynchronous source may have returned the handle before the bytes arrive.
+				if (!world)
+				{
+					Fail(index, "chunk world did not load");
+				}
+				else if (!world->GetLoadDiagnostic().empty())
+				{
+					Fail(index, world->GetLoadDiagnostic());
+				}
 				return false;
 			}
 			for (const auto& task : requests.m_models)
@@ -285,7 +294,10 @@ namespace Sailor::WorldStreaming
 						return result;
 					}, EThreadType::Render);
 				instance.m_gpuProbe->Run();
-				return false;
+				if (!instance.m_gpuProbe->IsFinished())
+				{
+					return false;
+				}
 			}
 			const auto probe = std::move(instance.m_gpuProbe);
 			const auto& result = probe->GetResult();
@@ -517,6 +529,9 @@ namespace Sailor::WorldStreaming
 	Statistics WorldChunkStreamer::GetStatistics() const
 	{
 		auto result = m_state->m_totals;
+		result.m_queuedChunks = static_cast<uint32_t>(m_state->m_order.Num());
+		result.m_bHasObserver = std::isfinite(m_state->m_lastPosition.x);
+		result.m_bFailed = !m_state->m_diagnostic.empty();
 		for (const auto& instance : m_state->m_instances)
 		{
 			result.m_fullChunks += instance.m_resident == EChunkDetail::Full;

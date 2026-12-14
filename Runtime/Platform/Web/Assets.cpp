@@ -1,4 +1,6 @@
 #include "AssetRegistry/AssetRegistry.h"
+#include "AssetRegistry/World/WorldPrefabImporter.h"
+#include <emscripten.h>
 #include "AssetRegistry/Animation/AnimationImporter.h"
 #include "AssetRegistry/Animation/AnimationControllerImporter.h"
 #include "AssetRegistry/Model/GltfImporterUtils.h"
@@ -298,6 +300,40 @@ ModelImporter::~ModelImporter() = default;
 TextureImporter::TextureImporter(TextureAssetInfoHandler*)
 	: m_streaming(TextureStreaming::Controller::Create()) {}
 TextureImporter::~TextureImporter() = default;
+
+Tasks::TaskPtr<WorldPrefabPtr> WorldPrefabImporter::LoadWorld(FileId uid, WorldPrefabPtr& out)
+{
+	return AssetRegistry::Source::Get().Load(uid, out, this, [&](const YAML::Node& record, const auto& allocator)
+	{
+		auto world = WorldPrefabPtr::Make(allocator, uid);
+		EM_ASM({ Module.requestWorld(UTF8ToString($0), UTF8ToString($1)); },
+			uid.ToString().c_str(), record["file"].Scalar().c_str());
+		return world;
+	});
+}
+
+bool WorldPrefabImporter::TryUnloadAsset(FileId uid, bool)
+{
+	if (!AssetRegistry::Source::Get().TryUnload(uid, this))
+	{
+		return false;
+	}
+	EM_ASM({ Module.cancelWorld(UTF8ToString($0)); }, uid.ToString().c_str());
+	return true;
+}
+
+void WorldPrefabImporter::CollectGarbage() { CollectPendingUnloads(); }
+
+extern "C" EMSCRIPTEN_KEEPALIVE bool SailorWorldReady(const char* uid, const char* data, size_t size)
+{
+	AssetRegistry::Source::Entry* entry = nullptr;
+	if (!AssetRegistry::Source::Get().m_entries.Find(FileId(uid), entry))
+	{
+		return false;
+	}
+	auto world = entry->cached.DynamicCast<WorldPrefab>();
+	return world && world->LoadText(data ? std::string(data, size) : std::string());
+}
 
 Tasks::TaskPtr<ModelPtr> ModelImporter::LoadModel(FileId uid, ModelPtr& out)
 {

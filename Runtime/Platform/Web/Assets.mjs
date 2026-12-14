@@ -55,7 +55,7 @@ export async function startGame(game, scene, catalog, manifest, read, width, hei
                 game._SailorStartPackage(world, length, width, height, index, size, data, bytes))));
 }
 
-export function assets(game, scene, load, fail, limit) {
+export function assets(game, load, fail, limit) {
     const pending = new Set();
     function track(promise) {
         pending.add(promise);
@@ -110,132 +110,49 @@ export function assets(game, scene, load, fail, limit) {
         }
     }
     game.requestImage = (id, file) => track(decode(id, file));
-    const worlds = scene.streams.map((world, index) => worldStream(game, index, world, load));
-    let ticks = 0;
+    const worlds = new Map();
+    let error;
+    game.cancelWorld = id => {
+        worlds.get(id)?.abort();
+        worlds.delete(id);
+    };
+    game.requestWorld = (id, file) => {
+        const request = new AbortController();
+        worlds.set(id, request);
+        function complete(bytes) {
+            const key = new TextEncoder().encode(id + "\0");
+            return withBytes(game, key, uid => withBytes(game, bytes,
+                (ptr, length) => game._SailorWorldReady(uid, ptr, length)));
+        }
+        load(file, request.signal).then(response => response.arrayBuffer()).then(bytes => {
+            if (worlds.get(id) === request)
+            {
+                worlds.delete(id);
+                if (!complete(bytes))
+                {
+                    throw new Error("Invalid world " + file);
+                }
+            }
+        }, reason => {
+            if (worlds.get(id) === request)
+            {
+                worlds.delete(id);
+                complete(null);
+                error = reason;
+                console.warn("Cannot load " + file, reason);
+            }
+        }).catch(fail);
+    };
     return {
         ready: () => Promise.all(pending),
-        publish() {
-            const progress = { loaded: 0, total: 0 };
-            for (const update of worlds)
+        progress() {
+            const pointer = game._SailorStreamProgress();
+            if (!pointer)
             {
-                update(progress);
+                return { pending: false };
             }
-            // BeginPlay can move the camera before the first streaming tick.
-            ++ticks;
-            progress.pending = progress.loaded < progress.total || worlds.length > 0 && ticks <= 2;
-            return progress;
-        }
-    };
-}
-
-function worldStream(game, stream, { chunks, maxConcurrentLoads, maxPublicationsPerFrame }, load) {
-    const cells = chunks.map((levels, index) => ({ levels, index, resident: 0, desired: 0, retry: 0 }));
-    function publish(cell) {
-        const published = withBytes(game, cell.pending?.bytes, (address, size) =>
-            game._SailorPublishChunk(stream, cell.index, cell.desired, address, size));
-        if (!published)
-        {
-            throw new Error("Cannot publish world chunk " + cell.index);
-        }
-        cell.resident = cell.desired;
-        cell.pending = null;
-    }
-    function start(cell, level) {
-        const controller = new AbortController();
-        const pending = cell.pending = { controller, sources: level.sources };
-        load(level.file, controller.signal).then(r => r.arrayBuffer())
-            .then(data => { pending.bytes = new Uint8Array(data); })
-            .catch(error => {
-                if (cell.pending === pending)
-                {
-                    cell.pending = null;
-                    cell.retry = performance.now() + 2000;
-                    cell.error = error;
-                    console.warn("Retrying " + level.file, error);
-                }
-            });
-    }
-    return progress => {
-        const pointer = game._SailorChunkRequests(stream);
-        const heap = game.HEAPU8.buffer;
-        const distances = new Float32Array(heap, pointer, cells.length * 2);
-        const details = new Uint32Array(heap, pointer, cells.length * 2);
-        const candidates = [];
-        let loading = 0;
-        // Read the whole request list before publishing. WASM allocations can move the heap.
-        for (const cell of cells)
-        {
-            const desired = pointer ? details[cell.index * 2 + 1] : 0;
-            if (cell.desired !== desired)
-            {
-                cell.pending?.controller.abort();
-                cell.pending = null;
-                cell.desired = desired;
-                cell.retry = 0;
-                cell.error = null;
-            }
-            if (cell.pending)
-            {
-                ++loading;
-            }
-            if (cell.desired !== cell.resident && performance.now() >= cell.retry)
-            {
-                cell.distance = distances[cell.index * 2];
-                candidates.push(cell);
-            }
-            if (desired)
-            {
-                ++progress.total;
-                if (desired === cell.resident)
-                {
-                    ++progress.loaded;
-                }
-                else if (cell.error)
-                {
-                    progress.error = cell.error;
-                }
-            }
-        }
-        // This may grow WASM memory, so finish reading the request array first.
-        for (const cell of candidates)
-        {
-            if (cell.pending)
-            {
-                cell.pending.ready = true;
-                for (const id of cell.pending.sources)
-                {
-                    const status = game._SailorRequestMesh(id);
-                    if (status < 0)
-                    {
-                        throw new Error("Invalid chunk mesh " + id);
-                    }
-                    cell.pending.ready &&= status === 1;
-                }
-            }
-        }
-        candidates.sort((a, b) => a.distance - b.distance);
-        let budget = maxPublicationsPerFrame;
-        for (const cell of candidates)
-        {
-            if (!cell.desired)
-            {
-                if (pointer)
-                {
-                    publish(cell);
-                }
-                cell.resident = 0;
-            }
-            else if (cell.pending?.bytes && cell.pending.ready && budget)
-            {
-                publish(cell);
-                --budget;
-                --loading;
-            }
-            else if (!cell.pending && loading < maxConcurrentLoads)
-            {
-                start(cell, cell.levels[cell.desired]);
-                ++loading;
-            }
+            const [loaded, queued, failed] = new Uint32Array(game.HEAPU8.buffer, pointer, 3);
+            return { loaded, total: loaded + queued, pending: queued > 0, error: error || !!failed };
         }
     };
 }

@@ -61,21 +61,21 @@ namespace Sailor
 		}
 	}
 
-	void WorldStreamingComponent::Tick(float deltaTime)
+	bool WorldStreamingComponent::PrepareManifest()
 	{
 		if (!m_streaming)
 		{
-			if (!m_manifestPath.empty())
+			if (m_manifestPath.empty())
 			{
-				RequestManifest();
+				return false;
 			}
-			return;
+			RequestManifest();
 		}
 		if (m_streaming->m_task)
 		{
 			if (!m_streaming->m_task->IsFinished())
 			{
-				return;
+				return false;
 			}
 			const auto& loaded = m_streaming->m_task->GetResult();
 			if (loaded.m_valid)
@@ -89,7 +89,12 @@ namespace Sailor
 			}
 			m_streaming->m_task = nullptr;
 		}
-		if (!m_streaming->m_streamer)
+		return bool(m_streaming->m_streamer);
+	}
+
+	void WorldStreamingComponent::Tick(float deltaTime)
+	{
+		if (!PrepareManifest())
 		{
 			return;
 		}

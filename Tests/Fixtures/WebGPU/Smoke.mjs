@@ -227,6 +227,10 @@ function publishStreaming(scene) {
         files.push(path);
     }
     const id = i => "50966F00-59A9-4A28-BEE3-45B72335CC6" + i;
+    // Simplification can discard every triangle assigned to a declared material.
+    write("Unused.mat", readFileSync(join(content, "Probe.mat")));
+    write("Unused.mat.asset", stringify({ assetInfoType: "Sailor::MaterialAssetInfo", fileId: id(8),
+        filename: "Unused.mat" }));
     for (const [i, key] of ["full", "proxy", "proxyFar", "Runtime"].entries())
     {
         const model = id(i), filename = key + ".gltf";
@@ -237,14 +241,17 @@ function publishStreaming(scene) {
         {
             continue;
         }
+        const owner = "93AD18A9EAA652A8A08" + i;
         box.gameObjects[0].components = [0];
+        box.gameObjects[0].instanceId = owner;
         box.gameObjects[0].mobilityType = "Static";
+        box.components[0].overrideProperties.instanceId = "A6E1C569A1174322BE28677DD4A3F341_" + owner;
         // Keep the geometry in view while crossing all streaming thresholds.
         box.gameObjects[0].position = [0, 0, -60, 1];
         box.components.length = 1;
         box.components[0].overrideProperties.model = model;
         delete box.components[0].overrideProperties.overrideMaterials;
-        chunk[key] = { world: id(i + 5), models: [model], materials: [material] };
+        chunk[key] = { world: id(i + 5), models: [model], materials: [material, id(8)] };
         write(key + ".world", stringify({ name: key, prefabs: [box] }));
         write(key + ".world.asset", stringify({ assetInfoType: "Sailor::WorldPrefabAssetInfo", fileId: id(i + 5),
             filename: key + ".world" }));
@@ -274,8 +281,11 @@ function publishStreaming(scene) {
 }
 
 async function observeStreaming(page, site) {
-    const { meshes, models, streams } = JSON.parse(readFileSync(join(site, "game.json")));
-    const files = [2, 1, 3].map(detail => meshes[models[streams[0].chunks[0][detail].sources[0]].geometry].file);
+    const manifest = JSON.parse(readFileSync(join(site, "game.json")));
+    assert.ok(!("streams" in manifest));
+    const { meshes } = manifest;
+    const files = [0, 1, 2].map(i => meshes.find(mesh =>
+        mesh.fileId === "50966f00-59a9-4a28-bee3-45b72335cc6" + i).file);
     const dynamic = meshes.find(mesh => !files.includes(mesh.file)).file;
     const move = async (key, x) => {
         await page.keyboard.down(key);
@@ -889,7 +899,23 @@ async function verify(browser, directory, channel) {
             assert.deepEqual(errors, []);
             return;
         }
-        await page.goto(address);
+        if (channel === "stream")
+        {
+            const first = "**/50966f0059a94a28bee345b72335cc65.world";
+            const held = Promise.withResolvers();
+            await page.route(first, async route => { await held.promise; await route.continue(); }, { times: 1 });
+            const requested = page.waitForRequest(first);
+            await page.goto(address);
+            await requested;
+            await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+            const loading = await page.locator("#loading").isVisible();
+            held.resolve();
+            assert.ok(loading, "The first frame must wait for the startup chunk.");
+        }
+        else
+        {
+            await page.goto(address);
+        }
         await page.waitForFunction(() => document.querySelector("#loading").hidden || document.querySelector("progress").hidden);
         assert.deepEqual(errors, []);
         assert.ok(await page.locator("#loading").isHidden(), await page.locator("p").innerText());

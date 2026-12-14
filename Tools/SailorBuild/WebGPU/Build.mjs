@@ -135,7 +135,7 @@ try
     {
         throw new Error("WebAssembly scene validation failed.");
     }
-    if (!game._SailorGraphics || !game._SailorChunkRequests || !game._SailorPublishChunk || !game._SailorCanRender)
+    if (!game._SailorGraphics || !game._SailorStreamProgress || !game._SailorWorldReady || !game._SailorCanRender)
     {
         throw new Error("Rebuild the WebAssembly runtime for graphics and chunk streaming.");
     }

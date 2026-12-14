@@ -549,9 +549,9 @@ public sealed class WebGpuBuildTests : IDisposable
         File.WriteAllBytes(Path.Combine(root, "SailorWeb.wasm"), [0, 97, 115, 109]);
         File.WriteAllText(Path.Combine(root, "Assets.mjs"), "");
         const string mesh = "cfccff90a045470799a34ad2fd8b0c87.mesh";
-        const string cell = "cfccff90a045470799a34ad2fd8b0c87.cell";
+        const string cell = "cfccff90a045470799a34ad2fd8b0c87.world";
         File.WriteAllText(Path.Combine(root, mesh), "mesh");
-        File.WriteAllText(Path.Combine(root, cell), "cell");
+        File.WriteAllText(Path.Combine(root, cell), "world");
         File.WriteAllText(Path.Combine(root, "secret.mesh"), "private");
         File.WriteAllText(Path.Combine(root, "secret.json"), "unrelated");
         File.WriteAllText(Path.Combine(root, "secret.png"), "unrelated");
@@ -567,7 +567,7 @@ public sealed class WebGpuBuildTests : IDisposable
         foreach (var resource in new[] { mesh, cell })
         {
             using var response = await client.GetAsync(resource);
-            Assert.Equal("application/octet-stream", response.Content.Headers.ContentType?.MediaType);
+            Assert.Equal(resource == mesh ? "application/octet-stream" : "text/plain", response.Content.Headers.ContentType?.MediaType);
             Assert.Equal(Path.GetExtension(resource)[1..], await response.Content.ReadAsStringAsync());
         }
         foreach (var file in new[] { "secret.mesh", "secret.json", "secret.png", "sub/index.html", "..%2findex.html", "missing" })

@@ -115,7 +115,8 @@ internal sealed class WebGpuPreview : IDisposable
         "geometry.bin" or "Clouds.bin" => "application/octet-stream",
         _ when name.Length > 33 && Guid.TryParseExact(name[..32], "N", out _) => name[32..] switch
         {
-            ".cell" or ".mesh" or ".data" => "application/octet-stream",
+            ".world" => "text/plain; charset=utf-8",
+            ".mesh" or ".data" => "application/octet-stream",
             ".png" => "image/png",
             ".jpg" or ".jpeg" => "image/jpeg",
             ".webp" => "image/webp",

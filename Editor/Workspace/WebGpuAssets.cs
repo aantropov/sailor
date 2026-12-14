@@ -247,8 +247,8 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         Write("scene.world", new Map { { "name", name }, { "prefabs", prefabs } });
         Write("assets.yaml", new Map
         {
-            { "version", "3" }, { "assets", _package }, { "shaders", shaders },
-            { "streams", _streams }, { "landscapes", _landscapes }, { "audioOwners", _audioOwners },
+            { "version", "4" }, { "assets", _package }, { "shaders", shaders },
+            { "landscapes", _landscapes }, { "audioOwners", _audioOwners },
             { "quality", _quality }, { "graphics", _profile }, { "renderers", _renderers }
         });
 
@@ -262,7 +262,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         var manifest = new
         {
             name, objects = _objectCount, draws, meshes = _meshes, models = _models, materials, audio = _audio, files = _contentFiles,
-            streams = _streamFiles, images = _images, terrainMaterials = _terrainMaterials,
+            images = _images, terrainMaterials = _terrainMaterials,
             sky = _clouds, graphSamplers = _graphSamplers, particles = _particles, sceneDepth = _sceneDepth
         };
         File.WriteAllText(Path.Combine(output, "game.json"), JsonSerializer.Serialize(manifest, JsonSerializerOptions.Web));
@@ -493,7 +493,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
                 AddLandscape(properties, owner);
                 return true;
             case "Sailor::WorldStreamingComponent":
-                _streamRequests.Add((owner, Text(properties, "manifestPath")));
+                _streamRequests.Add(Text(properties, "manifestPath"));
                 return true;
             case "Sailor::MeshRendererComponent":
                 if (Reference(properties, "model") != null)

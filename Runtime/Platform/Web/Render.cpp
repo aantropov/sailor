@@ -312,19 +312,6 @@ void Web::Render(const Frame& frame)
 	driver.CollectGarbage_RenderThread();
 }
 
-extern "C" EMSCRIPTEN_KEEPALIVE int SailorRequestMesh(uint32_t id)
-{
-	try
-	{
-		return package.Request(id) ? 1 : 0;
-	}
-	catch (const std::exception& error)
-	{
-		SAILOR_LOG_ERROR("Mesh request failed. %s", error.what());
-		return -1;
-	}
-}
-
 extern "C" EMSCRIPTEN_KEEPALIVE bool SailorMeshReady(uint32_t id, const uint8_t* bytes, size_t size)
 {
 	try

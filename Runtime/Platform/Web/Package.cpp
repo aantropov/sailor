@@ -140,6 +140,15 @@ void Package::LoadMaterial(const Json& entry, const Json& catalog)
 		}
 	};
 	const auto& textures = entry.at("textures");
+	// The importer also loads samplers referenced by a material but optimized
+	// out of this program. They need a slot before a chunk can become ready.
+	for (const auto& texture : textures)
+	{
+		if (!texture.at("target").get<bool>())
+		{
+			RegisterImage(texture, catalog, false);
+		}
+	}
 	auto* importer = App::GetSubmodule<TextureImporter>();
 	for (const auto& field : layout)
 	{
@@ -149,21 +158,16 @@ void Package::LoadMaterial(const Json& entry, const Json& catalog)
 			uint32_t slot = 0;
 			if (auto found = textures.find(field.m_name.ToString()); found != textures.end())
 			{
+				const FileId uid(Text(*found, "fileId"));
 				if (found->at("target").get<bool>())
 				{
-					const FileId uid(Text(*found, "fileId"));
 					target = App::GetSubmodule<AssetRegistry>()->LoadAssetFromFile<Texture>(uid);
 					if (!target || !target->GetRHI())
 					{
 						throw std::runtime_error("Missing render texture " + uid.ToString());
 					}
-					slot = static_cast<uint32_t>(importer->GetTextureIndex(uid));
 				}
-				else
-				{
-					const auto image = RegisterImage(*found, catalog, false);
-					slot = m_images[image].state.m_slot;
-				}
+				slot = static_cast<uint32_t>(importer->GetTextureIndex(uid));
 			}
 			BindSampler(material, field, slot, std::move(target));
 		}

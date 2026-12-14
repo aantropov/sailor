@@ -72,100 +72,73 @@ test("Content is mounted by virtual path before game startup, without a packed b
     await assert.rejects(startGame(game, data, data, { files: { valid: file } }, async () => { throw new Error("missing file"); }), /missing file/);
 });
 
-function stream(count, maxConcurrentLoads = count) {
+function transport() {
     const game = wasm();
-    const requests = [], published = [];
-    const chunks = Array.from({ length: count }, (_, index) => [null,
-        { file: "near" + index, sources: [2 * index, 2 * index + 1] },
-        { file: "far" + index, sources: [2 * index] }]);
-    function set(index, distance, detail) {
-        const view = new DataView(game.HEAPU8.buffer, 8 + index * 8);
-        view.setFloat32(0, distance, true);
-        view.setUint32(4, detail, true);
-    }
-    game._SailorChunkRequests = () => 8;
-    game._SailorRequestMesh = () => 1;
-    game._SailorPublishChunk = (world, index, detail, ptr, size) => {
-        published.push([index, detail, ...game.HEAPU8.subarray(ptr, ptr + size)]);
+    const requests = [], completed = [];
+    let next = 1024;
+    const allocate = game._malloc;
+    game._malloc = count => {
+        allocate();
+        const result = next;
+        next += count;
+        return result;
+    };
+    game._SailorStreamProgress = () => 8;
+    game._SailorWorldReady = (id, ptr, size) => {
+        const key = game.HEAPU8.subarray(id, game.HEAPU8.indexOf(0, id));
+        completed.push([new TextDecoder().decode(key), ...game.HEAPU8.subarray(ptr, ptr + size)]);
         return true;
     };
-    const { publish } = assets(game, { streams: [{ chunks, maxConcurrentLoads, maxPublicationsPerFrame: 1 }] },
-        (file, signal) => {
-            const { promise, resolve, reject } = Promise.withResolvers();
-            requests.push({ file, signal, reject, finish: value => resolve(new Response(Uint8Array.of(value))) });
-            return promise;
-        }, assert.fail);
-    return { game, requests, set, published, publish };
+    const files = assets(game, (file, signal) => {
+        const { promise, resolve, reject } = Promise.withResolvers();
+        requests.push({ file, signal, reject, finish: value => resolve(new Response(Uint8Array.of(value))) });
+        return promise;
+    }, assert.fail);
+    return { game, requests, completed, files };
 }
 
-test("Chunk reads prioritize the nearest request and obey both publication budgets across heap growth", async () => {
-    const { set, requests, publish, published } = stream(3, 2);
-    set(0, 100, 1);
-    set(1, 50, 1);
-    set(2, 20, 2);
-    publish();
-    assert.deepEqual(requests.map(r => r.file), ["far2", "near1"]);
-    requests[1].finish(45);
-    requests[0].finish(30);
-    await setImmediate();
-    publish();
-    assert.deepEqual(published, [[2, 2, 30]]);
-    assert.equal(requests[2].file, "near0");
-    requests[2].finish(60);
-    await setImmediate();
-    publish();
-    assert.deepEqual(published, [[2, 2, 30], [1, 1, 45]]);
-    publish();
-    assert.deepEqual(published[2], [0, 1, 60]);
-    assert.deepEqual(publish(), { loaded: 3, total: 3, pending: false });
-});
-
-test("A late response cannot replace the new detail and a replacement waits for all mesh dependencies", async () => {
-    const { game, set, requests, publish, published } = stream(1);
-    set(0, 1, 1);
-    publish();
-    set(0, 80, 2);
-    publish();
+test("A canceled HTTP response cannot complete a new load of the same world", async () => {
+    const { game, requests, completed } = transport();
+    game.requestWorld("road", "road.world");
+    game.cancelWorld("road");
+    game.requestWorld("road", "road.world");
     assert.equal(requests[0].signal.aborted, true);
-    requests[1].finish(20);
-    requests[0].finish(10);
+    requests[1].finish(2);
+    requests[0].finish(1);
     await setImmediate();
-    publish();
-    assert.deepEqual(published, [[0, 2, 20]]);
-    set(0, 1, 1);
-    publish();
-    requests[2].finish(50);
-    await setImmediate();
-    game._SailorRequestMesh = id => id === 0 ? 1 : 0;
-    publish();
-    assert.equal(published.length, 1);
-    game._SailorRequestMesh = () => 1;
-    publish();
-    set(0, 1500, 0);
-    publish();
-    assert.deepEqual(published, [[0, 2, 20], [0, 1, 50], [0, 0]]);
+    assert.deepEqual(completed, [["road", 2]]);
     assert.equal(game.freed.length, 2);
 });
 
-test("A failed chunk fetch is reported and retried with a delay", async t => {
+test("World transport reports failures to the importer and leaves retries to the engine", async t => {
     t.mock.method(console, "warn", () => {});
-    let now = 0;
-    t.mock.method(performance, "now", () => now);
-    const { set, requests, publish, published } = stream(1);
-    set(0, 1, 1);
-    publish();
+    const { game, requests, completed, files } = transport();
     const failure = new Error("offline");
+    game.requestWorld("road", "road.world");
     requests[0].reject(failure);
     await setImmediate();
-    assert.equal(publish().error, failure);
+    assert.equal(files.progress().error, failure);
+    assert.deepEqual(completed, [["road"]]);
     assert.equal(requests.length, 1);
-    now = 2100;
-    publish();
-    requests[1].finish(2);
+    game.requestWorld("road", "road.world");
+    requests[1].finish(3);
     await setImmediate();
-    publish();
-    assert.deepEqual(published, [[0, 1, 2]]);
-    assert.equal(publish().error, undefined);
+    assert.deepEqual(completed, [["road"], ["road", 3]]);
+});
+
+test("Warmup waits for the engine queue after manifest parsing, even across heap growth", () => {
+    const { game, files } = transport();
+    new Uint32Array(game.HEAPU8.buffer, 8, 3).set([0, 1, 0]);
+    assert.equal(files.progress().pending, true);
+    new Uint32Array(game.HEAPU8.buffer, 8, 2).set([3, 2]);
+    game._malloc(1);
+    assert.deepEqual(files.progress(), { loaded: 3, total: 5, pending: true, error: false });
+    new Uint32Array(game.HEAPU8.buffer, 8, 2).set([5, 0]);
+    assert.equal(files.progress().pending, false);
+    new Uint32Array(game.HEAPU8.buffer, 8, 3).set([4, 1, 1]);
+    assert.equal(files.progress().error, true);
+    game._SailorStreamProgress = () => 0;
+    assert.equal(files.progress().pending, false);
 });
 
 test("The decoder closes the bitmap even if the engine rejects the upload", async t => {
@@ -174,7 +147,7 @@ test("The decoder closes the bitmap even if the engine rejects the upload", asyn
     globalThis.createImageBitmap = async () => bitmap;
     t.after(() => delete globalThis.createImageBitmap);
     const errors = [];
-    const files = assets(game, { streams: [] }, async () => new Response(), e => errors.push(e.message), 512);
+    const files = assets(game, async () => new Response(), e => errors.push(e.message), 512);
     game._SailorImageReady = (id, w, h) => {
         assert.equal(game.decodedImage, bitmap);
         assert.deepEqual([id, w, h], [1, 4, 8]);
@@ -191,7 +164,7 @@ test("Image failure is recoverable only when the engine accepts the resident mip
     t.mock.method(console, "warn", () => {});
     const game = wasm();
     const errors = [];
-    const files = assets(game, { streams: [] }, async () => { throw new Error("offline"); },
+    const files = assets(game, async () => { throw new Error("offline"); },
         e => errors.push(e.message), 512);
     game._SailorImageReady = (id, width, height) => id === 1 && width === 0 && height === 0;
     game.requestImage(1, "high.png");

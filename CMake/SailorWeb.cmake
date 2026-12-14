@@ -38,6 +38,10 @@ add_library(SailorWebRuntime STATIC
   Runtime/AssetRegistry/Texture/TextureSource.cpp
   Runtime/AssetRegistry/Texture/TextureStreaming.cpp
   Runtime/AssetRegistry/FileId.cpp
+  Runtime/AssetRegistry/Prefab/PrefabAssetInfo.cpp
+  Runtime/AssetRegistry/World/WorldPrefabAssetInfo.cpp
+  Runtime/AssetRegistry/World/WorldPrefabImporter.cpp
+  Runtime/GlobalIllumination/GISettings.cpp
   Runtime/AssetRegistry/Prefab/PrefabImporter.cpp
   Runtime/AssetRegistry/Prefab/PrefabInstance.cpp
   Runtime/Components/Component.cpp
@@ -118,7 +122,8 @@ add_library(SailorWebRuntime STATIC
   Runtime/Platform/Web/Assets.cpp
   Runtime/Platform/Web/FileSystem.cpp
   Runtime/Platform/Web/Landscape.cpp
-  Runtime/Platform/Web/WorldStreaming.cpp
+  Runtime/Components/WorldStreamingComponent.cpp
+  Runtime/WorldStreaming/WorldChunkStreamer.cpp
   Runtime/WorldStreaming/WorldChunkManifest.cpp
   Runtime/Settings/GraphicsSettings.cpp
   Runtime/Settings/GraphicsSettingsYaml.cpp

@@ -11,7 +11,6 @@
 #include "AssetRegistry/Prefab/PrefabImporter.h"
 #include "AssetRegistry/World/WorldPrefabAssetInfo.h"
 #include "AssetRegistry/AssetFactory.h"
-#include "WorldPrefabAssetInfo.h"
 #include "Tasks/Scheduler.h"
 #include "Engine/Object.h"
 #include "GlobalIllumination/GISettings.h"
@@ -38,6 +37,7 @@ namespace Sailor
 		SAILOR_API virtual YAML::Node Serialize() const override;
 		SAILOR_API virtual void Deserialize(const YAML::Node& inData) override;
 
+		SAILOR_API bool LoadText(const std::string& text);
 		SAILOR_API bool SaveToFile(const std::string& path) const;
 
 		SAILOR_API const std::string& GetName() const { return m_name; }

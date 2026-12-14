@@ -749,6 +749,7 @@ namespace Sailor::Tests
 		auto controller = controllerOwner->GetComponent<WorldStreamingComponent>();
 		Require(controller && controller->GetManifestPath() == "ControllerChunks.yaml",
 			"serialized controller properties must reach the shipping component");
+		Require(!controller->GetStatistics().m_bHasObserver, "a new component has not evaluated visibility yet");
 		const auto settleController = [&](bool loaded)
 		{
 			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
@@ -756,7 +757,9 @@ namespace Sailor::Tests
 			{
 				tick();
 				const auto stats = controller->GetStatistics();
-				if (stats.m_pendingChunks == 0 && stats.m_fullChunks == (loaded ? 1u : 0u) &&
+				Require(!stats.m_bFailed && stats.m_queuedChunks >= stats.m_pendingChunks,
+					"the warmup queue must include in-flight requests");
+				if (stats.m_bHasObserver && stats.m_queuedChunks == 0 && stats.m_fullChunks == (loaded ? 1u : 0u) &&
 					stats.m_proxyChunks == 0 && (loaded || stats.m_unloads > 0))
 				{
 					break;

@@ -114,7 +114,7 @@ outstanding work and reports failure while a consumer still holds the object.
 
 The browser reads `game.json` to locate the startup geometry in `geometry.bin`,
 mesh and texture files, and source files for the engine. The player mounts
-hash-named `*.data` files and inline material text at their original virtual paths
+hash-named `*.data` files, manifests and inline materials at their virtual paths
 before deserialization. The shared material importer reads each `.mat` file.
 Inlining these small files avoids one HTTP request per material. The shader
 catalog keeps defines and default values once per asset across permutations.
@@ -131,7 +131,7 @@ The cooker writes vertex data and LOD indices once per model and mesh selection.
 Material overrides share those buffers. Before a graphics device exists, the
 model factory already exposes the mesh handles, material slots and bounds.
 The upload fills those same handles and the usual `Model::IsReady()` reports GPU
-readiness. Rebuild and deploy all files together for catalog version 3.
+readiness. Rebuild and deploy all files together for catalog version 4.
 
 ## World and texture streaming
 
@@ -140,13 +140,16 @@ The manifest references the full, near and far representations of each cell.
 Only static geometry belongs in these worlds. Keep gameplay objects in the
 startup world or spawn them through project code.
 
-The player requests standalone `.cell` and `.mesh` files over HTTP. The engine
-chooses the detail level from the observer position, distances and hysteresis
-in the manifest. The player observes its concurrency and publication limits.
-Simulation time waits for the initial visible cells. After startup the current
-representation remains visible until the replacement and its texture previews
-are ready. Unused geometry is released after publication. Serve both file
-types and `.bin` as `application/octet-stream`.
+On both platforms `WorldStreamingComponent` loads the manifest and `WorldChunkStreamer`
+chooses the detail level, orders requests by distance and applies the manifest's
+hysteresis, concurrency and publication limits. The browser fetches individual
+`.world` and `.mesh` files on demand. Each world contains ordinary static
+prefabs with asset references. The browser cancels discarded requests and
+ignores stale responses, including late replies for the same FileId.
+
+Simulation waits for the first observer update and all initial transitions.
+A replacement becomes visible once its geometry, materials and texture previews
+are ready. Serve `.world` as `text/plain` and `.mesh` and `.bin` as `application/octet-stream`.
 
 Project code can use `MeshRendererComponent::LoadModel("Content/Models/Car.glb")`
 for an imported project model with material sidecars. The exporter catalogs

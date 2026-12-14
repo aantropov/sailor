@@ -12,9 +12,12 @@ namespace Sailor::WorldStreaming
 		uint32_t m_proxyChunks = 0;
 		uint32_t m_farProxyChunks = 0;
 		uint32_t m_pendingChunks = 0;
+		uint32_t m_queuedChunks = 0; // Includes transitions still waiting for a free loading slot.
 		uint32_t m_liveRoots = 0;
 		uint64_t m_publications = 0;
 		uint64_t m_unloads = 0;
+		bool m_bHasObserver = false;
+		bool m_bFailed = false;
 	};
 
 	// Update and Clear are world mutations and must run on the world's owning

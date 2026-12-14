@@ -161,7 +161,7 @@ bool Material::AreGpuDependenciesReady() const
 		if (sampler.m_second)
 		{
 			const auto index = textures->GetTextureIndex(sampler.m_second->GetFileId());
-			if (!index)
+			if (!index || !sampler.m_second->IsReady())
 			{
 				return false;
 			}

@@ -20,17 +20,8 @@ namespace Sailor
 		SAILOR_API void SetManifestPath(const std::string& path);
 		GameObjectPtr GetObserver() const { return m_observer; }
 		void SetObserver(GameObjectPtr observer) { m_observer = std::move(observer); }
+		SAILOR_API bool PrepareManifest();
 		SAILOR_API WorldStreaming::Statistics GetStatistics() const;
-#if defined(SAILOR_WEBGPU)
-		struct Request
-		{
-			float distance;
-			uint32_t detail;
-		};
-		void Configure(std::string_view manifest);
-		const Request* GetRequests() const;
-		bool Publish(size_t index, uint32_t detail, std::string_view data);
-#endif
 
 	private:
 		void RequestManifest();
