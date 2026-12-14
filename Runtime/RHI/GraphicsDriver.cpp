@@ -70,12 +70,8 @@ void IGraphicsDriver::TrackResources_ThreadSafe()
 	{
 		RHIFencePtr fence = m_trackedFences[index];
 
-		if (fence->GetStatus() != EFenceStatus::Pending)
+		if (fence->ReleaseIfComplete())
 		{
-			fence->TraceObservables();
-			fence->ClearDependencies();
-			fence->ClearObservables();
-
 			std::iter_swap(m_trackedFences.begin() + index, m_trackedFences.end() - 1);
 			m_trackedFences.RemoveLast();
 

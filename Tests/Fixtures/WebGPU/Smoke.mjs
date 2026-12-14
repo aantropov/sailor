@@ -705,6 +705,14 @@ function observeGpu(channel) {
     observe(GPURenderPassEncoder, "drawIndexedIndirect", () => window.usedIndirect = true);
     if (channel === "animation")
     {
+        // The temporary Web graph owns its fullscreen quad, even while the upload is pending.
+        let quad;
+        observe(GPURenderPassEncoder, "setVertexBuffer", (pass, _, slot, buffer) => {
+            if (pass.label.endsWith("/HBAO.shader")) quad ??= buffer;
+        });
+        observe(GPUBuffer, "destroy", buffer => {
+            if (buffer === quad) window.quadReleased = true;
+        });
         observe(GPUAdapter, "requestDevice", adapter => {
             window.adapterIndirect = adapter.features.has("indirect-first-instance");
         });
@@ -1134,6 +1142,7 @@ async function verify(browser, directory, channel, expectedSizes) {
             await page.keyboard.down("t");
             await page.waitForFunction(() => window.shadowSlots[1] === 5 && window.pipelines.has("Particle.shader"));
             await page.keyboard.up("t");
+            await page.waitForFunction(() => window.quadReleased);
             assert.equal(await page.evaluate(() => window.shadowSlots.filter(s => s !== 0x7fffffff).length), 4);
             assert.deepEqual(errors, []);
             console.log(browser.browserType().name(), "Skinning, terrain, MSAA depth, light culling, four cascades, EVSM, two local shadow pages and live renderer switching.");

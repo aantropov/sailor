@@ -66,7 +66,28 @@ void RHIFence::MarkSubmissionFailed()
 {
 	// Submission failure is terminal; retries use a new fence.
 	m_status.store(EFenceStatus::Failed, std::memory_order_release);
+	ReleaseIfComplete();
+}
+
+void RHIFence::MarkSubmissionFinished()
+{
+	auto pending = EFenceStatus::Pending;
+	if (m_status.compare_exchange_strong(pending, EFenceStatus::Finished, std::memory_order_release))
+	{
+		ReleaseIfComplete();
+	}
+}
+
+bool RHIFence::ReleaseIfComplete()
+{
+	if (GetStatus() == EFenceStatus::Pending)
+	{
+		return false;
+	}
+
+	// The resource and its upload fence retain each other until the notification.
 	TraceObservables();
 	ClearDependencies();
 	ClearObservables();
+	return true;
 }
