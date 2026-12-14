@@ -177,11 +177,6 @@ bool AssetInfo::IsMetaExpired() const
 	return m_metaLoadTime < GetMetaLastModificationTime();
 }
 
-DefaultAssetInfoHandler::DefaultAssetInfoHandler(AssetRegistry* assetRegistry)
-{
-	assetRegistry->RegisterAssetInfoHandler(GetAssetInfoExtensions<AssetInfo>(), this);
-}
-
 std::time_t AssetInfo::GetAssetLastModificationTime() const
 {
 	return Sailor::Utils::GetFileModificationTime(GetAssetFilepath());
@@ -478,15 +473,4 @@ void IAssetInfoHandler::NotifyImportAsset(AssetInfoPtr assetInfo) const
 	}
 	assetInfo->m_bPendingImportNotification = false;
 	assetInfo->m_importedMetadataContents.clear();
-}
-
-void DefaultAssetInfoHandler::GetDefaultMeta(YAML::Node& outDefaultYaml) const
-{
-	AssetInfo defaultObject;
-	outDefaultYaml = defaultObject.Serialize();
-}
-
-AssetInfoPtr DefaultAssetInfoHandler::CreateAssetInfo() const
-{
-	return new AssetInfo();
 }

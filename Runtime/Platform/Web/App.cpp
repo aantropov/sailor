@@ -1,12 +1,6 @@
 #include "Sailor.h"
-#include "AssetRegistry/FrameGraph/FrameGraphImporter.h"
-#include "FrameGraph/FrameGraphNode.h"
+#include "AssetRegistry/AssetModules.h"
 #include "Platform/Web/Assets.h"
-#include "AssetRegistry/Animation/AnimationControllerImporter.h"
-#include "AssetRegistry/Animation/AnimationImporter.h"
-#include "AssetRegistry/Material/MaterialImporter.h"
-#include "AssetRegistry/Shader/ShaderAssetInfo.h"
-#include "AssetRegistry/World/WorldPrefabImporter.h"
 #include "Engine/GameObject.h"
 #include "Components/CameraComponent.h"
 #include "Components/WorldStreamingComponent.h"
@@ -131,31 +125,7 @@ EAppInitializationResult App::Initialize(const char**, int32_t)
 	s_pInstance = new App();
 	GetMainWindow() = TUniquePtr<Platform::NativeWindow>::Make();
 	AddSubmodule(TSubmodule<Tasks::Scheduler>::Make());
-	AddSubmodule(TSubmodule<ECS::ECSFactory>::Make());
-	AddSubmodule(TSubmodule<AssetRegistry>::Make());
-	AddSubmodule(TSubmodule<Framegraph::FrameGraphBuilder>::Make());
-	auto* registry = GetSubmodule<AssetRegistry>();
-	AddSubmodule(TSubmodule<ShaderAssetInfoHandler>::Make(registry));
-	AddSubmodule(TSubmodule<TextureAssetInfoHandler>::Make(registry));
-	AddSubmodule(TSubmodule<FrameGraphAssetInfoHandler>::Make(registry));
-	AddSubmodule(TSubmodule<ModelAssetInfoHandler>::Make(registry));
-	AddSubmodule(TSubmodule<MaterialAssetInfoHandler>::Make(registry));
-	AddSubmodule(TSubmodule<AnimationAssetInfoHandler>::Make(registry));
-	AddSubmodule(TSubmodule<AnimationControllerAssetInfoHandler>::Make(registry));
-	AddSubmodule(TSubmodule<AnimationSetAssetInfoHandler>::Make(registry));
-	AddSubmodule(TSubmodule<PrefabAssetInfoHandler>::Make(registry));
-	AddSubmodule(TSubmodule<WorldPrefabAssetInfoHandler>::Make(registry));
-	AddSubmodule(TSubmodule<PrefabImporter>::Make(GetSubmodule<PrefabAssetInfoHandler>()));
-	AddSubmodule(TSubmodule<WorldPrefabImporter>::Make(GetSubmodule<WorldPrefabAssetInfoHandler>()));
-	AddSubmodule(TSubmodule<ShaderCompiler>::Make(GetSubmodule<ShaderAssetInfoHandler>()));
-	AddSubmodule(TSubmodule<TextureImporter>::Make(GetSubmodule<TextureAssetInfoHandler>()));
-	AddSubmodule(TSubmodule<FrameGraphImporter>::Make(GetSubmodule<FrameGraphAssetInfoHandler>(),
-		[](const FileId& id, RHI::RHIFrameGraph& graph) { Web::Package::Get().BindSamplers(id, graph); }));
-	AddSubmodule(TSubmodule<MaterialImporter>::Make(GetSubmodule<MaterialAssetInfoHandler>()));
-	AddSubmodule(TSubmodule<AnimationImporter>::Make(GetSubmodule<AnimationAssetInfoHandler>()));
-	AddSubmodule(TSubmodule<AnimationControllerImporter>::Make(GetSubmodule<AnimationControllerAssetInfoHandler>(),
-		GetSubmodule<AnimationSetAssetInfoHandler>()));
-	AddSubmodule(TSubmodule<ModelImporter>::Make(GetSubmodule<ModelAssetInfoHandler>(), GetSubmodule<Tasks::Scheduler>(), registry));
+	RegisterAssetModules(false, [](const FileId& id, RHI::RHIFrameGraph& graph) { Web::Package::Get().BindSamplers(id, graph); });
 	AddSubmodule(TSubmodule<Physics::JoltRuntime>::Make());
 	s_pInstance->m_initializationResult = EAppInitializationResult::Ready;
 	return s_pInstance->m_initializationResult;
@@ -412,11 +382,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE const AudioTransforms* SailorTick(int time, int 
 		{
 			return nullptr;
 		}
-		App::GetSubmodule<WorldPrefabImporter>()->CollectGarbage();
-		App::GetSubmodule<ModelImporter>()->CollectGarbage();
-		App::GetSubmodule<MaterialImporter>()->CollectGarbage();
-		App::GetSubmodule<TextureImporter>()->CollectGarbage();
-		App::GetSubmodule<AnimationImporter>()->CollectGarbage();
+		App::CollectGarbage();
 		previous = std::move(current);
 		if (warming)
 		{

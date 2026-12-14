@@ -110,6 +110,17 @@ namespace Sailor
 		SAILOR_API static bool HasEditor();
 		SAILOR_API static bool IsEditorMode();
 
+		static void CollectGarbage()
+		{
+			for (auto& module : GetInstance()->m_submodules)
+			{
+				if (module)
+				{
+					module->CollectGarbage();
+				}
+			}
+		}
+
 		static SubmoduleBase* GetSubmodule(uint32_t index)
 		{
 			auto* instance = GetInstance();

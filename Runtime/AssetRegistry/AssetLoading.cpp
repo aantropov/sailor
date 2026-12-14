@@ -63,6 +63,22 @@ void AssetInfo::CopyMetadata(const AssetInfo& source)
 	CopyReflectedAssetInfo(*this, source);
 }
 
+DefaultAssetInfoHandler::DefaultAssetInfoHandler(AssetRegistry* assetRegistry)
+{
+	assetRegistry->RegisterAssetInfoHandler(GetAssetInfoExtensions<AssetInfo>(), this);
+}
+
+void DefaultAssetInfoHandler::GetDefaultMeta(YAML::Node& outDefaultYaml) const
+{
+	AssetInfo defaultObject;
+	outDefaultYaml = defaultObject.Serialize();
+}
+
+AssetInfoPtr DefaultAssetInfoHandler::CreateAssetInfo() const
+{
+	return new AssetInfo();
+}
+
 IAssetInfoHandler* AssetInfo::GetHandler()
 {
 	return App::GetSubmodule<DefaultAssetInfoHandler>();

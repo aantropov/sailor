@@ -1,25 +1,12 @@
 #include "Sailor.h"
+#include "AssetRegistry/AssetModules.h"
 #include "Workspace/WorkspacePackage.h"
 #include "Platform/Time.h"
 #include "Editor/EditorRuntimeBridge.h"
-#include "AssetRegistry/AssetRegistry.h"
-#include "AssetRegistry/Shader/ShaderCompiler.h"
-#include "AssetRegistry/Texture/TextureImporter.h"
-#include "AssetRegistry/Model/ModelImporter.h"
-#include "AssetRegistry/Animation/AnimationImporter.h"
-#include "AssetRegistry/Animation/AnimationAssetInfo.h"
-#include "AssetRegistry/Animation/AnimationControllerAssetInfo.h"
-#include "AssetRegistry/Animation/AnimationControllerImporter.h"
 #include "AssetRegistry/Audio/AudioAssetInfo.h"
 #include "AssetRegistry/Audio/AudioImporter.h"
-#include "AssetRegistry/Landscape/LandscapeVegetationAsset.h"
-#include "AssetRegistry/Material/MaterialImporter.h"
-#include "AssetRegistry/FrameGraph/FrameGraphAssetInfo.h"
-#include "AssetRegistry/FrameGraph/FrameGraphImporter.h"
 #include "AssetRegistry/GlobalIllumination/GIProbesAssetInfo.h"
 #include "AssetRegistry/GlobalIllumination/GIProbesImporter.h"
-#include "AssetRegistry/Prefab/PrefabImporter.h"
-#include "AssetRegistry/World/WorldPrefabImporter.h"
 #include "Core/Reflection.h"
 #if defined(_WIN32)
 #include "Platform/Win32/ConsoleWindow.h"
@@ -47,9 +34,7 @@
 #include <mutex>
 #include <thread>
 #include "Memory/MemoryBlockAllocator.hpp"
-#include "ECS/ECS.h"
 #include "FrameGraph/RHIFrameGraph.h"
-#include "FrameGraph/FrameGraphNode.h"
 #include "FrameGraph/EditorReadbackNode.h"
 #include "ECS/TransformECS.h"
 #include "Submodules/RenderDocApi.h"
@@ -284,45 +269,15 @@ namespace
 
 	AssetRegistry* InitializeAssetImporters(bool bCpuOnly)
 	{
-		auto* scheduler = App::GetSubmodule<Tasks::Scheduler>();
-		auto assetRegistry = App::AddSubmodule(TSubmodule<AssetRegistry>::Make());
-		App::AddSubmodule(TSubmodule<DefaultAssetInfoHandler>::Make(assetRegistry));
-
-		auto textureInfoHandler = App::AddSubmodule(TSubmodule<TextureAssetInfoHandler>::Make(assetRegistry));
-		auto shaderInfoHandler = App::AddSubmodule(TSubmodule<ShaderAssetInfoHandler>::Make(assetRegistry));
-		auto modelInfoHandler = App::AddSubmodule(TSubmodule<ModelAssetInfoHandler>::Make(assetRegistry));
-		auto animationInfoHandler = App::AddSubmodule(TSubmodule<AnimationAssetInfoHandler>::Make(assetRegistry));
-		auto animationControllerInfoHandler = App::AddSubmodule(TSubmodule<AnimationControllerAssetInfoHandler>::Make(assetRegistry));
-		auto animationSetInfoHandler = App::AddSubmodule(TSubmodule<AnimationSetAssetInfoHandler>::Make(assetRegistry));
-		auto audioInfoHandler = App::AddSubmodule(TSubmodule<AudioAssetInfoHandler>::Make(assetRegistry));
-		App::AddSubmodule(
-			TSubmodule<LandscapeVegetationAssetInfoHandler>::Make(assetRegistry));
-		auto materialInfoHandler = App::AddSubmodule(TSubmodule<MaterialAssetInfoHandler>::Make(assetRegistry));
-		auto frameGraphInfoHandler = App::AddSubmodule(TSubmodule<FrameGraphAssetInfoHandler>::Make(assetRegistry));
-		auto giProbesInfoHandler = App::AddSubmodule(TSubmodule<GIProbesAssetInfoHandler>::Make(assetRegistry));
-		auto prefabInfoHandler = App::AddSubmodule(TSubmodule<PrefabAssetInfoHandler>::Make(assetRegistry));
-		auto worldPrefabInfoHandler = App::AddSubmodule(TSubmodule<WorldPrefabAssetInfoHandler>::Make(assetRegistry));
-
-		if (bCpuOnly)
+		auto* registry = RegisterAssetModules(bCpuOnly);
+		auto* audio = App::AddSubmodule(TSubmodule<AudioAssetInfoHandler>::Make(registry));
+		auto* probes = App::AddSubmodule(TSubmodule<GIProbesAssetInfoHandler>::Make(registry));
+		if (!bCpuOnly)
 		{
-			App::AddSubmodule(TSubmodule<ModelImporter>::Make(modelInfoHandler, scheduler, assetRegistry));
-			return assetRegistry;
+			App::AddSubmodule(TSubmodule<AudioImporter>::Make(audio));
+			App::AddSubmodule(TSubmodule<GIProbesImporter>::Make(probes));
 		}
-
-		App::AddSubmodule(TSubmodule<TextureImporter>::Make(textureInfoHandler));
-		App::AddSubmodule(TSubmodule<ShaderCompiler>::Make(shaderInfoHandler));
-		App::AddSubmodule(TSubmodule<ModelImporter>::Make(modelInfoHandler, scheduler, assetRegistry));
-		App::AddSubmodule(TSubmodule<AnimationImporter>::Make(animationInfoHandler));
-		App::AddSubmodule(TSubmodule<AnimationControllerImporter>::Make(animationControllerInfoHandler, animationSetInfoHandler));
-		App::AddSubmodule(TSubmodule<AudioImporter>::Make(audioInfoHandler));
-		App::AddSubmodule(TSubmodule<MaterialImporter>::Make(materialInfoHandler));
-		App::AddSubmodule(TSubmodule<FrameGraphImporter>::Make(frameGraphInfoHandler));
-		App::AddSubmodule(TSubmodule<GIProbesImporter>::Make(giProbesInfoHandler));
-		App::AddSubmodule(TSubmodule<ECS::ECSFactory>::Make());
-		App::AddSubmodule(TSubmodule<FrameGraphBuilder>::Make());
-		App::AddSubmodule(TSubmodule<PrefabImporter>::Make(prefabInfoHandler));
-		App::AddSubmodule(TSubmodule<WorldPrefabImporter>::Make(worldPrefabInfoHandler));
-		return assetRegistry;
+		return registry;
 	}
 
 	bool ReloadAssetsOnEngineMainThread()
@@ -988,12 +943,7 @@ void App::Start()
 		// Keep periodic cleanup when rendering is paused or the editor viewport is hidden.
 		if (bFrameSubmitted || garbageCollection.ResultMs() >= 1000)
 		{
-			uint32_t index = 0;
-			while (auto submodule = GetSubmodule(index))
-			{
-				submodule->CollectGarbage();
-				index++;
-			}
+			CollectGarbage();
 			garbageCollection.Start();
 		}
 
