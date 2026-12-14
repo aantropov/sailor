@@ -16,8 +16,13 @@ namespace SailorEditor.Workspace;
 internal sealed partial class WebGpuAssets(string output, string content, string engineContent, Stream geometry,
     Action<string> report, CancellationToken token)
 {
+    // Match the RHI's VertexP3N3T3B3UV2C4 and VertexP3N3T3B3UV2C4I4W4 layouts.
     [StructLayout(LayoutKind.Sequential)]
-    readonly record struct WebVertex(WorldChunkGeometry.Vertex Vertex, Vector3 Tangent, Vector3 Bitangent);
+    readonly record struct MeshVertex(Vector2 Uv, Vector3 Position, Vector3 Normal, Vector3 Tangent, Vector3 Bitangent, Vector4 Color);
+    [StructLayout(LayoutKind.Sequential)]
+    readonly record struct SkinnedVertex(MeshVertex Vertex, int X, int Y, int Z, int W, Vector4 Weights);
+    static readonly int MeshStride = Marshal.SizeOf<MeshVertex>();
+    static readonly int SkinnedStride = Marshal.SizeOf<SkinnedVertex>();
     readonly string[] _contentRoots = [content, engineContent];
     readonly Dictionary<string, string> _programs = [];
     readonly Dictionary<string, Map> _shaders = [];
@@ -25,7 +30,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
     readonly Dictionary<string, object> _jobs = [];
     sealed record Asset(string Path, Map Metadata);
     sealed record Mesh(Guid FileId, int MeshIndex, string? File, long Bytes, int Lods, float Reduction);
-    sealed record Draw(int Source, long VertexOffset, long SkinOffset, long IndexOffset, int Count, int Slot,
+    sealed record Draw(int Source, long VertexOffset, int VertexStride, long IndexOffset, int Count, int Slot,
         int MeshIndex, float[] Bounds);
     sealed record Model(int Geometry, int[] Materials, string[] Overrides);
     sealed record Texture(string File, bool Srgb, bool Mips, bool Repeat, bool Nearest, bool Target = false, Guid FileId = default);
@@ -608,17 +613,12 @@ internal sealed partial class WebGpuAssets(string output, string content, string
                     max = Vector3.Max(max, vertex.Position);
                 }
                 long vertexOffset = target.Position;
-                WriteVertices(surface, target);
-                long skinOffset = target.Position;
-                if (surface.Skin != null)
-                {
-                    target.Write(MemoryMarshal.AsBytes(surface.Skin.AsSpan()));
-                }
+                int vertexStride = WriteVertices(surface, target);
                 long indexOffset = target.Position;
                 target.Write(MemoryMarshal.AsBytes(surface.Indices.AsSpan()));
                 var center = (min + max) * .5f;
                 var extent = (max - min) * .5f;
-                draws.Add(new(buffer, vertexOffset, skinOffset, indexOffset, surface.Indices.Length,
+                draws.Add(new(buffer, vertexOffset, vertexStride, indexOffset, surface.Indices.Length,
                     surface.MaterialIndex, surface.MeshIndex, [center.X, center.Y, center.Z, extent.X, extent.Y, extent.Z]));
             }
             int lods = Bool(asset.Metadata, "bGenerateLods", true)
@@ -632,7 +632,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
             {
                 throw new InvalidDataException($"Missing material slot {draw.Slot} in {asset.Path}.");
             }
-            var binding = (material, draw.IndexOffset != draw.SkinOffset, -1);
+            var binding = (material, draw.VertexStride == SkinnedStride, -1);
             _materialIds.TryAdd(binding, _materialIds.Count);
             return _materialIds[binding];
         }).ToArray();
@@ -850,7 +850,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         _jobs.Add(id, new { name, stages, asset, defines, inputs });
     }
 
-    static void WriteVertices(WorldChunkGeometry.Surface surface, Stream target)
+    static int WriteVertices(WorldChunkGeometry.Surface surface, Stream target)
     {
         // The desktop forward vertex layout requires a tangent frame. Derive it from
         // the same indexed UVs and normals used by the glTF reader.
@@ -878,7 +878,8 @@ internal sealed partial class WebGpuAssets(string output, string content, string
                 bitangent[indices[j]] += b2;
             }
         }
-        var packed = new WebVertex[vertices.Length];
+        int stride = surface.Skin == null ? MeshStride : SkinnedStride;
+        var packed = GC.AllocateUninitializedArray<byte>(checked(vertices.Length * stride));
         for (int i = 0; i < vertices.Length; i++)
         {
             var n = vertices[i].Normal;
@@ -893,10 +894,23 @@ internal sealed partial class WebGpuAssets(string output, string content, string
             }
             t = Vector3.Normalize(t);
             var perpendicular = Vector3.Cross(n, t);
-            packed[i] = new(vertices[i] with { Normal = n }, t,
-                Vector3.Dot(perpendicular, bitangent[i]) < 0 ? -perpendicular : perpendicular);
+            var v = vertices[i];
+            var vertex = new MeshVertex(v.Uv, v.Position, n, t,
+                Vector3.Dot(perpendicular, bitangent[i]) < 0 ? -perpendicular : perpendicular, v.Color);
+            var output = packed.AsSpan(i * stride, stride);
+            if (surface.Skin is { } skin)
+            {
+                var b = skin[i];
+                var skinned = new SkinnedVertex(vertex, b.X, b.Y, b.Z, b.W, b.Weights);
+                MemoryMarshal.Write(output, in skinned);
+            }
+            else
+            {
+                MemoryMarshal.Write(output, in vertex);
+            }
         }
-        target.Write(MemoryMarshal.AsBytes(packed.AsSpan()));
+        target.Write(packed);
+        return stride;
     }
 
     Guid FileIdAt(string path) => Reference(Read(Find(path + ".asset")), "fileId") ??

@@ -167,6 +167,33 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.NotEqual(models[0].GetProperty("materials")[0].GetInt32(), models[1].GetProperty("materials")[0].GetInt32());
     }
 
+    [Fact]
+    public void CookWritesVerticesInTheRuntimeLayout()
+    {
+        var engine = PrepareProbe();
+        Export(engine);
+        var box = Path.Combine(engine, "Models", "PhysicsBox", "PhysicsBox.gltf");
+        var source = Assert.Single(WorldChunkGeometry.Read(box, System.Numerics.Matrix4x4.Identity,
+            ["{607948CB-4F49-4EF8-8B49-57E350DB38B1}"], -1, false, default));
+        using var game = JsonDocument.Parse(File.ReadAllText(Path.Combine(Output, "game.json")));
+        var draw = Assert.Single(game.RootElement.GetProperty("draws").EnumerateArray());
+        const int stride = 72;
+        Assert.Equal(stride, draw.GetProperty("vertexStride").GetInt32());
+        Assert.False(draw.TryGetProperty("skinOffset", out _));
+        var bytes = File.ReadAllBytes(Path.Combine(Output, "geometry.bin"));
+        int offset = draw.GetProperty("vertexOffset").GetInt32();
+        foreach (var v in source.Vertices)
+        {
+            float At(int field) => BitConverter.ToSingle(bytes, offset + field);
+            Assert.Equal(v.Uv, new System.Numerics.Vector2(At(0), At(4)));
+            Assert.Equal(v.Position, new System.Numerics.Vector3(At(8), At(12), At(16)));
+            Assert.Equal(v.Normal, new System.Numerics.Vector3(At(20), At(24), At(28)));
+            Assert.Equal(v.Color, new System.Numerics.Vector4(At(56), At(60), At(64), At(68)));
+            offset += stride;
+        }
+        Assert.Equal(draw.GetProperty("indexOffset").GetInt32(), offset);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

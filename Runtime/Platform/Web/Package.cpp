@@ -23,45 +23,9 @@ using namespace Sailor::Web;
 
 namespace
 {
-	struct Vertex
-	{
-		glm::vec3 position, normal;
-		glm::vec2 uv;
-		glm::vec4 color;
-		glm::vec3 tangent, bitangent;
-	};
-	struct Skin
-	{
-		glm::u16vec4 ids;
-		glm::vec4 weights;
-	};
-	static_assert(sizeof(Vertex) == 72 && sizeof(Skin) == 24);
-
-	template<typename T>
-	RHIBufferPtr UploadVertices(const uint8_t* vertices, const uint8_t* skin)
-	{
-		const size_t count = (skin - vertices) / sizeof(Vertex);
-		TVector<T> packed;
-		packed.Resize(count);
-		for (size_t i = 0; i < count; ++i)
-		{
-			const auto& v = reinterpret_cast<const Vertex*>(vertices)[i];
-			auto& p = packed[i];
-			p.m_position = v.position;
-			p.m_normal = v.normal;
-			p.m_texcoord = v.uv;
-			p.m_color = v.color;
-			p.m_tangent = v.tangent;
-			p.m_bitangent = v.bitangent;
-			if constexpr (std::is_same_v<T, VertexP3N3T3B3UV2C4I4W4>)
-			{
-				const auto& bones = reinterpret_cast<const Skin*>(skin)[i];
-				p.m_boneIds = bones.ids;
-				p.m_boneWeights = bones.weights;
-			}
-		}
-		return Renderer::GetDriver()->CreateBuffer_Immediate(packed.GetData(), count * sizeof(T), VertexBuffer_Bit);
-	}
+	// The exporter writes the RHI layout. The LOD builder reads position after UV.
+	static_assert(sizeof(VertexP3N3T3B3UV2C4) == 72 && offsetof(VertexP3N3T3B3UV2C4, m_position) == 8);
+	static_assert(sizeof(VertexP3N3T3B3UV2C4I4W4) == 104 && offsetof(VertexP3N3T3B3UV2C4I4W4, m_position) == 8);
 
 	const std::string& Text(const Json& object, const char* key)
 	{
@@ -266,56 +230,48 @@ RHIMeshPtr& Package::Draw::GetMesh()
 	return mesh;
 }
 
-void Package::Upload(Geometry& geometry, const uint8_t* bytes, size_t size)
+void Package::Draw::Upload(const void* vertices, size_t vertexBytes, const void* indices, size_t indexBytes)
 {
 	auto& driver = Renderer::GetDriver();
+	auto vertexBuffer = driver->CreateBuffer_Immediate(vertices, vertexBytes, VertexBuffer_Bit);
+	const auto description = vertexStride == sizeof(VertexP3N3T3B3UV2C4I4W4) ?
+		driver->GetOrAddVertexDescription<VertexP3N3T3B3UV2C4I4W4>() : driver->GetOrAddVertexDescription<VertexP3N3T3B3UV2C4>();
+	auto& base = GetMesh();
+	for (size_t i = 0; i < lods.Num(); ++i)
+	{
+		const auto range = lods[i];
+		if (range.x > indexBytes || !range.y || range.y > (indexBytes - range.x) / sizeof(uint32_t))
+		{
+			throw std::runtime_error("Invalid packaged index range.");
+		}
+		auto lod = i == 0 ? base : RHIMeshPtr::Make();
+		lod->m_bounds = bounds;
+		lod->m_materialIndex = slot;
+		lod->m_vertexBuffer = vertexBuffer;
+		lod->m_vertexDescription = description;
+		lod->m_indexCount = range.y;
+		lod->m_firstIndex = lod->m_vertexOffset = 0;
+		lod->m_indexBuffer = i && range == lods[0] ? base->m_indexBuffer :
+			driver->CreateBuffer_Immediate(static_cast<const uint8_t*>(indices) + range.x, range.y * sizeof(uint32_t), IndexBuffer_Bit);
+		if (i)
+		{
+			base->m_lods.Add(lod);
+		}
+	}
+}
+
+void Package::Upload(Geometry& geometry, const uint8_t* bytes, size_t size)
+{
 	for (auto& draw : geometry.draws)
 	{
-		const bool skinned = draw.indices != draw.skin;
-		if (draw.vertices >= draw.skin || draw.skin > draw.indices || draw.indices >= size ||
-			(draw.skin - draw.vertices) % sizeof(Vertex) ||
-			(skinned && (draw.indices - draw.skin) != (draw.skin - draw.vertices) / sizeof(Vertex) * sizeof(Skin)))
+		if (draw.indexOffset >= size)
 		{
-			throw std::runtime_error("Invalid packaged vertex range.");
+			throw std::runtime_error("Truncated mesh data.");
 		}
-		auto vertices = skinned ? UploadVertices<VertexP3N3T3B3UV2C4I4W4>(bytes + draw.vertices, bytes + draw.skin) :
-			UploadVertices<VertexP3N3T3B3UV2C4>(bytes + draw.vertices, bytes + draw.skin);
+		draw.Upload(bytes + draw.vertexOffset, draw.indexOffset - draw.vertexOffset, bytes, size);
 		if (!geometry.file.empty())
 		{
-			driver->SetDebugName(vertices, geometry.file);
-		}
-		else if (geometry.revision)
-		{
-			driver->SetDebugName(vertices, "Landscape"_h);
-		}
-		auto& base = draw.GetMesh();
-		for (size_t i = 0; i < draw.lods.Num(); ++i)
-		{
-			const auto range = draw.lods[i];
-			if (range.x > size || !range.y || range.y > (size - range.x) / sizeof(uint32_t))
-			{
-				throw std::runtime_error("Invalid packaged index range.");
-			}
-			auto mesh = i == 0 ? base : RHIMeshPtr::Make();
-			mesh->m_bounds = draw.bounds;
-			mesh->m_materialIndex = draw.slot;
-			mesh->m_vertexBuffer = vertices;
-			mesh->m_vertexDescription = skinned ? driver->GetOrAddVertexDescription<VertexP3N3T3B3UV2C4I4W4>() :
-				driver->GetOrAddVertexDescription<VertexP3N3T3B3UV2C4>();
-			mesh->m_indexCount = range.y;
-			mesh->m_firstIndex = mesh->m_vertexOffset = 0;
-			if (i == 0 || range != draw.lods[0])
-			{
-				mesh->m_indexBuffer = driver->CreateBuffer_Immediate(bytes + range.x, range.y * sizeof(uint32_t), IndexBuffer_Bit);
-			}
-			else
-			{
-				mesh->m_indexBuffer = base->m_indexBuffer;
-			}
-			if (i)
-			{
-				base->m_lods.Add(mesh);
-			}
+			Renderer::GetDriver()->SetDebugName(draw.mesh->m_vertexBuffer, geometry.file);
 		}
 	}
 	geometry.pending = false;
@@ -344,7 +300,7 @@ void Package::Bind(Model& model, const TerrainMesh* terrain)
 	}
 	if (terrain)
 	{
-		proxy.m_lodPolicy.SetDistanceLods(*terrain->distances, terrain->levels);
+		proxy.m_lodPolicy.SetDistanceLods(*terrain->distances, static_cast<uint32_t>(terrain->chunk->first.Num()));
 	}
 	model.topology = TRefPtr<RHISceneProxyResource>::Make(std::move(proxy));
 }
@@ -377,9 +333,11 @@ void Package::Prepare(Json manifest)
 	{
 		const auto& b = entry.at("bounds");
 		const auto index = entry.at("source").get<uint32_t>();
-		Draw draw{ entry.at("slot"), entry.at("meshIndex"), entry.at("vertexOffset"), entry.at("skinOffset"), entry.at("indexOffset") };
+		Draw draw{ entry.at("slot"), entry.at("meshIndex"), entry.at("vertexOffset"), entry.at("vertexStride"), entry.at("indexOffset") };
 		draw.bounds = Math::AABB({ b.at(0), b.at(1), b.at(2) }, { b.at(3), b.at(4), b.at(5) });
-		if (index >= m_geometryCount || !draw.bounds.IsValid() || draw.meshIndex == UINT32_MAX)
+		if (index >= m_geometryCount || !draw.bounds.IsValid() || draw.meshIndex == UINT32_MAX ||
+			(draw.vertexStride != sizeof(VertexP3N3T3B3UV2C4) && draw.vertexStride != sizeof(VertexP3N3T3B3UV2C4I4W4)) ||
+			draw.vertexOffset >= draw.indexOffset || (draw.indexOffset - draw.vertexOffset) % draw.vertexStride)
 		{
 			throw std::runtime_error("Invalid mesh layout.");
 		}
@@ -392,7 +350,7 @@ void Package::Prepare(Json manifest)
 		}
 		if (draw.lods.IsEmpty())
 		{
-			draw.lods.Add({ draw.indices, entry.at("count") });
+			draw.lods.Add({ draw.indexOffset, entry.at("count") });
 		}
 		m_geometry[index].bounds.Extend(draw.bounds);
 		m_geometry[index].draws.Add(std::move(draw));
@@ -628,26 +586,30 @@ void Package::Publish(const Frame& frame)
 	for (size_t i = 0; i < frame.terrain.Num(); ++i)
 	{
 		const auto& terrain = frame.terrain[i];
+		const auto& chunk = *terrain.chunk;
 		auto& model = m_models[m_sourceCount + i];
 		model.geometry = m_geometryCount + i;
 		auto& mesh = m_geometry[model.geometry];
-		if (model.topology && mesh.revision == terrain.revision)
+		if (model.topology && mesh.revision == chunk.revision)
 		{
 			continue;
 		}
-		mesh.revision = terrain.revision;
+		mesh.revision = chunk.revision;
 		mesh.bounds = terrain.bounds;
-		Draw draw{ 0, 0, 0, terrain.vertexBytes, terrain.vertexBytes };
+		Draw draw{ 0, 0, 0, sizeof(VertexP3N3T3B3UV2C4), 0 };
 		draw.bounds = terrain.bounds;
-		for (uint32_t level = 0; level < terrain.levels; ++level)
+		for (size_t level = 0; level < chunk.first.Num(); ++level)
 		{
-			draw.lods.Add({ terrain.vertexBytes + terrain.first[level] * 4, terrain.counts[level] });
+			draw.lods.Add({ chunk.first[level] * sizeof(uint32_t), chunk.counts[level] });
 		}
+		draw.Upload(chunk.vertices.GetData(), chunk.vertices.Num() * sizeof(VertexP3N3T3B3UV2C4),
+			chunk.indices.GetData(), chunk.indices.Num() * sizeof(uint32_t));
+		Renderer::GetDriver()->SetDebugName(draw.mesh->m_vertexBuffer, "Landscape"_h);
 		mesh.draws.Clear(false);
 		mesh.draws.Add(std::move(draw));
+		mesh.resident = true;
 		model.materials.Clear(false);
 		model.materials.Add(terrain.material);
-		Upload(mesh, terrain.bytes, terrain.length);
 		Bind(model, &terrain);
 	}
 

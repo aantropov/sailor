@@ -79,12 +79,13 @@ namespace Sailor::Web
 		struct Draw
 		{
 			uint32_t slot, meshIndex;
-			uint32_t vertices, skin, indices;
+			uint32_t vertexOffset, vertexStride, indexOffset;
 			TVector<glm::uvec2> lods;
 			Math::AABB bounds;
 			RHIMeshPtr mesh;
 
 			RHIMeshPtr& GetMesh();
+			void Upload(const void* vertices, size_t vertexBytes, const void* indices, size_t indexBytes);
 		};
 		struct Geometry
 		{

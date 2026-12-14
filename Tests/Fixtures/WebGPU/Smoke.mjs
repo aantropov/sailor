@@ -447,6 +447,19 @@ function publishAnimated(scene) {
     const site = publish("animated");
     const game = JSON.parse(readFileSync(join(site, "game.json"), "utf8"));
     const { files } = game;
+    const source = game.meshes.findIndex(mesh => mesh.fileId === model.toLowerCase());
+    const draw = game.draws.find(draw => draw.source === source);
+    assert.equal(draw.vertexStride, 104);
+    assert.equal(draw.indexOffset - draw.vertexOffset, count * draw.vertexStride);
+    const geometry = readFileSync(join(site, "geometry.bin"));
+    for (let i = draw.vertexOffset; i < draw.indexOffset; i += draw.vertexStride)
+    {
+        for (let joint = 0; joint < 4; ++joint)
+        {
+            assert.equal(geometry.readUInt32LE(i + 72 + joint * 4), 1);
+            assert.equal(geometry.readFloatLE(i + 88 + joint * 4), 0.25);
+        }
+    }
     // The particle node resolves its model and materials through the asset registry.
     assert.ok(!("particles" in game));
     const { assets } = parse(readFileSync(join(site, "assets.yaml"), "utf8"));
@@ -516,7 +529,7 @@ async function verifyShaderCatalog(page) {
         const device = await adapter.requestDevice({ requiredLimits });
         // Superset of Sailor mesh attributes including optional bone indices and weights.
         const buffers = [{ arrayStride: 104, attributes: [3, 3, 2, 4, 3, 3, 4, 4].map((size, i) => ({
-            shaderLocation: i, offset: [0, 12, 24, 32, 48, 60, 72, 88][i],
+            shaderLocation: i, offset: [8, 20, 0, 56, 32, 44, 72, 88][i],
             format: (i === 6 ? "uint32x" : "float32x") + size
         })) }];
         let stages = 0;

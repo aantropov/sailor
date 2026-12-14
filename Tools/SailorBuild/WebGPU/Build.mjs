@@ -28,7 +28,7 @@ async function generateLods(manifest) {
         let offset = mesh.file ? bytes.length : end;
         for (const draw of groups[index])
         {
-            const { vertexOffset, skinOffset, indexOffset, count } = draw;
+            const { vertexOffset, vertexStride, indexOffset, count } = draw;
             const range = bytes.subarray(vertexOffset, indexOffset + count * 4);
             const input = module._malloc(range.length + count * 4);
             if (!input)
@@ -41,7 +41,7 @@ async function generateLods(manifest) {
             for (let level = 1; level <= mesh.lods; ++level)
             {
                 const n = module._SailorSimplify(result, input + indexOffset - vertexOffset,
-                    count, input, (skinOffset - vertexOffset) / 72, 72, mesh.reduction ** level);
+                    count, input, (indexOffset - vertexOffset) / vertexStride, vertexStride, mesh.reduction ** level);
                 if (!n || n >= draw.lods.at(-1).count)
                 {
                     draw.lods.push(draw.lods.at(-1));

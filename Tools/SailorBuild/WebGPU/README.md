@@ -128,8 +128,12 @@ previous image bound until the new preview is resident. Mip updates use the
 existing binding without rebuilding the shadow caster.
 
 The cooker writes vertex data and LOD indices once per model and mesh selection.
-Material overrides share those buffers. Before a graphics device exists, the
-model factory already exposes the mesh handles, material slots and bounds.
+Material overrides share those buffers. Static vertices use the RHI layout
+of 72 bytes (UV, position, normal, tangent, bitangent and color). Skinned
+vertices append four 32-bit joint indices and four weights for a total of
+104 bytes. Models and terrain upload directly from these layouts without a
+second CPU vertex array. Before a graphics device exists, the model factory
+already exposes the mesh handles, material slots and bounds.
 The upload fills those same handles and the usual `Model::IsReady()` reports GPU
 readiness. Rebuild and deploy all files together for catalog version 5.
 

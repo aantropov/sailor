@@ -6,41 +6,10 @@
 
 #include "AssetRegistry/Texture/TextureImporter.h"
 #include <algorithm>
-#include <cstring>
 #include <stdexcept>
 
 using namespace Sailor;
 using namespace Sailor::LandscapeInternal;
-
-namespace
-{
-	struct Vertex
-	{
-		glm::vec3 position;
-		glm::vec3 normal;
-		glm::vec2 uv;
-		glm::vec4 color;
-		glm::vec3 tangent;
-		glm::vec3 bitangent;
-	};
-	static_assert(sizeof(Vertex) == 72);
-
-	void Pack(Web::TerrainChunk& target, LandscapeChunkCpuData& cpu)
-	{
-		target.first = std::move(cpu.m_lodFirstIndices);
-		target.counts = std::move(cpu.m_lodIndexCounts);
-		target.vertexBytes = cpu.m_vertices.Num() * sizeof(Vertex);
-		target.bytes.Resize(target.vertexBytes + cpu.m_indices.Num() * sizeof(uint32_t));
-		auto* out = target.bytes.GetData();
-		for (const auto& v : cpu.m_vertices)
-		{
-			const Vertex vertex{ v.m_position, v.m_normal, v.m_texcoord, v.m_color, v.m_tangent, v.m_bitangent };
-			std::memcpy(out, &vertex, sizeof(vertex));
-			out += sizeof(vertex);
-		}
-		std::memcpy(out, cpu.m_indices.GetData(), cpu.m_indices.Num() * sizeof(uint32_t));
-	}
-}
 
 void LandscapeECS::Configure(size_t index, const YAML::Node& record)
 {
@@ -144,8 +113,12 @@ void LandscapeECS::Tick(float)
 			}
 			chunk.m_bakeVegetation = std::move(cpu.m_vegetation);
 			CreateChunkPhysicsBodies(data, chunk, vertices, cpu.m_collisionIndices, transform);
-			Pack(terrain.chunks[j], cpu);
-			terrain.chunks[j].revision = ++m_webRevision;
+			auto& part = terrain.chunks[j];
+			part.vertices = std::move(cpu.m_vertices);
+			part.indices = std::move(cpu.m_indices);
+			part.first = std::move(cpu.m_lodFirstIndices);
+			part.counts = std::move(cpu.m_lodIndexCounts);
+			part.revision = ++m_webRevision;
 		}
 		++data.m_buildRevision;
 		data.m_bRebuildAllChunks = data.m_bIsVegetationCollisionDirty = false;
@@ -206,9 +179,7 @@ const TVector<Web::TerrainMesh>& LandscapeECS::Collect(const glm::vec3& camera, 
 			const float distance = glm::distance(camera, glm::clamp(camera, bounds.m_min, bounds.m_max));
 			sources.Add(sourceBase + m_meshes.Num());
 			transforms.Add(terrain.transform);
-			m_meshes.Add({ part.bytes.GetData(), static_cast<uint32_t>(part.bytes.Num()), part.vertexBytes,
-				part.first.GetData(), part.counts.GetData(), terrain.material, part.revision,
-				chunk.m_localBounds, static_cast<uint32_t>(part.first.Num()), &data.m_lodDistances });
+			m_meshes.Add({ &part, terrain.material, chunk.m_localBounds, &data.m_lodDistances });
 			for (const auto& item : chunk.m_bakeVegetation)
 			{
 				append(i, item.m_profileIndex, item.m_transform, item.m_cullDistanceScale, item.m_shadowDistanceScale);
