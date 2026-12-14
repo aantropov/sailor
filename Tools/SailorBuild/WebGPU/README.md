@@ -106,7 +106,7 @@ A click or key press may be needed for sound.
 
 `scene.world` contains the world name and prefabs. Components refer to assets by
 `FileId`. Changing the order or size of packaged data leaves these references
-intact. `assets.yaml` stores the read-only catalog, graphics settings, renderers
+intact. `assets.yaml` stores the read-only catalog, graphics settings
 and streaming metadata. The registry creates typed metadata before loading
 prefabs. Components and game code use the usual asset factories. A normal
 unload request runs during garbage collection. The `Force` variant waits for
@@ -114,9 +114,9 @@ outstanding work and reports failure while a consumer still holds the object.
 
 The browser reads `game.json` to locate the startup geometry in `geometry.bin`,
 mesh and texture files, and source files for the engine. The player mounts
-hash-named `*.data` files, manifests and inline materials at their virtual paths
-before deserialization. The shared material importer reads each `.mat` file.
-Inlining these small files avoids one HTTP request per material. The shader
+hash-named `*.data` files, manifests and inline text at their virtual paths.
+The desktop and web builds share the importers for `.mat` and `.renderer` files.
+Inlining these small files avoids one HTTP request per file. The shader
 catalog keeps defines and default values once per asset across permutations.
 CPU texture requests, including heightmaps, use the desktop decoder and the
 format in the texture metadata.
@@ -131,7 +131,7 @@ The cooker writes vertex data and LOD indices once per model and mesh selection.
 Material overrides share those buffers. Before a graphics device exists, the
 model factory already exposes the mesh handles, material slots and bounds.
 The upload fills those same handles and the usual `Model::IsReady()` reports GPU
-readiness. Rebuild and deploy all files together for catalog version 4.
+readiness. Rebuild and deploy all files together for catalog version 5.
 
 ## World and texture streaming
 
@@ -187,13 +187,13 @@ Texture promotion and eviction update bindings without redrawing static shadows.
 
 ## From a renderer asset to the canvas
 
-1. The exporter embeds each referenced renderer in `assets.yaml` under
-   `renderers`, keyed by asset ID or `default`. It collects dependencies
-   including samplers, shader permutations, the star catalog and particle data.
-2. [Render.cpp](../../../Runtime/Platform/Web/Render.cpp) deserializes the
-   asset with `FrameGraphAsset`. The shared `RHIFrameGraph::Build` creates
-   nodes, connects named resources and applies parameters. A change to the
-   renderer or output size rebuilds the camera graph.
+1. The exporter registers each referenced `.renderer` by `FileId`, including
+   `DefaultRenderer.renderer`. It removes unsupported passes and collects
+   samplers, shader permutations, the star catalog and particle data.
+2. [FrameGraphImporter](../../../Runtime/AssetRegistry/FrameGraph/FrameGraphImporter.cpp)
+   reads the asset from its path in `Content` and instantiates it for the camera.
+   `RHIFrameGraph::Build` creates nodes, connects named resources and applies
+   parameters. A change to the renderer or output size rebuilds the graph.
 3. The game publishes resident meshes through the engine scene and spatial
    index. The normal C++ scene snapshots, draw packets, lighting, animation
    and reflection captures feed `Prepare` and `Process`. The graph determines

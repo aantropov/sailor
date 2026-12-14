@@ -1,4 +1,5 @@
 #include "FrameGraphAssetInfo.h"
+#include "FrameGraphImporter.h"
 #include "AssetRegistry/AssetInfo.h"
 #include "AssetRegistry/AssetRegistry.h"
 #include <filesystem>
@@ -23,6 +24,11 @@ void FrameGraphAssetInfoHandler::GetDefaultMeta(YAML::Node& outDefaultYaml) cons
 AssetInfoPtr FrameGraphAssetInfoHandler::CreateAssetInfo() const
 {
 	return new FrameGraphAssetInfo();
+}
+
+IAssetFactory* FrameGraphAssetInfoHandler::GetFactory()
+{
+	return App::GetSubmodule<FrameGraphImporter>();
 }
 
 IAssetInfoHandler* FrameGraphAssetInfo::GetHandler()

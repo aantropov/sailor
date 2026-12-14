@@ -5,8 +5,7 @@
 #include "RHI/Types.h"
 #include <string>
 #include "Containers/Vector.h"
-#include "Containers/ConcurrentMap.h"
-#include <nlohmann/json.hpp>
+#include "AssetRegistry/AssetFactory.h"
 #include "Core/Submodule.h"
 #include "Memory/SharedPtr.hpp"
 #include "Memory/WeakPtr.hpp"
@@ -35,17 +34,20 @@ namespace Sailor
 
 	using FrameGraphPtr = TObjectPtr<FrameGraph>;
 
-	class FrameGraphImporter final : public TSubmodule<FrameGraphImporter>, public IAssetInfoHandlerListener
+	class FrameGraphImporter final : public TSubmodule<FrameGraphImporter>, public IAssetInfoHandlerListener, public IAssetFactory
 	{
 	public:
 
-		SAILOR_API FrameGraphImporter(FrameGraphAssetInfoHandler* infoHandler);
+		using PrepareSamplers = void (*)(const FileId&, RHI::RHIFrameGraph&);
+
+		SAILOR_API FrameGraphImporter(FrameGraphAssetInfoHandler* infoHandler, PrepareSamplers prepare = nullptr);
 		SAILOR_API virtual ~FrameGraphImporter() override;
 
 		SAILOR_API virtual void OnImportAsset(AssetInfoPtr assetInfo) override;
 		SAILOR_API virtual void OnUpdateAssetInfo(AssetInfoPtr assetInfo, bool bWasExpired) override;
 
 		SAILOR_API FrameGraphAssetPtr LoadFrameGraphAsset(FileId uid, const Settings::GraphicsExtent* outputExtent = nullptr, float resolutionFactor = 1.0f);
+		SAILOR_API bool LoadAsset(FileId uid, ObjectPtr& out, bool bImmediate = true) override;
 		SAILOR_API bool LoadFrameGraph(FileId uid, FrameGraphPtr& outFrameGraph);
 		SAILOR_API bool Instantiate(FileId uid, FrameGraphPtr& outFrameGraph);
 		SAILOR_API bool Instantiate(FileId uid, FrameGraphPtr& outFrameGraph, const Settings::GraphicsExtent& outputExtent, Settings::EGraphicsQuality quality, const Settings::GraphicsQualityProfile& profile);
@@ -59,6 +61,7 @@ namespace Sailor
 
 		SAILOR_API FrameGraphPtr BuildFrameGraph(const FileId& uid, const FrameGraphAssetPtr& frameGraphAsset) const;
 
+		PrepareSamplers m_prepareSamplers;
 		TConcurrentMap<FileId, FrameGraphPtr> m_loadedFrameGraphs{};
 		Memory::ObjectAllocatorPtr m_allocator{};
 		FileId m_environmentRenderer;

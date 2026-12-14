@@ -188,9 +188,10 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.False(((YamlMappingNode)catalog["graphics"]).Children.ContainsKey("cacheSkyEnvironmentMaps"));
         Assert.True(game.GetProperty("sky").GetProperty("srgb").GetBoolean());
         Assert.True(game.GetProperty("sky").GetProperty("mips").GetBoolean());
-        var frame = ((YamlSequenceNode)catalog["renderers"]["default"]["frame"]).Children;
+        var frame = ((YamlSequenceNode)ReadRenderer()["frame"]).Children;
+        Assert.DoesNotContain(frame, p => p["name"].ToString() is "EditorReadback" or "CopyTextureToRam" or "GlobalIlluminationResolve" or "CPUPathTracerNode");
         var passes = frame.Where(pass => pass["name"].ToString() == "PostProcess").ToArray();
-        var textures = game.GetProperty("graphSamplers").GetProperty("default");
+        var textures = GraphSamplers(game);
         Assert.True(textures.GetProperty("g_noiseSampler").GetProperty("nearest").GetBoolean());
         Assert.False(textures.GetProperty("g_lensDirtSampler").GetProperty("mips").GetBoolean());
         Assert.Equal("1.5", Parameter(passes[0], "float", "data.occlusionRadius").ToString());
@@ -304,7 +305,7 @@ public sealed class WebGpuBuildTests : IDisposable
 
         using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(Output, "game.json")));
         var game = manifest.RootElement;
-        var pattern = game.GetProperty("graphSamplers").GetProperty("default").GetProperty("g_ditherPatternSampler");
+        var pattern = GraphSamplers(game).GetProperty("g_ditherPatternSampler");
         Assert.False(pattern.GetProperty("srgb").GetBoolean());
         Assert.False(pattern.GetProperty("mips").GetBoolean());
         using var jobs = JsonDocument.Parse(File.ReadAllText(Jobs));
@@ -351,6 +352,28 @@ public sealed class WebGpuBuildTests : IDisposable
 
     static YamlNode Parameter(YamlNode pass, string group, string name) =>
         ((YamlSequenceNode)pass[group]).Children.Cast<YamlMappingNode>().Single(item => item.Children.ContainsKey(name))[name];
+
+    JsonElement GraphSamplers(JsonElement game)
+    {
+        var catalog = (YamlMappingNode)ReadCatalog();
+        Assert.Equal("5", catalog["version"].ToString());
+        Assert.False(catalog.Children.ContainsKey("renderers"));
+        var assets = ((YamlMappingNode)catalog["assets"]).Children;
+        var graph = assets.Single(entry => entry.Value["path"].ToString() == "DefaultRenderer.renderer");
+        var metadata = graph.Value["metadata"];
+        Assert.Equal("Sailor::FrameGraphAssetInfo", metadata["assetInfoType"].ToString());
+        Assert.Equal(Guid.Parse(graph.Key.ToString()), Guid.Parse(metadata["fileId"].ToString()));
+        return game.GetProperty("graphSamplers").GetProperty(graph.Key.ToString());
+    }
+
+    YamlNode ReadRenderer()
+    {
+        using var game = JsonDocument.Parse(File.ReadAllText(Path.Combine(Output, "game.json")));
+        var graph = new YamlStream();
+        graph.Load(new StringReader(game.RootElement.GetProperty("files")
+            .GetProperty("DefaultRenderer.renderer").GetProperty("text").GetString()!));
+        return graph.Documents.Single().RootNode;
+    }
 
     YamlNode ReadWorld() => ReadDocument("scene.world");
     YamlNode ReadCatalog() => ReadDocument("assets.yaml");
@@ -451,7 +474,7 @@ public sealed class WebGpuBuildTests : IDisposable
         Export(engine);
         using var game = JsonDocument.Parse(File.ReadAllText(Path.Combine(Output, "game.json")));
         Assert.True(game.RootElement.GetProperty("sceneDepth").GetBoolean());
-        var renderer = ReadCatalog()["renderers"]["default"];
+        var renderer = ReadRenderer();
         var passes = ((YamlSequenceNode)renderer["frame"]).Children;
         Assert.Equal(new[] { "LinearizeDepth", "PostProcess", "PostProcess", "PostProcess", "RenderScene" },
             passes.Select(p => p["name"].ToString()));
@@ -497,7 +520,7 @@ public sealed class WebGpuBuildTests : IDisposable
             """);
         Export(engine);
         using var game = JsonDocument.Parse(File.ReadAllText(Path.Combine(Output, "game.json")));
-        var passes = ((YamlSequenceNode)ReadCatalog()["renderers"]["default"]["frame"]).Children;
+        var passes = ((YamlSequenceNode)ReadRenderer()["frame"]).Children;
         Assert.Equal("Near", Parameter(passes[3], "renderTargets", "color").ToString());
         Assert.Equal("1.35", Parameter(passes[3], "vec4", "data.lens")[0].ToString());
         Assert.Equal("0.1", Parameter(passes[2], "vec4", "sceneSunScattering")[1].ToString());
@@ -505,7 +528,7 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.Equal("0.38", Parameter(passes[4], "vec4", "data.exposureCompensation")[0].ToString());
         Assert.Equal("DepthBuffer", Parameter(passes[4], "renderTargets", "depthStencil").ToString());
         Assert.Equal("Dirt", Parameter(passes[4], "renderTargets", "lensDirtSampler").ToString());
-        Assert.True(game.RootElement.GetProperty("graphSamplers").GetProperty("default").TryGetProperty("Dirt", out _));
+        Assert.True(GraphSamplers(game.RootElement).TryGetProperty("Dirt", out _));
         using var jobs = JsonDocument.Parse(File.ReadAllText(Jobs));
         Assert.True(jobs.RootElement.TryGetProperty("linearize", out _));
         Assert.True(jobs.RootElement.TryGetProperty("fog", out _));

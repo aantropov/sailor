@@ -64,6 +64,8 @@ function publish(name, expectedError) {
     }
 }
 
+const monitorRenderer = "06ACD7C9-0DF1-4DC2-A07B-FF55675124D4";
+
 function writeTarget(content, original, scenePath) {
     const monitor = "06ACD7C9-0DF1-4DC2-A07B-FF55675124D1";
     const mat = "06ACD7C9-0DF1-4DC2-A07B-FF55675124D2";
@@ -75,6 +77,7 @@ function writeTarget(content, original, scenePath) {
             fileId: id, filename: file }));
         files.push(file, file + ".asset");
     }
+    write("Monitor.renderer", "FrameGraph", monitorRenderer, readFileSync(join(engine, "Content/DefaultRenderer.renderer")));
     write("Monitor.rendertexture", "Texture", monitor, stringify({ version: 1, width: 256, height: 128,
         format: "R8G8B8A8_SRGB" }));
     write("Monitor.mat", "Material", mat, stringify({ shaderUid: shader, defines: ["TINT"],
@@ -102,6 +105,7 @@ function writeTarget(content, original, scenePath) {
         p.components[0].overrideProperties.instanceId = p.components[0].overrideProperties.instanceId.split("_")[0] + "_" + id;
     }
     second.components[0].overrideProperties.renderTarget = monitor;
+    second.components[0].overrideProperties.rendererConfig = monitorRenderer;
     world.prefabs = [second, other, camera, box];
     writeFileSync(scenePath, stringify(world));
     return files;
@@ -126,7 +130,10 @@ function publishCamera(scene, original) {
     assert.equal(models.length, 2);
     assert.equal(models[0].geometry, models[1].geometry);
     assert.notDeepEqual(models[0].materials, models[1].materials);
-    const { graphics: profile } = parse(readFileSync(join(output, "assets.yaml"), "utf8"));
+    const { graphics: profile, assets } = parse(readFileSync(join(output, "assets.yaml"), "utf8"));
+    const renderer = assets[monitorRenderer.toLowerCase()];
+    assert.equal(renderer.type, "renderer");
+    assert.equal(renderer.path, "Monitor.renderer");
     assert.equal(Number(profile.textureStreamingBudgetMiB), 32);
     assert.equal(profile.textureStreamingHysteresisMiB, undefined);
     assert.deepEqual(graphics.cascades, [1024, 512]);
@@ -797,7 +804,7 @@ async function verifyMipBudget(page, directory, address) {
     }, [...levels, 96]);
     const { baseColorSampler, detailSampler } = game.materials[0].textures;
     const small = baseColorSampler.file;
-    for (const sampler of [...Object.values(game.graphSamplers.default), game.sky])
+    for (const sampler of [...Object.values(game.graphSamplers).flatMap(Object.values), game.sky])
     {
         sampler.file = small;
     }
@@ -1052,11 +1059,14 @@ async function verify(browser, directory, channel) {
             assert.deepEqual(await order(), [fog, motion, ...film]);
             // Move the same fog node past motion blur and its blit. Neither
             // the compiled shaders nor the runtime change between these runs.
-            const catalog = parse(readFileSync(join(directory, "assets.yaml"), "utf8"));
-            const frame = catalog.renderers.default.frame;
+            const game = JSON.parse(readFileSync(join(directory, "game.json"), "utf8"));
+            const original = game.files["DefaultRenderer.renderer"];
+            const renderer = parse(original.text);
+            const { frame } = renderer;
             const [node] = frame.splice(frame.findIndex(p => p.name === fog), 1);
             frame.splice(frame.findIndex(p => p.name === "EyeAdaptation"), 0, node);
-            await page.route("**/assets.yaml", route => route.fulfill({ body: stringify(catalog) }));
+            original.text = stringify(renderer);
+            await page.route("**/game.json", route => route.fulfill({ json: game }));
             await page.reload();
             await page.waitForFunction(() => window.framesUploaded > 1 || document.querySelector("progress").hidden);
             assert.deepEqual(errors, []);

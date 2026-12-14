@@ -1,5 +1,5 @@
 #include "Platform/Web/Package.h"
-#include "AssetRegistry/FrameGraph/FrameGraphParser.h"
+#include "AssetRegistry/FrameGraph/FrameGraphImporter.h"
 #include "AssetRegistry/Shader/ShaderCompiler.h"
 #include "Platform/Web/Assets.h"
 #include "AssetRegistry/Texture/TextureStreamingInternal.h"
@@ -79,12 +79,10 @@ namespace
 	struct CameraGraph
 	{
 		RHIFrameGraphPtr graph;
-		std::string key;
+		FileId config;
 		glm::ivec2 size{};
 	};
 	Package package;
-	YAML::Node definitions;
-	Settings::EGraphicsQuality quality;
 	TVector<CameraGraph> cameras;
 	RHISceneViewPtr view;
 	uint64_t generation = 0;
@@ -94,42 +92,25 @@ namespace
 		return *static_cast<WebGPUGraphicsDriver*>(Renderer::GetDriver().GetRawPtr());
 	}
 
-	FrameGraphAsset Parse(const YAML::Node& node, const Settings::GraphicsExtent& output)
-	{
-		FrameGraphAsset asset;
-		asset.Deserialize(node, output, App::GetActiveGraphicsSettings().GetResolutionFactor(output));
-		asset.m_nodes.RemoveAll([](const auto& pass)
-		{
-			return pass.m_name == "GlobalIlluminationResolve" || pass.m_name == "EditorReadback" ||
-				pass.m_name == "CopyTextureToRam" || pass.m_name == "CPUPathTracerNode";
-		});
-		return asset;
-	}
-
 	void PrepareGraph(uint32_t index, const CameraData& camera, glm::ivec2 size)
 	{
 		auto& cached = cameras[index];
-		const auto id = camera.GetRendererConfig();
-		std::string key = id ? id.ToString() : "default";
-		std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+		const auto config = camera.GetRendererConfig();
 		const Settings::GraphicsExtent output{ uint32_t(size.x), uint32_t(size.y) };
 		const auto& profile = App::GetActiveGraphicsSettings();
 		const auto extent = profile.GetRenderExtent(output);
 		view->m_cameraRenderExtents[index] = glm::ivec2(extent.m_width, extent.m_height);
-		if (cached.graph && cached.size == size && cached.key == key)
+		if (cached.graph && cached.size == size && cached.config == config)
 		{
 			return;
 		}
-		if (!definitions[key])
+		const auto uid = config ? config : App::GetSubmodule<AssetRegistry>()->GetOrLoadFile(FrameGraphImporter::GetRendererAssetPath());
+		FrameGraphPtr graph;
+		if (!App::GetSubmodule<FrameGraphImporter>()->Instantiate(uid, graph, output, App::GetActiveGraphicsQuality(), profile))
 		{
-			throw std::runtime_error("Camera renderer is missing from the package: " + key);
+			throw std::runtime_error("Cannot load camera renderer " + uid.ToString());
 		}
-		auto asset = Parse(definitions[key], output);
-		auto graph = RHIFrameGraphPtr::Make();
-		graph->SetCameraOutputExtent(output);
-		graph->SetCameraQuality(quality, profile);
-		package.BuildGraph(*graph, asset, key);
-		cached = { graph, key, size };
+		cached = { graph->GetRHI(), config, size };
 		++generation;
 	}
 
@@ -169,20 +150,21 @@ namespace
 	}
 }
 
-void Web::SetRenderers(const YAML::Node& renderers, Settings::EGraphicsQuality preset)
+void Web::ValidateRenderer(FileId uid)
 {
-	quality = preset;
-	definitions = renderers;
-	auto* factory = App::GetSubmodule<FrameGraphBuilder>();
-	for (const auto& entry : definitions)
+	// The build validates every camera graph before creating a graphics device.
+	const Settings::GraphicsExtent output{ 1280, 720 };
+	const auto graph = App::GetSubmodule<FrameGraphImporter>()->LoadFrameGraphAsset(uid, &output);
+	if (!graph)
 	{
-		const auto parsed = Parse(entry.second, { 1280, 720 });
-		for (const auto& pass : parsed.m_nodes)
+		throw std::runtime_error("Cannot read camera renderer " + uid.ToString());
+	}
+	auto* factory = App::GetSubmodule<FrameGraphBuilder>();
+	for (const auto& pass : graph->m_nodes)
+	{
+		if (!factory->CreateNode(StringHash::Runtime(pass.m_name)))
 		{
-			if (!factory->CreateNode(StringHash::Runtime(pass.m_name)))
-			{
-				throw std::runtime_error("Unsupported WebGPU frame graph node " + pass.m_name);
-			}
+			throw std::runtime_error("Unsupported WebGPU frame graph node " + pass.m_name);
 		}
 	}
 }

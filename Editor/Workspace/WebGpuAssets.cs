@@ -45,8 +45,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
     readonly Sequence _audioOwners = new();
     Texture? _clouds;
     int _objectCount;
-    readonly Map _renderers = new();
-    readonly Dictionary<string, Dictionary<string, Texture>> _graphSamplers = [];
+    readonly Dictionary<Guid, Dictionary<string, Texture>> _graphSamplers = [];
     readonly HashSet<string> _nodes = [];
     readonly HashSet<int> _particleMaterials = [];
     readonly SortedSet<string> _particleFiles = new(StringComparer.Ordinal);
@@ -246,9 +245,9 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         Write("scene.world", new Map { { "name", name }, { "prefabs", prefabs } });
         Write("assets.yaml", new Map
         {
-            { "version", "4" }, { "assets", _package }, { "shaders", shaders },
+            { "version", "5" }, { "assets", _package }, { "shaders", shaders },
             { "landscapes", _landscapes }, { "audioOwners", _audioOwners },
-            { "quality", _quality }, { "graphics", _profile }, { "renderers", _renderers }
+            { "quality", _quality }, { "graphics", _profile }
         });
 
         void Write(string file, Map document)
@@ -268,26 +267,36 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         report($"WebGPU prepared {_objectCount} objects, {draws.Length} draw groups, {materials.Length} materials and {_audio.Count} sound sources.");
     }
 
-    // Package the original graph. The RHI parser owns execution order, target sizes,
-    // parameters and resource resolution, including repeated nodes and per-camera overrides.
+    // Keep the graph at its virtual path. Resolve each camera by the same FileId as on desktop.
     void IncludeRenderer(Map camera)
     {
-        var id = Reference(camera, "rendererConfig");
-        string key = id?.ToString() ?? "default";
-        if (_renderers.Children.ContainsKey(key))
+        var config = Reference(camera, "rendererConfig");
+        var id = config ?? FileIdAt("DefaultRenderer.renderer");
+        if (_graphSamplers.ContainsKey(id))
         {
             return;
         }
-        string path = id.HasValue ? Resolve(id.Value, "FrameGraph").Path : Find("DefaultRenderer.renderer");
-        var graph = Read(path);
-        _renderers.Add(key, graph);
+        var asset = Resolve(id, "FrameGraph");
+        if (config is null)
+        {
+            // A workspace can replace the default graph while keeping its engine sidecar.
+            asset = asset with { Path = Find("DefaultRenderer.renderer") };
+        }
+        var graph = Read(asset.Path);
+        graph.Children["frame"] = new Sequence(Items(graph, "frame").Cast<Map>().Where(pass =>
+            Text(pass, "name") is not ("GlobalIlluminationResolve" or "EditorReadback" or "CopyTextureToRam" or "CPUPathTracerNode")));
+        using var writer = new StringWriter(CultureInfo.InvariantCulture);
+        new YamlStream(new YamlDocument(graph)).Save(writer, false);
+        _package.Add(id.ToString(), CatalogAsset("renderer", asset));
+        _contentFiles.Add(ContentPath(asset.Path), new { text = writer.ToString() });
+
         var textures = new Dictionary<string, Texture>();
         foreach (Map sampler in Items(graph, "samplers"))
         {
             var uid = Reference(sampler, "fileId") ?? FileIdAt(Text(sampler, "path"));
             textures.Add(Text(sampler, "name"), ReadTexture(uid));
         }
-        _graphSamplers.Add(key, textures);
+        _graphSamplers.Add(id, textures);
         var resources = Items(graph, "renderTargets").Cast<Map>().Select(node => Text(node, "name"))
             .Concat(textures.Keys).Append("BackBuffer").ToHashSet(StringComparer.Ordinal);
         foreach (Map pass in Items(graph, "frame"))

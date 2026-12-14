@@ -431,7 +431,7 @@ void Package::Load(const uint8_t* geometry, size_t length, const uint8_t* noise,
 	const auto& catalog = manifest.at("images");
 	for (const auto& [key, bindings] : manifest.at("graphSamplers").items())
 	{
-		auto& samplers = m_samplers[key];
+		auto& samplers = m_samplers[FileId(key)];
 		for (const auto& [name, texture] : bindings.items())
 		{
 			samplers.Add({ StringHash::Runtime(name), RegisterImage(texture, catalog, true) });
@@ -506,7 +506,7 @@ void Package::LoadClouds(const uint8_t* noise, size_t length)
 	}
 }
 
-void Package::BuildGraph(RHIFrameGraph& graph, const FrameGraphAsset& asset, const std::string& key)
+void Package::BindSamplers(const FileId& id, RHIFrameGraph& graph)
 {
 	auto& driver = Renderer::GetDriver();
 	auto black = driver->CreateCubemap({ 1, 1 }, 1, EFormat::R16G16B16A16_SFLOAT);
@@ -515,7 +515,7 @@ void Package::BuildGraph(RHIFrameGraph& graph, const FrameGraphAsset& asset, con
 	graph.SetSampler("g_rawEnvCubemap"_h, black);
 	graph.SetSampler("g_irradianceCubemap"_h, black);
 	graph.SetSampler("g_brdfSampler"_h, driver->GetDefaultTexture());
-	for (const auto& pair : m_samplers[key])
+	for (const auto& pair : m_samplers[id])
 	{
 		graph.SetSampler(pair.m_first, m_images[pair.m_second].texture);
 	}
@@ -524,10 +524,6 @@ void Package::BuildGraph(RHIFrameGraph& graph, const FrameGraphAsset& asset, con
 		graph.SetSampler("PerlinWorleyCloudsNoiseLow"_h, m_clouds[0]);
 		graph.SetSampler("PerlinWorleyCloudsNoiseHigh"_h, m_clouds[1]);
 		graph.SetSampler("CloudsMap"_h, m_images[m_sky].texture);
-	}
-	if (!graph.Build(asset))
-	{
-		throw std::runtime_error("Cannot build camera renderer " + key);
 	}
 }
 

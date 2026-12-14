@@ -13,10 +13,10 @@
 
 using namespace Sailor;
 
-FrameGraphImporter::FrameGraphImporter(FrameGraphAssetInfoHandler* infoHandler)
+FrameGraphImporter::FrameGraphImporter(FrameGraphAssetInfoHandler* infoHandler, PrepareSamplers prepare) : m_prepareSamplers(prepare)
 {
 	SAILOR_PROFILE_FUNCTION();
-	m_allocator = ObjectAllocatorPtr::Make(EAllocationPolicy::SharedMemory_MultiThreaded);
+	m_allocator = Memory::ObjectAllocatorPtr::Make(Memory::EAllocationPolicy::SharedMemory_MultiThreaded);
 	infoHandler->Subscribe(this);
 }
 
@@ -131,6 +131,17 @@ FrameGraphAssetPtr FrameGraphImporter::LoadFrameGraphAsset(FileId uid, const Set
 	return FrameGraphAssetPtr();
 }
 
+bool FrameGraphImporter::LoadAsset(FileId uid, ObjectPtr& out, bool)
+{
+	FrameGraphPtr graph;
+	if (!App::GetSubmodule<RHI::Renderer>() || !LoadFrameGraph(uid, graph))
+	{
+		return false;
+	}
+	out = graph;
+	return true;
+}
+
 bool FrameGraphImporter::LoadFrameGraph(FileId uid, FrameGraphPtr& outFrameGraph)
 {
 	auto it = m_loadedFrameGraphs.Find(uid);
@@ -140,26 +151,32 @@ bool FrameGraphImporter::LoadFrameGraph(FileId uid, FrameGraphPtr& outFrameGraph
 		return true;
 	}
 
-	if (auto pFrameGraphAsset = LoadFrameGraphAsset(uid))
+	if (!Instantiate(uid, outFrameGraph))
 	{
-		if (FrameGraphPtr pFrameGraph = BuildFrameGraph(uid, pFrameGraphAsset))
-		{
-			m_loadedFrameGraphs.At_Lock(uid) = outFrameGraph = pFrameGraph;
-			m_loadedFrameGraphs.Unlock(uid);
-			return true;
-		}
+		return false;
 	}
 
-	return false;
+	m_loadedFrameGraphs.At_Lock(uid) = outFrameGraph;
+	m_loadedFrameGraphs.Unlock(uid);
+	return true;
 }
 
 FrameGraphPtr FrameGraphImporter::BuildFrameGraph(const FileId& uid, const FrameGraphAssetPtr& frameGraphAsset) const
 {
 	RHI::RHIFrameGraphPtr pRhiFrameGraph = RHI::RHIFrameGraphPtr::Make();
 
-	// Resolve imported samplers before allocating the graph's render targets.
+	// A package may already have resident textures with graph-specific sampling modes.
+	if (m_prepareSamplers)
+	{
+		m_prepareSamplers(uid, *pRhiFrameGraph);
+	}
 	for (const auto& sampler : frameGraphAsset->m_samplers)
 	{
+		const auto name = StringHash::Runtime(sampler.m_first);
+		if (pRhiFrameGraph->GetSampler(name))
+		{
+			continue;
+		}
 		TexturePtr texture;
 		if (sampler.m_second->m_fileId)
 		{
@@ -180,7 +197,7 @@ FrameGraphPtr FrameGraphImporter::BuildFrameGraph(const FileId& uid, const Frame
 		{
 			return {};
 		}
-		pRhiFrameGraph->SetSampler(StringHash::Runtime(sampler.m_first), texture->GetRHI());
+		pRhiFrameGraph->SetSampler(name, texture->GetRHI());
 	}
 
 	if (!pRhiFrameGraph->Build(*frameGraphAsset))

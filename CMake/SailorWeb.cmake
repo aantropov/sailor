@@ -20,6 +20,8 @@ add_library(SailorWebRuntime STATIC
   Runtime/AssetRegistry/Animation/AnimationControllerImporter.cpp
   Runtime/AssetRegistry/Animation/AnimationImporter.cpp
   Runtime/AssetRegistry/Animation/AnimationPose.cpp
+  Runtime/AssetRegistry/FrameGraph/FrameGraphAssetInfo.cpp
+  Runtime/AssetRegistry/FrameGraph/FrameGraphImporter.cpp
   Runtime/AssetRegistry/FrameGraph/FrameGraphParser.cpp
   Runtime/AssetRegistry/Landscape/LandscapeVegetationAsset.cpp
   Runtime/AssetRegistry/Material/Material.cpp

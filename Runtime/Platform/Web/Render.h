@@ -18,7 +18,7 @@ namespace Sailor::Web
 		const Overlay::Frame* ui;
 	};
 
-	void SetRenderers(const YAML::Node& definitions, Settings::EGraphicsQuality quality);
+	void ValidateRenderer(FileId uid);
 	void Initialize(World& world, const uint8_t* data, size_t length, const uint8_t* geometry, size_t bytes,
 		const uint8_t* clouds, size_t cloudBytes);
 	void Render(const Frame& frame);

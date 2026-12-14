@@ -1,4 +1,5 @@
 #include "Sailor.h"
+#include "AssetRegistry/FrameGraph/FrameGraphImporter.h"
 #include "FrameGraph/FrameGraphNode.h"
 #include "Platform/Web/Assets.h"
 #include "AssetRegistry/Animation/AnimationControllerImporter.h"
@@ -63,6 +64,7 @@ App* App::GetInstance()
 namespace
 {
 	Settings::GraphicsQualityProfile profile;
+	Settings::EGraphicsQuality activeQuality;
 
 	Settings::EGraphicsQuality LoadGraphics(const YAML::Node& catalog)
 	{
@@ -97,6 +99,11 @@ namespace
 	}
 }
 
+Settings::EGraphicsQuality App::GetActiveGraphicsQuality()
+{
+	return activeQuality;
+}
+
 const Settings::GraphicsQualityProfile& App::GetActiveGraphicsSettings()
 {
 	return profile;
@@ -124,6 +131,7 @@ EAppInitializationResult App::Initialize(const char**, int32_t)
 	auto* registry = GetSubmodule<AssetRegistry>();
 	AddSubmodule(TSubmodule<ShaderAssetInfoHandler>::Make(registry));
 	AddSubmodule(TSubmodule<TextureAssetInfoHandler>::Make(registry));
+	AddSubmodule(TSubmodule<FrameGraphAssetInfoHandler>::Make(registry));
 	AddSubmodule(TSubmodule<ModelAssetInfoHandler>::Make(registry));
 	AddSubmodule(TSubmodule<MaterialAssetInfoHandler>::Make(registry));
 	AddSubmodule(TSubmodule<AnimationAssetInfoHandler>::Make(registry));
@@ -135,6 +143,8 @@ EAppInitializationResult App::Initialize(const char**, int32_t)
 	AddSubmodule(TSubmodule<WorldPrefabImporter>::Make(GetSubmodule<WorldPrefabAssetInfoHandler>()));
 	AddSubmodule(TSubmodule<ShaderCompiler>::Make(GetSubmodule<ShaderAssetInfoHandler>()));
 	AddSubmodule(TSubmodule<TextureImporter>::Make(GetSubmodule<TextureAssetInfoHandler>()));
+	AddSubmodule(TSubmodule<FrameGraphImporter>::Make(GetSubmodule<FrameGraphAssetInfoHandler>(),
+		[](const FileId& id, RHI::RHIFrameGraph& graph) { Web::Package::Get().BindSamplers(id, graph); }));
 	AddSubmodule(TSubmodule<MaterialImporter>::Make(GetSubmodule<MaterialAssetInfoHandler>()));
 	AddSubmodule(TSubmodule<AnimationImporter>::Make(GetSubmodule<AnimationAssetInfoHandler>()));
 	AddSubmodule(TSubmodule<AnimationControllerImporter>::Make(GetSubmodule<AnimationControllerAssetInfoHandler>(),
@@ -306,14 +316,13 @@ extern "C" EMSCRIPTEN_KEEPALIVE int SailorStartPackage(const char* data, size_t 
 	try
 	{
 		const auto manifest = YAML::Load(std::string(catalog, catalogLength));
-		if (manifest["version"].as<uint32_t>(0) != 4)
+		if (manifest["version"].as<uint32_t>(0) != 5)
 		{
 			throw std::runtime_error("Unsupported asset catalog version.");
 		}
-		const auto preset = LoadGraphics(manifest);
+		activeQuality = LoadGraphics(manifest);
 		App::Initialize();
 		Web::Package::Get().Prepare(Web::Json::parse(resources, resources + resourceLength));
-		Web::SetRenderers(manifest["renderers"], preset);
 		App::GetMainWindow()->SetRenderArea({ width, height });
 		overlay.Initialize();
 #if defined(SAILOR_WORKSPACE_MODULE)

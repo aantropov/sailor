@@ -22,7 +22,7 @@ namespace Sailor::Web
 		void Prepare(Json manifest);
 		uint32_t GetModelCount() const { return m_sourceCount; }
 		void Load(const uint8_t* geometry, size_t length, const uint8_t* noise, size_t noiseLength);
-		void BuildGraph(RHIFrameGraph& graph, const FrameGraphAsset& asset, const std::string& key);
+		void BindSamplers(const FileId& id, RHIFrameGraph& graph);
 		void Publish(const Frame& frame);
 		bool Request(uint32_t source);
 		void MeshReady(uint32_t source, const uint8_t* bytes, size_t size);
@@ -137,7 +137,7 @@ namespace Sailor::Web
 		TMap<FileId, TVector<uint32_t>> m_materialsById;
 		TVector<Image> m_images;
 		TMap<ImageKey, uint32_t> m_files;
-		TMap<std::string, TVector<TPair<StringHash, uint32_t>>> m_samplers;
+		TMap<FileId, TVector<TPair<StringHash, uint32_t>>> m_samplers;
 		RHITexturePtr m_clouds[2];
 		uint32_t m_sky = UINT32_MAX;
 		uint32_t m_sourceCount = 0;
