@@ -129,12 +129,22 @@ namespace
 		PauseQueue workers(EThreadType::Worker);
 		workers.Start();
 
+		ObjectPtr generic;
+		Require(!prefabs->LoadAsset(worldId, generic, false) && !generic &&
+			!worlds->LoadAsset(prefabId, generic, false) && !generic,
+			"an unrelated asset type cannot start a prefab or world load");
+
 		PrefabPtr prefab;
 		WorldPrefabPtr world;
 		auto prefabTask = prefabs->LoadPrefab(prefabId, prefab);
 		auto worldTask = worlds->LoadWorld(worldId, world);
 		Require(prefabTask && worldTask && prefab && world && !prefab->IsReady() && !world->IsReady(),
 			"async loading must expose pending assets while CPU work is held");
+		prefabs->CollectGarbage();
+		worlds->CollectGarbage();
+		Require(prefabs->LoadAsset(prefabId, generic, false) && generic == prefab &&
+			worlds->LoadAsset(worldId, generic, false) && generic == world,
+			"collection must retain in-flight tasks and expose the same handles through IAssetFactory");
 		std::array<PrefabPtr, 4> repeatedPrefabs;
 		std::array<WorldPrefabPtr, 4> repeatedWorlds;
 		std::array<Tasks::TaskPtr<PrefabPtr>, 4> prefabTasks;

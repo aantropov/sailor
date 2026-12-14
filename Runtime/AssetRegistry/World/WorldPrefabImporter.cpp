@@ -917,34 +917,3 @@ void WorldPrefabImporter::OnUpdateAssetInfo(AssetInfoPtr assetInfo, bool bWasExp
 }
 
 void WorldPrefabImporter::OnImportAsset(AssetInfoPtr assetInfo) {}
-
-bool WorldPrefabImporter::LoadWorld_Immediate(FileId uid, WorldPrefabPtr& outWorldPrefab)
-{
-	SAILOR_PROFILE_FUNCTION();
-
-	auto task = LoadWorld(uid, outWorldPrefab);
-	if (!task)
-	{
-		return false;
-	}
-
-	task->Wait();
-	return task->GetResult().IsValid() &&
-		outWorldPrefab &&
-		outWorldPrefab->IsReady();
-}
-
-bool WorldPrefabImporter::LoadAsset(FileId uid, TObjectPtr<Object>& out, bool bImmediate)
-{
-	WorldPrefabPtr outAsset;
-	if (bImmediate)
-	{
-		bool bRes = LoadWorld_Immediate(uid, outAsset);
-		out = outAsset;
-		return bRes;
-	}
-
-	LoadWorld(uid, outAsset);
-	out = outAsset;
-	return true;
-}

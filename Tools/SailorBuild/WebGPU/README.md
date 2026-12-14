@@ -280,9 +280,11 @@ Binaries/VulkanSubmissionTests --gpu-texture-importer
 Binaries/VulkanSubmissionTests --gpu-material-importer
 Binaries/VulkanSubmissionTests --gpu-world-streaming
 Binaries/VulkanSubmissionTests --gpu-shadow-readiness
+Binaries/VulkanSubmissionTests --gpu-pathtracer-1x
 ```
 
 The texture and material tests intentionally fail an initial import.
 The call must report failure and retain the handle so a retry can publish
 into the same object. Pending work and successful publication have separate
-checks in the world streaming test.
+checks in the world streaming test. The path tracer suite also checks
+model LODs, audio, probe imports and prefab loading on the native backend.

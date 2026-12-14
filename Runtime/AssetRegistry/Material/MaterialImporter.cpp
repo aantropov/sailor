@@ -2,7 +2,7 @@
 #include "RHI/RenderQueue.h"
 #include "Memory/ObjectPtr.hpp"
 #include "AssetRegistry/FileId.h"
-#include "AssetRegistry/AssetRegistry.h"
+#include "AssetRegistry/AssetLoading.h"
 #include "AssetRegistry/Texture/TextureImporter.h"
 #include "MaterialAssetInfo.h"
 #include "AssetRegistry/Shader/ShaderCompiler.h"
@@ -508,20 +508,7 @@ Tasks::TaskPtr<MaterialPtr> MaterialImporter::LoadMaterial(FileId uid, MaterialP
 
 void MaterialImporter::CollectGarbage()
 {
-	m_source->m_promises.LockAll();
-	auto ids = m_source->m_promises.GetKeys();
-	m_source->m_promises.UnlockAll();
-
-	for (const auto& id : ids)
-	{
-		auto promise = m_source->m_promises.At_Lock(id);
-		if (!promise || promise->IsFinished())
-		{
-			m_source->m_promises.ForcelyRemove(id);
-		}
-		m_source->m_promises.Unlock(id);
-	}
-
+	AssetRegistryInternal::CollectFinishedLoads(m_source->m_promises);
 	CollectPendingUnloads();
 }
 

@@ -2,6 +2,7 @@
 #include "AssetRegistry/AssetRegistry.h"
 #include "AssetRegistry/Material/MaterialImporter.h"
 #include "AssetRegistry/Model/ModelImporter.h"
+#include "AssetRegistry/World/WorldPrefabImporter.h"
 #include "AssetRegistry/Shader/ShaderCompiler.h"
 #include "AssetRegistry/Texture/TextureImporter.h"
 #include "AssetRegistry/Texture/TextureStreamingInternal.h"
@@ -303,6 +304,34 @@ bool ShaderCompiler::LoadAsset(FileId uid, ObjectPtr& out, bool bImmediate)
 {
 	ShaderSetPtr asset;
 	const bool loaded = bImmediate ? LoadShader_Immediate(uid, asset) : bool(LoadShader(uid, asset));
+	out = asset;
+	return loaded;
+}
+
+bool PrefabImporter::LoadPrefab_Immediate(FileId uid, PrefabPtr& asset)
+{
+	SAILOR_PROFILE_FUNCTION();
+	return FinishLoad(LoadPrefab(uid, asset)).IsValid() && asset && asset->IsReady();
+}
+
+bool PrefabImporter::LoadAsset(FileId uid, ObjectPtr& out, bool bImmediate)
+{
+	PrefabPtr asset;
+	const bool loaded = bImmediate ? LoadPrefab_Immediate(uid, asset) : bool(LoadPrefab(uid, asset));
+	out = asset;
+	return loaded;
+}
+
+bool WorldPrefabImporter::LoadWorld_Immediate(FileId uid, WorldPrefabPtr& asset)
+{
+	SAILOR_PROFILE_FUNCTION();
+	return FinishLoad(LoadWorld(uid, asset)).IsValid() && asset && asset->IsReady();
+}
+
+bool WorldPrefabImporter::LoadAsset(FileId uid, ObjectPtr& out, bool bImmediate)
+{
+	WorldPrefabPtr asset;
+	const bool loaded = bImmediate ? LoadWorld_Immediate(uid, asset) : bool(LoadWorld(uid, asset));
 	out = asset;
 	return loaded;
 }
