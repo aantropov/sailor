@@ -126,6 +126,8 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.Equal(height, landscape["heightmapTexture"].ToString());
         Assert.Equal(mask, landscape["materialMasks"][0].ToString());
         var catalog = ReadCatalog();
+        Assert.Equal("Heights.png", catalog["assets"][height]["path"].ToString());
+        Assert.Equal("Textures/DitherPattern.png", catalog["assets"][mask]["path"].ToString());
         var entry = (YamlMappingNode)catalog["landscapes"][0];
         Assert.False(entry.Children.ContainsKey("height"));
         Assert.False(entry.Children.ContainsKey("masks"));

@@ -18,6 +18,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
 {
     [StructLayout(LayoutKind.Sequential)]
     readonly record struct WebVertex(WorldChunkGeometry.Vertex Vertex, Vector3 Tangent, Vector3 Bitangent);
+    readonly string[] _contentRoots = [content, engineContent];
     readonly Dictionary<string, string> _programs = [];
     readonly Dictionary<string, Map> _shaders = [];
     readonly HashSet<string> _generatedDepth = [];
@@ -126,16 +127,16 @@ internal sealed partial class WebGpuAssets(string output, string content, string
 
     string ContentPath(string path)
     {
-        var relative = Path.GetRelativePath(content, path);
-        if (relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+        // On separate Windows volumes GetRelativePath returns an absolute path.
+        foreach (var root in _contentRoots)
         {
-            relative = Path.GetRelativePath(engineContent, path);
+            var relative = Path.GetRelativePath(root, path);
+            if (WorkspacePathPolicy.IsSafeRelativePath(relative))
+            {
+                return relative.Replace('\\', '/');
+            }
         }
-        if (!WorkspacePathPolicy.IsSafeRelativePath(relative))
-        {
-            throw new InvalidDataException("Invalid content path for " + Path.GetFileName(path));
-        }
-        return relative.Replace('\\', '/');
+        throw new InvalidDataException("Invalid content path for " + Path.GetFileName(path));
     }
 
     // Preserve engine paths in the virtual filesystem. Only opaque, flat names are served over HTTP.
@@ -767,7 +768,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
 
     string Find(string relative)
     {
-        foreach (var root in new[] { content, engineContent })
+        foreach (var root in _contentRoots)
         {
             var path = WorkspacePathPolicy.ResolveOwnedPath(root, relative, "Shader dependency");
             if (File.Exists(path))
