@@ -198,6 +198,22 @@ RHI::ESortingOrder RenderSceneNode::GetSortingOrder() const
 	return RHI::ESortingOrder::FrontToBack;
 }
 
+bool Details::BindBatchTextures(TextureBindingCache& cache, uint64_t frame, RHIBatch& batch,
+	const TVector<uint32_t>& requested, const RHIMaterialPtr& depthSource)
+{
+#if defined(SAILOR_WEBGPU)
+	// A depth-only pipeline samples the source material's own views.
+	if (depthSource)
+	{
+		batch.m_textureBindings = depthSource->GetBindings();
+		return batch.m_textureBindings.IsValid();
+	}
+#endif
+	bool current = false;
+	batch.m_textureBindings = GetTextureBindingSet(cache, requested, frame, batch.m_supportedMeshesPerBatch, current);
+	return current;
+}
+
 RHIShaderBindingSetPtr Details::GetTextureBindingSet(
 	TextureBindingCache& textureBindingCache,
 	const TVector<uint32_t>& requestedTextures,
@@ -814,27 +830,10 @@ void RenderSceneNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 				continue;
 			}
 
-			uint32_t supportedMeshesPerBatch = (std::numeric_limits<uint32_t>::max)();
-#if defined(__APPLE__)
-			bool bCurrentTextureBindings = false;
-			const auto& requestedTextures =
-				source->m_materialTextureSamplers.Num() > i ?
-				source->m_materialTextureSamplers[i] :
-				Details::GetDefaultRequestedTextures();
-			batch.m_textureBindings = Details::GetTextureBindingSet(
-				m_textureBindingCache,
-				requestedTextures,
-				sceneView.m_frame,
-				supportedMeshesPerBatch,
-				bCurrentTextureBindings);
-			resources.m_bPacketComplete &= bCurrentTextureBindings;
-#else
-			batch.m_textureBindings = App::GetSubmodule<TextureImporter>()->GetTextureSamplersBindingSet();
-#endif
-			batch.m_supportedMeshesPerBatch = supportedMeshesPerBatch;
+			resources.m_bPacketComplete &= Details::BindBatchTextures(m_textureBindingCache, sceneView.m_frame,
+				batch, source->m_materialTextureSamplers, i);
 			if (!batch.m_textureBindings)
 			{
-				resources.m_bPacketComplete = false;
 				continue;
 			}
 			const uint64_t stableKey = BuildPackedDrawStableKey(
@@ -917,27 +916,10 @@ void RenderSceneNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 
 				const auto& preparedMaterial = preparedMaterials.Get(material);
 
-				uint32_t supportedMeshesPerBatch = (std::numeric_limits<uint32_t>::max)();
-#if defined(__APPLE__)
-				bool bCurrentTextureBindings = false;
-				const auto& requestedTextures =
-					meshIndex < group.m_materialTextureSamplers.Num() ?
-					group.m_materialTextureSamplers[meshIndex] :
-					Details::GetDefaultRequestedTextures();
-				batchTemplate.m_textureBindings = Details::GetTextureBindingSet(
-					m_textureBindingCache,
-					requestedTextures,
-					sceneView.m_frame,
-					supportedMeshesPerBatch,
-					bCurrentTextureBindings);
-				resources.m_bPacketComplete &= bCurrentTextureBindings;
-#else
-				batchTemplate.m_textureBindings = App::GetSubmodule<TextureImporter>()->GetTextureSamplersBindingSet();
-#endif
-				batchTemplate.m_supportedMeshesPerBatch = supportedMeshesPerBatch;
+				resources.m_bPacketComplete &= Details::BindBatchTextures(m_textureBindingCache, sceneView.m_frame,
+					batchTemplate, group.m_materialTextureSamplers, meshIndex);
 				if (!batchTemplate.m_textureBindings)
 				{
-					resources.m_bPacketComplete = false;
 					continue;
 				}
 

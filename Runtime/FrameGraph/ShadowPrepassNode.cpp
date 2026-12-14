@@ -13,7 +13,6 @@
 #include "RHI/VertexDescription.h"
 #include "AssetRegistry/AssetRegistry.h"
 #include "AssetRegistry/Material/MaterialImporter.h"
-#include "AssetRegistry/Texture/TextureImporter.h"
 #include "ECS/LightingECS.h"
 
 #include <algorithm>
@@ -619,24 +618,8 @@ void ShadowPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView
 
 			if (bMasked || depthMaterial->GetRenderState().IsRequiredCustomDepthShader())
 			{
-				uint32_t supportedMeshesPerBatch = (std::numeric_limits<uint32_t>::max)();
-				bool bCurrentTextureBindings = false;
-	#if defined(__APPLE__)
-				batch.m_textureBindings = Framegraph::Details::GetTextureBindingSet(m_textureBindingCache,
-					shadowMesh.m_materialTextureSamplers, sceneView.m_frame, supportedMeshesPerBatch,
-					bCurrentTextureBindings);
-	#elif defined(SAILOR_WEBGPU)
-				batch.m_textureBindings = shadowMesh.m_customDepthMaterial->GetBindings();
-				bCurrentTextureBindings = batch.m_textureBindings.IsValid();
-	#else
-				batch.m_textureBindings = App::GetSubmodule<TextureImporter>()->GetTextureSamplersBindingSet();
-				bCurrentTextureBindings = batch.m_textureBindings.IsValid();
-	#endif
-				batch.m_supportedMeshesPerBatch = supportedMeshesPerBatch;
-				if (!bCurrentTextureBindings)
-				{
-					payloadComplete[payloadIndex] = false;
-				}
+				payloadComplete[payloadIndex] &= Framegraph::Details::BindBatchTextures(m_textureBindingCache, sceneView.m_frame,
+					batch, shadowMesh.m_materialTextureSamplers, shadowMesh.m_customDepthMaterial);
 				if (!batch.m_textureBindings)
 				{
 					continue;
@@ -719,25 +702,8 @@ void ShadowPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView
 					preparedMaterials.Get(depthMaterial).m_materialInstance;
 				if (bMasked || depthMaterial->GetRenderState().IsRequiredCustomDepthShader())
 				{
-					uint32_t supportedMeshesPerBatch = (std::numeric_limits<uint32_t>::max)();
-					bool bCurrentTextureBindings = false;
-	#if defined(__APPLE__)
-					const auto& requestedTextures = meshIndex < group.m_materialTextureSamplers.Num()
-						? group.m_materialTextureSamplers[meshIndex]
-						: Framegraph::Details::GetDefaultRequestedTextures();
-					batchTemplate.m_textureBindings = Framegraph::Details::GetTextureBindingSet(
-						m_textureBindingCache, requestedTextures, sceneView.m_frame, supportedMeshesPerBatch,
-						bCurrentTextureBindings);
-	#else
-					batchTemplate.m_textureBindings =
-						App::GetSubmodule<TextureImporter>()->GetTextureSamplersBindingSet();
-					bCurrentTextureBindings = batchTemplate.m_textureBindings.IsValid();
-	#endif
-					batchTemplate.m_supportedMeshesPerBatch = supportedMeshesPerBatch;
-					if (!bCurrentTextureBindings)
-					{
-						payloadComplete[payloadIndex] = false;
-					}
+					payloadComplete[payloadIndex] &= Framegraph::Details::BindBatchTextures(m_textureBindingCache, sceneView.m_frame,
+						batchTemplate, group.m_materialTextureSamplers, meshIndex, customDepthMaterial);
 					if (!batchTemplate.m_textureBindings)
 					{
 						continue;

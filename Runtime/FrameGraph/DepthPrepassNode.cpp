@@ -610,29 +610,10 @@ void DepthPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 
 			if (bRequiredCustomDepth || bMaskedQueue)
 			{
-				uint32_t supportedMeshesPerBatch = (std::numeric_limits<uint32_t>::max)();
-#if defined(__APPLE__)
-				bool bCurrentTextureBindings = false;
-				const auto& requestedTextures =
-					source->m_materialTextureSamplers.Num() > i ?
-					source->m_materialTextureSamplers[i] :
-					Framegraph::Details::GetDefaultRequestedTextures();
-				batch.m_textureBindings = Framegraph::Details::GetTextureBindingSet(
-					m_textureBindingCache,
-					requestedTextures,
-					sceneView.m_frame,
-					supportedMeshesPerBatch,
-					bCurrentTextureBindings);
-				resources.m_bPacketComplete &= bCurrentTextureBindings;
-#elif defined(SAILOR_WEBGPU)
-				batch.m_textureBindings = sourceMaterial->GetBindings();
-#else
-				batch.m_textureBindings = App::GetSubmodule<TextureImporter>()->GetTextureSamplersBindingSet();
-#endif
-				batch.m_supportedMeshesPerBatch = supportedMeshesPerBatch;
+				resources.m_bPacketComplete &= Framegraph::Details::BindBatchTextures(m_textureBindingCache, sceneView.m_frame,
+					batch, source->m_materialTextureSamplers, i, sourceMaterial);
 				if (!batch.m_textureBindings)
 				{
-					resources.m_bPacketComplete = false;
 					continue;
 				}
 			}
@@ -744,29 +725,10 @@ void DepthPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 
 				if (bRequiredCustomDepth || bMaskedQueue)
 				{
-					uint32_t supportedMeshesPerBatch = (std::numeric_limits<uint32_t>::max)();
-#if defined(__APPLE__)
-					bool bCurrentTextureBindings = false;
-					const auto& requestedTextures =
-						meshIndex < group.m_materialTextureSamplers.Num() ?
-						group.m_materialTextureSamplers[meshIndex] :
-						Framegraph::Details::GetDefaultRequestedTextures();
-					batchTemplate.m_textureBindings = Framegraph::Details::GetTextureBindingSet(
-						m_textureBindingCache,
-						requestedTextures,
-						sceneView.m_frame,
-						supportedMeshesPerBatch,
-						bCurrentTextureBindings);
-					resources.m_bPacketComplete &= bCurrentTextureBindings;
-#elif defined(SAILOR_WEBGPU)
-					batchTemplate.m_textureBindings = sourceMaterial->GetBindings();
-#else
-					batchTemplate.m_textureBindings = App::GetSubmodule<TextureImporter>()->GetTextureSamplersBindingSet();
-#endif
-					batchTemplate.m_supportedMeshesPerBatch = supportedMeshesPerBatch;
+					resources.m_bPacketComplete &= Framegraph::Details::BindBatchTextures(m_textureBindingCache, sceneView.m_frame,
+						batchTemplate, group.m_materialTextureSamplers, meshIndex, sourceMaterial);
 					if (!batchTemplate.m_textureBindings)
 					{
-						resources.m_bPacketComplete = false;
 						continue;
 					}
 				}

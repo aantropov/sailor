@@ -6,6 +6,7 @@
 
 namespace Sailor::RHI
 {
+	class RHIBatch;
 	struct PackedDrawGroup;
 }
 
@@ -90,6 +91,16 @@ namespace Sailor::Framegraph::Details
 	{
 		static const TVector<uint32_t> DefaultRequestedTextures{ 0u };
 		return DefaultRequestedTextures;
+	}
+
+	// A stale binding may still be drawable, but cannot be published in the packet cache.
+	bool BindBatchTextures(TextureBindingCache& cache, uint64_t frame, RHI::RHIBatch& batch,
+		const TVector<uint32_t>& requested, const RHI::RHIMaterialPtr& depthSource);
+
+	inline bool BindBatchTextures(TextureBindingCache& cache, uint64_t frame, RHI::RHIBatch& batch,
+		const TVector<TVector<uint32_t>>& samplers, size_t mesh, const RHI::RHIMaterialPtr& depthSource = {})
+	{
+		return BindBatchTextures(cache, frame, batch, mesh < samplers.Num() ? samplers[mesh] : GetDefaultRequestedTextures(), depthSource);
 	}
 
 	// A cached fallback remains usable even when the current request could not be prepared.
