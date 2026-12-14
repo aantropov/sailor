@@ -516,14 +516,23 @@ namespace Sailor::WorldStreaming
 					published += state.Publish(i);
 				}
 			}
-			if (wanted != EChunkDetail::Unloaded && wanted != instance.m_resident &&
-				!instance.m_requests && state.m_totals.m_pendingChunks < state.m_manifest.m_maxConcurrentLoads &&
-				state.m_world->GetCurrentFrame() >= instance.m_retryFrame)
-			{
-				state.Start(i, wanted);
-			}
 			return wanted == instance.m_resident && !instance.m_requests;
 		});
+
+		// Publishing or retiring an old request can free a slot anywhere in the
+		// queue. Assign those slots from the nearest unfinished chunk again.
+		for (const auto& [distance, i] : state.m_order)
+		{
+			if (state.m_totals.m_pendingChunks >= state.m_manifest.m_maxConcurrentLoads)
+			{
+				break;
+			}
+			const auto& instance = state.m_instances[i];
+			if (!instance.m_requests && state.m_world->GetCurrentFrame() >= instance.m_retryFrame)
+			{
+				state.Start(i, SelectDetail(state.m_manifest, distance, instance.m_resident));
+			}
+		}
 	}
 
 	Statistics WorldChunkStreamer::GetStatistics() const

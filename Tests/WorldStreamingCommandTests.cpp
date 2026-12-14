@@ -726,6 +726,34 @@ namespace Sailor::Tests
 		testMaterialFailure(true);
 		streamer.Clear();
 		tick();
+		// A load for the old viewpoint occupies the only slot when the observer moves.
+		// Its replacement is now farther away than the newly visible full-detail cell.
+		{
+			auto travel = manifest;
+			travel.m_maxConcurrentLoads = 1;
+			auto destination = chunk;
+			destination.m_name = "Destination";
+			destination.m_min.x += 30;
+			destination.m_max.x += 30;
+			destination.m_full = MakeRepresentation(workspace, "Destination full", source->GetDefaultMaterials());
+			travel.m_chunks.Add(destination);
+			streamer.SetManifest(std::move(travel));
+			streamer.Update({ 0, 0, 0 });
+			Drain();
+			Require(streamer.GetStatistics().m_pendingChunks == 1, "departure must occupy the only load slot");
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+			while (!streamer.GetStatistics().m_liveRoots)
+			{
+				streamer.Update({ 30, 0, 0 });
+				tick();
+				Require(streamer.GetDiagnostic().empty() && std::chrono::steady_clock::now() < deadline,
+					"waiting for the first publication after moving the observer");
+			}
+			Require(streamer.GetStatistics().m_fullChunks == 1 && !streamer.GetStatistics().m_proxyChunks,
+				"the nearest chunk must get the first free load slot after the observer moves");
+			streamer.Clear();
+			tick();
+		}
 		const auto controllerManifest = ManifestDocument(manifest);
 		Manifest parsed;
 		std::string parsedDiagnostic;
