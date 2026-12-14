@@ -114,7 +114,7 @@ uint64_t TextureImporter::ReadTextureSamplers(const uint32_t* indices, TextureSa
 uint64_t TextureImporter::CalculateTextureSamplersRevision(
 	const TVector<uint32_t>& requestedIndices) const
 {
-	size_t result = Fnv1aOffsetBasis;
+	uint64_t result = Fnv1aOffsetBasis;
 	if (!m_textureSamplersBindings)
 	{
 		return 0ull;
@@ -133,7 +133,7 @@ uint64_t TextureImporter::CalculateTextureSamplersRevision(
 		HashCombine(result, requestedIndex, contentRevision);
 	}
 	if (m_source) m_source->m_textureSamplersLock.Unlock();
-	return static_cast<uint64_t>(result);
+	return result;
 }
 
 bool TextureImporter::RegisterTextureSamplerBinding(RHI::RHITexturePtr texture, size_t& outIndex)

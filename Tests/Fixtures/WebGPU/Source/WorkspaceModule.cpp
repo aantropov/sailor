@@ -211,10 +211,15 @@ namespace WebProbe
 			const auto image = importer->GetTextureSamplerSnapshot(m_texture->GetFileId());
 			const TVector<uint32_t> indices{ 0, image.m_index };
 			const auto table = importer->GetTextureSamplersSnapshot(indices);
+			uint64_t revision = Fnv1aOffsetBasis;
+			for (const auto& slot : table.m_slots)
+			{
+				HashCombine(revision, slot.m_index, slot.m_contentRevision);
+			}
 			if (!image.m_index || !image.m_contentRevision || image.m_texture != m_texture->GetRHI() ||
 				!table.m_slots[0].m_texture || table.m_slots[0].m_texture == image.m_texture ||
 				table.m_slots[1].m_contentRevision != image.m_contentRevision || table.m_slots[1].m_texture != image.m_texture ||
-				!importer->CalculateTextureSamplersRevision(indices) || (m_slot && m_slot != image.m_index))
+				importer->CalculateTextureSamplersRevision(indices) != revision || (m_slot && m_slot != image.m_index))
 			{
 				throw std::runtime_error("The texture and its stable sampler slot must publish the same image");
 			}
