@@ -416,32 +416,6 @@ bool TextureImporter::DecodeTextureCpu(const CpuDecodeRequest& request, ByteCode
 	return true;
 }
 
-RHI::RHITexturePtr Texture::GetRHI() const
-{
-	if (const auto slot = m_streamingSlot.load(std::memory_order_acquire))
-	{
-		if (auto* importer = App::GetSubmodule<TextureImporter>())
-		{
-			TextureImporter::TextureSamplerSlotSnapshot image;
-			importer->ReadTextureSamplers(&slot, &image, 1);
-			return image.m_texture;
-		}
-	}
-	return m_rhiTexture;
-}
-
-TextureImporter::TextureSamplerSlotSnapshot TextureImporter::GetTextureSamplerSnapshot(FileId uid)
-{
-	TextureSamplerSlotSnapshot slot;
-	const auto index = GetTextureIndex(uid);
-	if (index && IsUserTextureSamplerIndexValid(index))
-	{
-		const uint32_t requested = static_cast<uint32_t>(index);
-		ReadTextureSamplers(&requested, &slot, 1);
-	}
-	return slot;
-}
-
 TextureImporter::TextureImporter(TextureAssetInfoHandler* infoHandler)
 {
 	SAILOR_PROFILE_FUNCTION();
@@ -449,35 +423,7 @@ TextureImporter::TextureImporter(TextureAssetInfoHandler* infoHandler)
 	m_allocator = ObjectAllocatorPtr::Make(EAllocationPolicy::SharedMemory_MultiThreaded);
 	m_streaming = TextureStreaming::Controller::Create();
 
-	auto& driver = RHI::Renderer::GetDriver();
-
-	m_textureSamplersBindings = driver->CreateShaderBindings();
-
-	TVector<RHI::RHITexturePtr> defaultTextures(1);
-	defaultTextures[0] = driver->GetDefaultTexture();
-
-	m_textureSamplersCurrentIndex = 1;
-
-#if defined(__APPLE__)
-	// Keep global indices on the CPU. Metal draws bind dense, batch-local arrays.
-	RHI::ShaderLayoutBinding layout;
-	layout.m_name = "textureSamplers"_h;
-	layout.m_binding = 0;
-	layout.m_type = RHI::EShaderBindingType::CombinedImageSampler;
-	layout.m_arrayCount = static_cast<uint32_t>(MaxTexturesInScene);
-	layout.m_bVariableDescriptorCount = true;
-	auto binding = m_textureSamplersBindings->GetOrAddShaderBinding(layout.m_name);
-	binding->SetLayout(layout);
-	binding->SetTextureBindings(defaultTextures);
-	m_textureSamplersBindings->UpdateLayoutShaderBinding(layout);
-	m_textureSamplersBindings->AdvanceDescriptorRevision();
-#else
-	driver->AddSamplerToShaderBindings(m_textureSamplersBindings, "textureSamplers"_h, defaultTextures, 0, true, static_cast<uint32_t>(MaxTexturesInScene));
-#endif
-	m_textureSamplersBindings->RecalculateCompatibility();
-
-	m_textureSamplerSlotRevisions.Resize(1);
-	m_textureSamplerSlotRevisions[0] = m_textureSamplersBindings->GetDescriptorRevision();
+	InitializeTextureSamplers();
 }
 
 TextureImporter::~TextureImporter()
@@ -571,146 +517,6 @@ Tasks::TaskPtr<TVector<TextureImporter::CpuTextureSnapshot>> TextureImporter::Ca
 	m_source->m_textures.UnlockAll();
 	capture->Run();
 	return capture;
-}
-
-TextureImporter::TextureSamplersSnapshot TextureImporter::GetTextureSamplersSnapshot(const TVector<uint32_t>& requestedIndices) const
-{
-	TextureSamplersSnapshot snapshot;
-	snapshot.m_slots.Resize(requestedIndices.Num());
-	snapshot.m_descriptorRevision = ReadTextureSamplers(requestedIndices.GetData(), snapshot.m_slots.GetData(), requestedIndices.Num());
-	return snapshot;
-}
-
-uint64_t TextureImporter::ReadTextureSamplers(const uint32_t* indices, TextureSamplerSlotSnapshot* slots, size_t count) const
-{
-	uint64_t revision = 0;
-	m_source->m_textureSamplersLock.Lock();
-	if (m_textureSamplersBindings)
-	{
-		const auto& shaderBindings = m_textureSamplersBindings->GetShaderBindings();
-		const auto textureSamplers = shaderBindings.Find("textureSamplers"_h);
-		const TVector<RHI::RHITexturePtr>* textures = nullptr;
-		if (textureSamplers != shaderBindings.end() && textureSamplers->m_second)
-		{
-			textures = &textureSamplers->m_second->GetTextureBindings();
-		}
-
-		for (size_t i = 0; i < count; ++i)
-		{
-			const uint32_t requestedIndex = indices[i];
-			auto& slot = slots[i];
-			slot.m_index = requestedIndex;
-			if (requestedIndex < m_textureSamplerSlotRevisions.Num())
-			{
-				slot.m_contentRevision = m_textureSamplerSlotRevisions[requestedIndex];
-			}
-
-			if (textures && requestedIndex < textures->Num())
-			{
-				slot.m_texture = (*textures)[requestedIndex];
-			}
-		}
-		revision = m_textureSamplersBindings->GetDescriptorRevision();
-	}
-	m_source->m_textureSamplersLock.Unlock();
-	return revision;
-}
-
-uint64_t TextureImporter::CalculateTextureSamplersRevision(
-	const TVector<uint32_t>& requestedIndices) const
-{
-	size_t result = Fnv1aOffsetBasis;
-	m_source->m_textureSamplersLock.Lock();
-	if (!m_textureSamplersBindings)
-	{
-		m_source->m_textureSamplersLock.Unlock();
-		return 0ull;
-	}
-
-	for (const uint32_t requestedIndex : requestedIndices)
-	{
-		if (requestedIndex >= MaxTexturesInScene)
-		{
-			continue;
-		}
-		const uint64_t contentRevision =
-			requestedIndex < m_textureSamplerSlotRevisions.Num() ?
-			m_textureSamplerSlotRevisions[requestedIndex] : 0ull;
-		HashCombine(result, requestedIndex, contentRevision);
-	}
-	m_source->m_textureSamplersLock.Unlock();
-	return static_cast<uint64_t>(result);
-}
-
-bool TextureImporter::RegisterTextureSamplerBinding(RHI::RHITexturePtr texture, size_t& outIndex)
-{
-	outIndex = 0;
-	if (!texture)
-	{
-		return false;
-	}
-
-	m_source->m_textureSamplersLock.Lock();
-	const size_t nextIndex = m_textureSamplersCurrentIndex.load(std::memory_order_relaxed);
-	const bool bCanRegister = IsUserTextureSamplerIndexValid(nextIndex);
-	bool bRegistered = false;
-	if (bCanRegister)
-	{
-		outIndex = nextIndex;
-		bRegistered = UpdateTextureSamplerBindingLocked(
-			texture,
-			static_cast<uint32_t>(nextIndex));
-		if (bRegistered)
-		{
-			// Failed publication leaves the slot available for retry.
-			m_textureSamplersCurrentIndex.store(nextIndex + 1, std::memory_order_release);
-		}
-	}
-
-	m_source->m_textureSamplersLock.Unlock();
-	return bRegistered;
-}
-
-bool TextureImporter::UpdateTextureSamplerBinding(RHI::RHITexturePtr texture, uint32_t index)
-{
-	if (!IsUserTextureSamplerIndexValid(index) || !texture)
-	{
-		return false;
-	}
-
-	m_source->m_textureSamplersLock.Lock();
-	const bool bUpdated = UpdateTextureSamplerBindingLocked(std::move(texture), index);
-	m_source->m_textureSamplersLock.Unlock();
-	return bUpdated;
-}
-
-bool TextureImporter::UpdateTextureSamplerBindingLocked(RHI::RHITexturePtr texture, uint32_t index)
-{
-#if defined(__APPLE__)
-	if (!texture->m_vulkan.m_imageView)
-	{
-		return false;
-	}
-	m_textureSamplersBindings->GetOrAddShaderBinding("textureSamplers"_h)->SetTextureBinding(index, std::move(texture));
-	m_textureSamplersBindings->AdvanceDescriptorRevision();
-	const uint64_t currentRevision = m_textureSamplersBindings->GetDescriptorRevision();
-#else
-	const uint64_t previousRevision = m_textureSamplersBindings->GetDescriptorRevision();
-	RHI::Renderer::GetDriver()->UpdateShaderBinding(m_textureSamplersBindings, "textureSamplers"_h, texture, index);
-	const uint64_t currentRevision = m_textureSamplersBindings->GetDescriptorRevision();
-
-	if (currentRevision == previousRevision)
-	{
-		return false;
-	}
-#endif
-
-	if (m_textureSamplerSlotRevisions.Num() <= index)
-	{
-		m_textureSamplerSlotRevisions.Resize(index + 1);
-	}
-	m_textureSamplerSlotRevisions[index] = currentRevision;
-	return true;
 }
 
 void TextureImporter::OnUpdateAssetInfo(AssetInfoPtr inAssetInfo, bool bWasExpired)
@@ -1374,14 +1180,7 @@ void TextureImporter::ProcessStreaming()
 				if (UpdateTextureSamplerBinding(replacement, t.m_slot))
 				{
 					c.m_retiring.Add(std::move(previous));
-					if (mip < t.m_residentMip)
-					{
-						++stats.m_promotions;
-					}
-					else
-					{
-						++stats.m_demotions;
-					}
+					c.RecordReplacement(t.m_residentMip, mip);
 					t.SetResident(mip, replacement->GetSize());
 				}
 				else
@@ -1451,11 +1250,8 @@ void TextureImporter::ProcessStreaming()
 			continue;
 		}
 		const uint32_t mip = t.NextMip();
-		const uint64_t reservation = t.Bytes(mip);
-		const uint64_t committed = stats.m_residentBytes + stats.m_pendingBytes + stats.m_retiringBytes;
-		const bool refinement = mip < t.m_residentMip;
-		if (committed + reservation > available &&
-			(stats.m_pending || (refinement && committed - t.m_residentBytes + reservation > available)))
+		const auto reservation = c.UploadReservation(t, mip, available);
+		if (!reservation)
 		{
 			continue;
 		}

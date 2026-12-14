@@ -61,6 +61,13 @@ namespace Sailor::RHI
 	class IGraphicsDriver
 	{
 	public:
+		// Metal binds a dense array per batch. WebGPU binds the material's own views.
+#if defined(SAILOR_BUILD_WITH_VULKAN) && !defined(__APPLE__)
+		static constexpr bool UsesGlobalTextureArray = true;
+#else
+		static constexpr bool UsesGlobalTextureArray = false;
+#endif
+
 		static constexpr uint32_t InvalidGpuFrameTimeRange =
 			(std::numeric_limits<uint32_t>::max)();
 

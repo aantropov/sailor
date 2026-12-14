@@ -58,17 +58,76 @@ uint32_t Package::RegisterImage(const Json& info, const Json& catalog, bool pinn
 			image.levels.Add(level.at("file").get<std::string>());
 		}
 	}
-	const auto id = uint32_t(m_images.Num());
-	// Slots are stable across uploads and eviction. Zero is reserved for the renderer fallback.
-	image.state.m_slot = id + 1;
+	auto& source = AssetRegistry::Source::Get();
+	const auto slot = source.RegisterSampler(image.fileId, Renderer::GetDriver()->GetDefaultTexture());
+	image.state.m_slot = slot;
 	image.state.m_lastMip = static_cast<uint32_t>(image.levels.Num() - 1);
+	const auto id = slot - 1;
 	m_files[image.key] = id;
-	m_images.Add(std::move(image));
-	if (pinned)
+	// Render targets and panoramas use the same table but need no HTTP requests.
+	m_images.Resize(slot);
+	m_images[id] = std::move(image);
+	const auto cached = source.m_entries[m_images[id].fileId].cached.DynamicCast<PackagedTexture>();
+	if (pinned || cached)
 	{
-		Fetch(id, 0);
+		RequestImage(slot, cached && cached->m_direct);
 	}
 	return id;
+}
+
+bool Package::RequestImage(uint32_t slot, bool direct)
+{
+	if (!slot || slot > m_images.Num() || m_images[slot - 1].levels.IsEmpty())
+	{
+		return false;
+	}
+	auto& image = m_images[slot - 1];
+	image.held = m_frame;
+	if (direct && !image.direct)
+	{
+		image.direct = true;
+		if (image.asset && image.state.m_residentMip == 0)
+		{
+			image.asset.DynamicCast<PackagedTexture>()->SetResident(image.texture, image.state, image.key.mips, false);
+		}
+	}
+	if (!image.texture || (image.direct && image.state.m_residentMip != 0 && image.retry <= emscripten_get_now()))
+	{
+		Fetch(slot - 1, m_streaming && !image.direct ? image.state.m_lastMip : 0);
+	}
+	return bool(image.texture);
+}
+
+bool Package::ReleaseImage(uint32_t slot, bool force)
+{
+	if (!slot || slot > m_images.Num())
+	{
+		return true;
+	}
+	auto& image = m_images[slot - 1];
+	if (!image.texture)
+	{
+		return image.pending == TextureStreaming::NoMip;
+	}
+	if (!image.CanEvict(m_frame))
+	{
+		return false;
+	}
+	auto& driver = Renderer::GetDriver();
+	for (const auto& user : image.users)
+	{
+		driver->UpdateShaderBinding(user.m_first, user.m_second, driver->GetDefaultTexture());
+	}
+	if (m_streaming && !force && !image.direct)
+	{
+		++m_streaming->m_stats.m_evictions;
+	}
+	image.direct = false;
+	m_imageBytes -= image.state.m_residentBytes;
+	image.state.SetResident(TextureStreaming::NoMip, 0);
+	image.asset.Clear();
+	image.texture.Clear();
+	return true;
 }
 
 void Package::Fetch(uint32_t id, uint32_t level)
@@ -94,9 +153,21 @@ void Package::ImageReady(uint32_t id, uint32_t width, uint32_t height)
 		{
 			throw std::runtime_error("Missing texture " + image.levels[level]);
 		}
-		++m_failures;
+		if (m_streaming)
+		{
+			++m_streaming->m_stats.m_failures;
+		}
 		image.retry = emscripten_get_now() + 5000;
 		return;
+	}
+	if (image.direct && level != 0)
+	{
+		// A direct request may have arrived while an HTTP preview was in flight.
+		Fetch(id, 0);
+		if (image.texture)
+		{
+			return;
+		}
 	}
 	auto& driver = Renderer::GetDriver();
 	const uint32_t mips = image.key.mips ? std::bit_width((std::max)(width, height)) : 1u;
@@ -126,41 +197,50 @@ void Package::ImageReady(uint32_t id, uint32_t width, uint32_t height)
 		state.m_width = width;
 		state.m_height = height;
 	}
+	if (m_streaming && !image.direct)
+	{
+		m_streaming->RecordReplacement(state.m_residentMip, level);
+	}
 	m_imageBytes -= state.m_residentBytes;
 	state.SetResident(level, ImageBytes(width, height, image.key.mips));
 	m_imageBytes += state.m_residentBytes;
 	image.texture = std::move(texture);
-	if (!image.asset && !App::GetSubmodule<TextureImporter>()->LoadTexture_Immediate(image.fileId, image.asset))
+	auto& source = AssetRegistry::Source::Get();
+	source.SetSampler(state.m_slot, image.texture);
+	// A renderer can sample the same file with different filtering or color
+	// space. Only the canonical material binding publishes the Texture asset.
+	if (source.m_entries[image.fileId].sampler == state.m_slot)
 	{
-		throw std::runtime_error("Missing texture metadata for " + image.key.file);
+		if (!image.asset && !App::GetSubmodule<TextureImporter>()->LoadTexture(image.fileId, image.asset, true))
+		{
+			throw std::runtime_error("Missing texture metadata for " + image.key.file);
+		}
+		image.asset.DynamicCast<PackagedTexture>()->SetResident(image.texture, state, image.key.mips, m_streaming && !image.pinned && (!image.direct || level != 0));
 	}
-	image.asset.DynamicCast<PackagedTexture>()->SetResident(image.texture, state, image.key.mips, m_streaming && !image.pinned);
 	for (const auto& user : image.users)
 	{
 		driver->UpdateShaderBinding(user.m_first, user.m_second, image.texture);
 	}
 }
 
-void Package::Stream(TextureStreaming::Controller& controller)
+void Package::Stream()
 {
 	using namespace TextureStreaming;
+	auto& controller = *m_streaming;
 	auto& stats = controller.m_stats;
 	stats.m_pinnedBytes = 0;
-	stats.m_failures = m_failures;
 	auto& plan = controller.m_plan;
 	plan.Clear(false);
 	for (auto& image : m_images)
 	{
 		auto& state = image.state;
-		if (image.pinned)
+		if (image.pinned || image.direct)
 		{
 			stats.m_pinnedBytes += state.m_residentBytes;
 		}
 		else if (image.texture)
 		{
-			// Only the registry and this package may own an evictable image.
-			state.m_bCanEvict = m_frame - image.held > 2 && image.pending == NoMip &&
-				image.asset.GetNumRetainedReferences() == 2;
+			state.m_bCanEvict = image.CanEvict(m_frame);
 			plan.Add(&state);
 		}
 	}
@@ -170,18 +250,8 @@ void Package::Stream(TextureStreaming::Controller& controller)
 		auto& image = m_images[state->m_slot - 1];
 		if (state->m_targetMip == NoMip)
 		{
-			for (const auto& user : image.users)
-			{
-				Renderer::GetDriver()->UpdateShaderBinding(user.m_first, user.m_second, Renderer::GetDriver()->GetDefaultTexture());
-			}
-			m_imageBytes -= state->m_residentBytes;
-			state->SetResident(NoMip, 0);
-			image.asset.DynamicCast<PackagedTexture>()->SetResident({}, *state, false, false);
-			image.asset.Clear();
+			// Count this image until collection actually releases it.
 			App::GetSubmodule<TextureImporter>()->UnloadAsset(image.fileId);
-			image.texture.Clear();
-			++stats.m_evictions;
-			continue;
 		}
 		stats.m_residentBytes += state->m_residentBytes;
 		++stats.m_resident;
@@ -213,17 +283,13 @@ void Package::Stream(TextureStreaming::Controller& controller)
 			continue;
 		}
 		const auto mip = state->NextMip();
-		const auto reservation = state->Bytes(mip);
-		const auto committed = stats.m_residentBytes + stats.m_pendingBytes;
-		const bool refine = mip < state->m_residentMip;
-		if (committed + reservation > available &&
-			(stats.m_pending || (refine && committed - state->m_residentBytes + reservation > available)))
+		const auto reservation = controller.UploadReservation(*state, mip, available);
+		if (!reservation)
 		{
 			continue;
 		}
 		Fetch(id, mip);
 		stats.m_pendingBytes += reservation;
 		++stats.m_pending;
-		refine ? ++stats.m_promotions : ++stats.m_demotions;
 	}
 }

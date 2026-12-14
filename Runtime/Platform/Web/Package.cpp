@@ -356,7 +356,7 @@ void Package::Prepare(Json manifest)
 void Package::Load(const uint8_t* geometry, size_t length, const uint8_t* noise, size_t noiseLength)
 {
 	const auto manifest = std::move(m_manifest);
-	m_streaming = App::GetSubmodule<TextureImporter>()->IsStreamingEnabled();
+	m_streaming = AssetRegistry::Source::Get().InitializeTextures();
 	const auto& catalog = manifest.at("images");
 	for (const auto& [key, bindings] : manifest.at("graphSamplers").items())
 	{
@@ -400,7 +400,7 @@ void Package::Load(const uint8_t* geometry, size_t length, const uint8_t* noise,
 	{
 		for (const auto slot : m_materials[material.get<size_t>()].slots)
 		{
-			Fetch(slot - 1, m_streaming ? m_images[slot - 1].state.m_lastMip : 0);
+			RequestImage(slot);
 		}
 	}
 }
@@ -552,14 +552,7 @@ bool Package::Request(uint32_t source)
 	{
 		for (const uint32_t slot : m_materials[material].slots)
 		{
-			const auto id = slot - 1;
-			auto& image = m_images[id];
-			image.held = m_frame;
-			if (!image.texture)
-			{
-				Fetch(id, m_streaming ? image.state.m_lastMip : 0);
-				ready = false;
-			}
+			ready &= RequestImage(slot);
 		}
 	}
 	return ready;

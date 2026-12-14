@@ -11,17 +11,16 @@ namespace Sailor::Web
 	public:
 		using Texture::Texture;
 		void Upload();
+		bool m_direct = false;
 		RHI::ETextureFormat m_targetFormat = RHI::ETextureFormat::UNDEFINED;
 		void SetResident(const RHI::RHITexturePtr& texture, const TextureStreaming::State& state, bool mips, bool streamed)
 		{
-			m_rhiTexture = texture;
+			m_rhiTexture = streamed ? nullptr : texture;
 			m_width = state.m_width;
 			m_height = state.m_height;
 			m_mipLevels = mips ? std::bit_width((std::max)(state.m_width, state.m_height)) : 1u;
 			m_streamingSlot.store(streamed ? state.m_slot : 0u, std::memory_order_release);
-			++m_revision;
 		}
-		uint64_t m_revision = 0;
 		using Texture::SetDecodedData;
 	};
 }
@@ -32,7 +31,9 @@ namespace Sailor
 	{
 		static Source& Get() { return *App::GetSubmodule<AssetRegistry>()->m_source; }
 		void LoadPackage(const YAML::Node& package, const Memory::ObjectAllocatorPtr& allocator);
-		void InitializeTextures();
+		TextureStreaming::Controller* InitializeTextures();
+		uint32_t RegisterSampler(FileId uid, const RHI::RHITexturePtr& texture);
+		void SetSampler(uint32_t slot, const RHI::RHITexturePtr& texture);
 		void RegisterMaterial(FileId uid, const RHI::RHIMaterialPtr& material);
 		FileId RegisterShader(std::string_view path);
 
@@ -41,6 +42,7 @@ namespace Sailor
 			IAssetFactory* factory;
 			YAML::Node data;
 			ObjectPtr cached;
+			uint32_t sampler = 0;
 		};
 
 		template<typename T, typename Create>

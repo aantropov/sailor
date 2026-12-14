@@ -32,6 +32,7 @@ add_library(SailorWebRuntime STATIC
   Runtime/AssetRegistry/Shader/ShaderAsset.cpp
   Runtime/AssetRegistry/Shader/ShaderAssetInfo.cpp
   Runtime/AssetRegistry/Texture/TextureAssetInfo.cpp
+  Runtime/AssetRegistry/Texture/TextureSamplers.cpp
   Runtime/AssetRegistry/Texture/TextureStreaming.cpp
   Runtime/AssetRegistry/FileId.cpp
   Runtime/AssetRegistry/Prefab/PrefabImporter.cpp

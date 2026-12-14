@@ -203,6 +203,23 @@ namespace Sailor::TextureStreaming
 		return available;
 	}
 
+	uint64_t Controller::UploadReservation(const State& texture, uint32_t mip, uint64_t available) const
+	{
+		const uint64_t bytes = texture.Bytes(mip);
+		const uint64_t committed = m_stats.m_residentBytes + m_stats.m_pendingBytes + m_stats.m_retiringBytes;
+		if (committed + bytes <= available)
+		{
+			return bytes;
+		}
+		// Allow one replacement to overlap its old image so a full budget cannot
+		// stall reclamation. A refinement must fit after the old image retires.
+		if (m_stats.m_pending || (mip < texture.m_residentMip && committed - texture.m_residentBytes + bytes > available))
+		{
+			return 0;
+		}
+		return bytes;
+	}
+
 	void Controller::PrepareUploads()
 	{
 		// Reclaim excess detail before refining large surfaces.

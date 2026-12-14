@@ -110,7 +110,7 @@ namespace Sailor
 		SAILOR_API Tasks::TaskPtr<TVector<CpuTextureSnapshot>> CaptureCpuTextures(const TVector<TexturePtr>& textures);
 		SAILOR_API virtual void CollectGarbage() override;
 
-		// CPU registry on Apple; render passes bind dense sets from its snapshots instead.
+		// Metal and WebGPU bind local subsets of the global sampler table.
 		SAILOR_API RHI::RHIShaderBindingSetPtr GetTextureSamplersBindingSet() { return m_textureSamplersBindings; }
 		SAILOR_API TextureSamplerSlotSnapshot GetTextureSamplerSnapshot(FileId uid);
 		SAILOR_API TextureSamplersSnapshot GetTextureSamplersSnapshot(const TVector<uint32_t>& requestedIndices) const;
@@ -170,6 +170,7 @@ namespace Sailor
 		Tasks::TaskPtr<TexturePtr> CreateRenderTextureTask(TexturePtr texture, const TextureAssetInfo& assetInfo,
 			bool bCpuOnly, bool bHotReload, const Tasks::ITaskPtr& previous);
 
+		void InitializeTextureSamplers();
 		bool RegisterTextureSamplerBinding(RHI::RHITexturePtr texture, size_t& outIndex);
 		uint64_t ReadTextureSamplers(const uint32_t* indices, TextureSamplerSlotSnapshot* slots, size_t count) const;
 		bool UpdateTextureSamplerBinding(RHI::RHITexturePtr texture, uint32_t index);
@@ -179,6 +180,7 @@ namespace Sailor
 		static bool ImportTexture(const CpuDecodeRequest& request, ByteCode& decodedData,
 			int32_t& width, int32_t& height, uint32_t& mipLevels);
 
+		friend class AssetRegistry;
 		friend class Texture;
 		friend class TextureImporterTestAccess;
 	};

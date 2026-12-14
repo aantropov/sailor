@@ -23,6 +23,8 @@ namespace Sailor::RHI
 			VulkanImagePtr m_image{};
 			VulkanImageViewPtr m_imageView{};
 		} m_vulkan;
+
+		bool HasImageView() const { return bool(m_vulkan.m_imageView); }
 #elif defined(SAILOR_WEBGPU)
 		struct
 		{
@@ -35,6 +37,8 @@ namespace Sailor::RHI
 			uint32_t m_mip = 0, m_layer = 0, m_levels = 1;
 			EMsaaSamples m_samples = EMsaaSamples::Samples_1;
 		} m_webgpu;
+
+		bool HasImageView() const { return m_webgpu.m_view.Get() != nullptr; }
 #endif
 
 		SAILOR_API RHITexture(ETextureFiltration filtration, ETextureClamping clamping, bool bShouldGenerateMips, EImageLayout defaultLayout = EImageLayout::ShaderReadOnlyOptimal, ESamplerReductionMode reduction = ESamplerReductionMode::Average) :

@@ -117,9 +117,11 @@ bool AssetRegistry::Source::TryUnload(FileId id, IAssetFactory* factory)
 
 AssetRegistry::AssetRegistry() : m_source(TUniquePtr<Source>::Make()) {}
 
-void AssetRegistry::Source::InitializeTextures()
+TextureStreaming::Controller* AssetRegistry::Source::InitializeTextures()
 {
 	// Node validates world deserialization without a graphics device.
+	auto* importer = App::GetSubmodule<TextureImporter>();
+	importer->InitializeTextureSamplers();
 	m_deviceReady = true;
 	for (const auto& pair : m_entries)
 	{
@@ -129,6 +131,26 @@ void AssetRegistry::Source::InitializeTextures()
 			texture->Upload();
 		}
 	}
+	return importer->m_streaming.GetRawPtr();
+}
+
+uint32_t AssetRegistry::Source::RegisterSampler(FileId uid, const RHI::RHITexturePtr& texture)
+{
+	auto* importer = App::GetSubmodule<TextureImporter>();
+	size_t index = 0;
+	if (!importer->RegisterTextureSamplerBinding(texture, index))
+	{
+		throw std::runtime_error("Cannot register texture sampler for " + uid.ToString());
+	}
+	return m_entries[uid].sampler = static_cast<uint32_t>(index);
+}
+
+void AssetRegistry::Source::SetSampler(uint32_t slot, const RHI::RHITexturePtr& texture)
+{
+	if (!App::GetSubmodule<TextureImporter>()->UpdateTextureSamplerBinding(texture, slot))
+	{
+		throw std::runtime_error("Cannot update texture sampler " + std::to_string(slot));
+	}
 }
 
 void PackagedTexture::Upload()
@@ -136,23 +158,35 @@ void PackagedTexture::Upload()
 	if (m_targetFormat != RHI::ETextureFormat::UNDEFINED)
 	{
 		m_rhiTexture = RHI::Renderer::GetDriver()->CreateRenderTarget({ m_width, m_height }, 1, m_targetFormat);
-		return;
 	}
-	if (!HasCpuData())
+	else if (HasCpuData())
+	{
+		const auto& bytes = GetDecodedData();
+		const auto* rgba = reinterpret_cast<const float*>(bytes.GetData());
+		TVector<uint16_t> half;
+		half.Resize(bytes.Num() / sizeof(float));
+		for (size_t i = 0; i < half.Num(); ++i)
+		{
+			half[i] = glm::packHalf1x16(rgba[i]);
+		}
+		m_rhiTexture = RHI::Renderer::GetDriver()->CreateTexture(half.GetData(), half.Num() * sizeof(uint16_t),
+			{ GetWidth(), GetHeight(), 1 }, 1, RHI::ETextureType::Texture2D, RHI::EFormat::R16G16B16A16_SFLOAT);
+		SetDecodedData({});
+	}
+	else
 	{
 		return;
 	}
-	const auto& bytes = GetDecodedData();
-	const auto* rgba = reinterpret_cast<const float*>(bytes.GetData());
-	TVector<uint16_t> half;
-	half.Resize(bytes.Num() / sizeof(float));
-	for (size_t i = 0; i < half.Num(); ++i)
+
+	auto& source = AssetRegistry::Source::Get();
+	if (const auto slot = source.m_entries[GetFileId()].sampler)
 	{
-		half[i] = glm::packHalf1x16(rgba[i]);
+		source.SetSampler(slot, m_rhiTexture);
 	}
-	m_rhiTexture = RHI::Renderer::GetDriver()->CreateTexture(half.GetData(), half.Num() * sizeof(uint16_t),
-		{ GetWidth(), GetHeight(), 1 }, 1, RHI::ETextureType::Texture2D, RHI::EFormat::R16G16B16A16_SFLOAT);
-	SetDecodedData({});
+	else
+	{
+		source.RegisterSampler(GetFileId(), m_rhiTexture);
+	}
 }
 
 AssetRegistry::~AssetRegistry()
@@ -181,19 +215,10 @@ AssetInfoPtr AssetRegistry::GetAssetInfoPtr_Internal(std::string_view path) cons
 	return m_fileIds.Find(ContentPath(path), id) ? GetAssetInfoPtr_Internal(*id) : nullptr;
 }
 
-RHI::RHITexturePtr Texture::GetRHI() const { return m_rhiTexture; }
-
-TextureImporter::TextureSamplerSlotSnapshot TextureImporter::GetTextureSamplerSnapshot(FileId uid)
-{
-	const auto texture = GetLoadedTexture(uid).DynamicCast<PackagedTexture>();
-	return texture ? TextureSamplerSlotSnapshot{ texture->m_streamingSlot.load(), texture->m_revision, texture->GetRHI() } :
-		TextureSamplerSlotSnapshot{};
-}
-
 size_t TextureImporter::GetTextureIndex(FileId uid)
 {
-	const auto texture = GetLoadedTexture(uid);
-	return texture ? texture->m_streamingSlot.load() : 0u;
+	const AssetRegistry::Source::Entry* entry = nullptr;
+	return AssetRegistry::Source::Get().m_entries.Find(uid, entry) ? entry->sampler : 0u;
 }
 
 namespace
@@ -242,7 +267,7 @@ ModelImporter::ModelImporter(ModelAssetInfoHandler*, Tasks::Scheduler* scheduler
 ModelImporter::~ModelImporter() = default;
 
 TextureImporter::TextureImporter(TextureAssetInfoHandler*)
-	: m_textureSamplersBindings(RHI::RHIShaderBindingSetPtr::Make()), m_streaming(TextureStreaming::Controller::Create()) {}
+	: m_streaming(TextureStreaming::Controller::Create()) {}
 TextureImporter::~TextureImporter() = default;
 
 Tasks::TaskPtr<ModelPtr> ModelImporter::LoadModel(FileId uid, ModelPtr& out)
@@ -311,10 +336,10 @@ Tasks::TaskPtr<ModelPtr> ModelImporter::LoadModel(FileId uid, ModelPtr& out)
 	return task;
 }
 
-Tasks::TaskPtr<TexturePtr> TextureImporter::LoadTexture(FileId uid, TexturePtr& out, bool)
+Tasks::TaskPtr<TexturePtr> TextureImporter::LoadTexture(FileId uid, TexturePtr& out, bool bMaterial)
 {
 	auto& source = AssetRegistry::Source::Get();
-	return source.Load(uid, out, this, [&](const YAML::Node& record, const auto& allocator)
+	auto task = source.Load(uid, out, this, [&](const YAML::Node& record, const auto& allocator)
 	{
 		const auto type = record["type"].as<std::string>();
 		auto texture = TObjectPtr<PackagedTexture>::Make(allocator, uid);
@@ -344,6 +369,16 @@ Tasks::TaskPtr<TexturePtr> TextureImporter::LoadTexture(FileId uid, TexturePtr& 
 		}
 		return texture;
 	});
+	if (!bMaterial && out)
+	{
+		// Direct consumers keep the full image even if a material requested a preview first.
+		out.DynamicCast<PackagedTexture>()->m_direct = true;
+		if (source.m_deviceReady)
+		{
+			Package::Get().RequestImage(static_cast<uint32_t>(GetTextureIndex(uid)), true);
+		}
+	}
+	return task;
 }
 
 MaterialImporter::MaterialImporter(MaterialAssetInfoHandler*) : m_allocator(Memory::ObjectAllocatorPtr::Make(EAllocationPolicy::SharedMemory_MultiThreaded)) {}
@@ -396,7 +431,28 @@ Tasks::TaskPtr<MaterialPtr> MaterialImporter::LoadMaterial(FileId uid, MaterialP
 // Cooked loads complete synchronously. The same ownership check applies to
 // deferred collection and Force, which has no pending worker to wait for here.
 bool ModelImporter::TryUnloadAsset(FileId uid, bool) { return AssetRegistry::Source::Get().TryUnload(uid, this); }
-bool TextureImporter::TryUnloadAsset(FileId uid, bool) { return AssetRegistry::Source::Get().TryUnload(uid, this); }
+bool TextureImporter::TryUnloadAsset(FileId uid, bool bForce)
+{
+	const auto slot = static_cast<uint32_t>(GetTextureIndex(uid));
+	if (!Package::Get().ReleaseImage(slot, bForce))
+	{
+		return false;
+	}
+	auto& source = AssetRegistry::Source::Get();
+	if (!source.TryUnload(uid, this))
+	{
+		return false;
+	}
+	if (slot)
+	{
+		auto fallback = RHI::Renderer::GetDriver()->GetDefaultTexture();
+		if (GetTextureSamplerSnapshot(uid).m_texture != fallback)
+		{
+			source.SetSampler(slot, fallback);
+		}
+	}
+	return true;
+}
 bool MaterialImporter::TryUnloadAsset(FileId uid, bool) { return AssetRegistry::Source::Get().TryUnload(uid, this); }
 void ModelImporter::CollectGarbage() { CollectPendingUnloads(); }
 void MaterialImporter::CollectGarbage() { CollectPendingUnloads(); }

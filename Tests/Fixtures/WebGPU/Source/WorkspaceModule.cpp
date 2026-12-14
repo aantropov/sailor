@@ -89,7 +89,7 @@ namespace WebProbe
 		{
 			auto* registry = App::GetSubmodule<AssetRegistry>();
 			const auto& graphics = App::GetActiveGraphicsSettings();
-			const auto* textures = App::GetSubmodule<TextureImporter>();
+			auto* textures = App::GetSubmodule<TextureImporter>();
 			const auto stats = textures->GetStreamingStats();
 			if (textures->IsStreamingEnabled() != (graphics.m_textureStreamingBudgetMiB != 0) ||
 				stats.m_budgetBytes != (uint64_t(graphics.m_textureStreamingBudgetMiB) << 20u) ||
@@ -97,6 +97,7 @@ namespace WebProbe
 			{
 				throw std::runtime_error("Texture importer must use the active graphics profile");
 			}
+			textures->LoadTexture(FileId("D6731B68-EFC1-43F7-AD03-AF253166BAD2"), m_texture, true);
 			auto renderer = GetOwner()->GetComponent<MeshRendererComponent>();
 			const auto& model = renderer->GetModel();
 			const auto& materials = renderer->GetMaterials();
@@ -119,6 +120,22 @@ namespace WebProbe
 			{
 				throw std::runtime_error("The model must expose the uploaded mesh and its source material slot");
 			}
+			auto* importer = App::GetSubmodule<TextureImporter>();
+			if (!m_texture || !m_texture->IsReady())
+			{
+				throw std::runtime_error("Texture requested during BeginPlay never became resident");
+			}
+			const auto image = importer->GetTextureSamplerSnapshot(m_texture->GetFileId());
+			const TVector<uint32_t> indices{ 0, image.m_index };
+			const auto table = importer->GetTextureSamplersSnapshot(indices);
+			if (!image.m_index || !image.m_contentRevision || image.m_texture != m_texture->GetRHI() ||
+				!table.m_slots[0].m_texture || table.m_slots[0].m_texture == image.m_texture ||
+				table.m_slots[1].m_contentRevision != image.m_contentRevision || table.m_slots[1].m_texture != image.m_texture ||
+				!importer->CalculateTextureSamplersRevision(indices) || (m_slot && m_slot != image.m_index))
+			{
+				throw std::runtime_error("The texture and its stable sampler slot must publish the same image");
+			}
+			m_slot = image.m_index;
 			const auto& material = renderer->GetMaterials()[0];
 			if (!material->IsReady() || !material->GetShader() || !material->GetShaderBindings())
 			{
@@ -161,6 +178,8 @@ namespace WebProbe
 		float m_speed = 1.0f;
 		float m_angle = 0.0f;
 		bool m_rotating = false;
+		TexturePtr m_texture;
+		uint32_t m_slot = 0;
 		bool m_dragging = false;
 	};
 }

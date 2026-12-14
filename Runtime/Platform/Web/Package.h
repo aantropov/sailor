@@ -7,6 +7,7 @@
 #include <nlohmann/json.hpp>
 
 namespace Sailor { class ModelImporter; }
+namespace Sailor::TextureStreaming { struct Controller; }
 
 namespace Sailor::Web
 {
@@ -26,8 +27,9 @@ namespace Sailor::Web
 		void MeshReady(uint32_t source, const uint8_t* bytes, size_t size);
 		void ImageReady(uint32_t id, uint32_t width, uint32_t height);
 
-		void Stream(TextureStreaming::Controller& controller);
-		size_t GetSamplerCount() const { return m_images.Num() + 1; }
+		void Stream();
+		bool RequestImage(uint32_t slot, bool direct = false);
+		bool ReleaseImage(uint32_t slot, bool force);
 		uint64_t GetTextureBytes() const { return m_imageBytes; }
 
 	private:
@@ -54,9 +56,16 @@ namespace Sailor::Web
 			TVector<TPair<RHIShaderBindingSetPtr, StringHash>> users;
 			RHITexturePtr texture;
 			bool pinned = false;
+			bool direct = false;
 			uint32_t pending = UINT32_MAX;
 			uint32_t held = 0;
 			double retry = 0;
+
+			bool CanEvict(uint32_t frame) const
+			{
+				return !pinned && frame - held > 2 && pending == TextureStreaming::NoMip &&
+					asset.GetNumRetainedReferences() == 2;
+			}
 		};
 		struct Material
 		{
@@ -137,7 +146,6 @@ namespace Sailor::Web
 		uint32_t m_frame = 1;
 		uint32_t m_pending = 0;
 		uint64_t m_imageBytes = 0;
-		uint32_t m_failures = 0;
-		bool m_streaming = false;
+		TextureStreaming::Controller* m_streaming = nullptr;
 	};
 }

@@ -198,7 +198,6 @@ void Web::Initialize(World& world, const uint8_t* data, size_t length, const uin
 	const auto samples = App::GetActiveGraphicsSettings().m_msaaSamples > 1 ? EMsaaSamples::Samples_4 : EMsaaSamples::Samples_1;
 	App::AddSubmodule(TSubmodule<Renderer>::Make(App::GetMainWindowPlatform(), samples, false));
 	ShaderCompiler::Source::Get().LoadPackage(Json::parse(data, data + length), world.GetAllocator());
-	AssetRegistry::Source::Get().InitializeTextures();
 	package.Load(geometry, bytes, clouds, cloudBytes);
 	view = RHISceneViewPtr::Make();
 }
@@ -211,10 +210,9 @@ extern "C" EMSCRIPTEN_KEEPALIVE bool SailorCanRender()
 void TextureImporter::CollectGarbage()
 {
 	CollectPendingUnloads();
-	m_textureSamplersCurrentIndex = package.GetSamplerCount();
 	if (m_streaming && m_streaming->m_bSampled)
 	{
-		package.Stream(*m_streaming);
+		package.Stream();
 		m_streaming->m_bSampled = false;
 	}
 	m_textureAssetBytes.store(package.GetTextureBytes(), std::memory_order_relaxed);
