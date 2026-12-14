@@ -226,10 +226,7 @@ Tasks::TaskPtr<void, void> ShadowPrepassNode::Prepare(RHIFrameGraphPtr frameGrap
 	{
 		return {};
 	}
-	std::string_view virtualizeInstancePayloadsSetting;
-	const bool bVirtualizeInstancePayloads =
-		!TryGetString("VirtualizeInstancePayloads"_h, virtualizeInstancePayloadsSetting) ||
-		virtualizeInstancePayloadsSetting != "false";
+	const bool bVirtualizeInstancePayloads = IsOptionEnabled("VirtualizeInstancePayloads"_h);
 
 	// Material creation belongs to RHI; packet finalization only needs CPU data.
 	return Tasks::CreateTask("Prepare ShadowPrepassNode"_h,

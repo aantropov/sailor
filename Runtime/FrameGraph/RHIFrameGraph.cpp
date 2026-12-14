@@ -484,8 +484,7 @@ bool RHIFrameGraph::Build(const FrameGraphAsset& asset)
 		// Shadow requests are prepared per view before the graph is recorded.
 		if (name == "ShadowPrepass"_h)
 		{
-			std::string_view value;
-			m_bLocalShadowsEnabled = !pNewNode->TryGetString("LocalShadows"_h, value) || value != "false";
+			m_bLocalShadowsEnabled = pNewNode->IsOptionEnabled("LocalShadows"_h);
 		}
 
 		for (const auto& param : node.m_renderTargets)

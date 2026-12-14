@@ -55,7 +55,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
     readonly SortedSet<string> _particleFiles = new(StringComparer.Ordinal);
     bool _hasCamera, _sceneDepth, _surface;
     bool _hasReflectionProbes;
-    bool _shadows;
+    bool _shadows, _sunShafts;
     string _quality = "High";
     Map _presets = new();
     bool _cloudsDithering, _contactShadows;
@@ -352,6 +352,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
                     _shadows = true;
                     break;
                 case "Sky":
+                    _sunShafts |= options.GetValueOrDefault("SunShafts") != "false";
                     _clouds ??= ReadTexture(FileIdAt("Textures/CloudsMap.png"));
                     if (_cloudsDithering)
                     {
@@ -460,7 +461,10 @@ internal sealed partial class WebGpuAssets(string output, string content, string
                 AddProgram("skyDither", sky, "CLOUDS", "DITHER");
             }
             AddProgram("cloudsResolve", Find("Shaders/CloudsResolve.shader"));
-            AddProgram("sunShafts", Find("Shaders/SunShafts.shader"));
+            if (_sunShafts)
+            {
+                AddProgram("sunShafts", Find("Shaders/SunShafts.shader"));
+            }
             AddProgram("stars", Find("Shaders/Stars.shader"));
         }
         if (_nodes.Contains("Environment") || _hasReflectionProbes)

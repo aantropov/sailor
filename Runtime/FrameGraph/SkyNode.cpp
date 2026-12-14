@@ -254,7 +254,8 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 		}
 	}
 
-	if (!m_pSunShaftsShader)
+	const bool bDrawSunShafts = m_skyParams.m_sunShaftsIntensity > 0.0f && IsOptionEnabled("SunShafts"_h);
+	if (bDrawSunShafts && !m_pSunShaftsShader)
 	{
 		if (auto shaderInfo = App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr("Shaders/SunShafts.shader"))
 		{
@@ -483,7 +484,6 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 		!m_pSkyShader || !m_pSkyShader->IsReady() ||
 		!m_pSkyEnvShader || !m_pSkyEnvShader->IsReady() ||
 		!m_pSunShader || !m_pSunShader->IsReady() ||
-		!m_pSunShaftsShader || !m_pSunShaftsShader->IsReady() ||
 		!m_pComposeShader || !m_pComposeShader->IsReady())
 	{
 		commands->EndDebugRegion(commandList);
@@ -520,7 +520,10 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 		m_pSkyEnvMaterial = driver->CreateMaterial(vertexDescription, EPrimitiveTopology::TriangleList, renderState, m_pSkyEnvShader, m_pShaderBindings);
 		m_pSunMaterial = driver->CreateMaterial(vertexDescription, EPrimitiveTopology::TriangleList, renderState, m_pSunShader, m_pShaderBindings);
 		m_pComposeMaterial = driver->CreateMaterial(vertexDescription, EPrimitiveTopology::TriangleList, renderState, m_pComposeShader, m_pShaderBindings);
-
+	}
+	if (bDrawSunShafts && m_pSunShaftsShader && m_pSunShaftsShader->IsReady() && !m_pSunShaftsMaterial)
+	{
+		auto vertexDescription = driver->GetOrAddVertexDescription<RHI::VertexP3N3UV2C4>();
 		RenderState renderStateMultiply{ false, false, 0, false, ECullMode::Back, EBlendMode::Multiply, EFillMode::Fill, 0, false };
 		m_pSunShaftsMaterial = driver->CreateMaterial(vertexDescription, EPrimitiveTopology::TriangleList, renderStateMultiply, m_pSunShaftsShader, m_pShaderBindings);
 	}
@@ -809,7 +812,7 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 			commands->EndDebugRegion(commandList);
 		}
 
-		if (m_skyParams.m_sunShaftsIntensity > 0.0f)
+		if (bDrawSunShafts && m_pSunShaftsMaterial)
 		{
 			commands->BeginDebugRegion(commandList, "Sun Shafts"_h, DebugContext::Color_CmdPostProcess);
 			commands->BindVertexBuffer(commandList, mesh->m_vertexBuffer, 0);

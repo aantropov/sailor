@@ -189,6 +189,8 @@ frame:
   - VirtualizeInstancePayloads: true
 
 - name: Sky
+  string:
+  - SunShafts: false
   renderTargets:
   - color: Sky
   - linearDepth: LinearDepth

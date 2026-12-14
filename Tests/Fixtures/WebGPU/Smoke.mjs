@@ -475,6 +475,7 @@ function publishAnimated(scene) {
     const game = JSON.parse(readFileSync(join(site, "game.json"), "utf8"));
     const { files } = game;
     const web = parse(files["Web.renderer"].text);
+    assert.ok(web.frame.find(p => p.name === "Sky").string.some(o => String(o.SunShafts) === "false"));
     const effects = web.frame.filter(p => p.name === "PostProcess").map(p => p.tag);
     assert.deepEqual(effects, ["HBAO", "HBAOVertical", "HBAOHorizontal", "SSLR", "SSLRReconstruct", "SSLRComposite", "Tonemapping"]);
     assert.equal(web.frame.some(p => ["MotionBlur", "EyeAdaptation", "Bloom", "AtmosphericFog"].includes(p.name)), false);
@@ -813,6 +814,11 @@ function observeGpu(channel) {
             window.observer = data[48];
             window.viewport = Array.from(words.subarray(52, 54));
         }
+        if (channel === "probes" && buffer.label === "reflectionProbes" && offset === 0)
+        {
+            // Two 48-byte probe records. textureIndices.z is set after filtering completes.
+            window.probesReady = words[10] === 1 && words[22] === 1;
+        }
         if (buffer.label === "bones" && data.length === 32)
         {
             window.firstJoint ??= data[28];
@@ -1137,7 +1143,7 @@ async function verify(browser, directory, channel, expectedSizes) {
             await page.evaluate(() => window.pipelines.clear());
             await page.waitForFunction(() => window.pipelines.has("SSLR.shader COMPOSITE"));
             assert.equal(await page.evaluate(() => window.pipelines.has("HBAO.shader") &&
-                window.shadowSlots.every(s => s === 0x7fffffff)), true);
+                !window.pipelines.has("SunShafts.shader") && window.shadowSlots.every(s => s === 0x7fffffff)), true);
             await page.evaluate(() => window.pipelines.clear());
             await page.keyboard.down("t");
             await page.waitForFunction(() => window.shadowSlots[1] === 5 && window.pipelines.has("Particle.shader"));
@@ -1201,6 +1207,10 @@ async function verify(browser, directory, channel, expectedSizes) {
         }
         await page.setViewportSize({ width: 420, height: 520 });
         await page.waitForFunction(() => document.querySelector("canvas").height === 520 * devicePixelRatio);
+        if (channel === "probes")
+        {
+            await page.waitForFunction(() => window.probesReady);
+        }
         // The canvas backing store changes before the compositor presents the new frame.
         await present();
         const sample = async () => page.evaluate(async data => {
@@ -1219,7 +1229,7 @@ async function verify(browser, directory, channel, expectedSizes) {
             }
             return pixels;
         };
-        const [left, right, corner] = await checkColor(channel);
+        const [left, right, corner] = await checkColor(channel === "probes" ? 1 : channel);
         assert.ok(corner.every(v => v > 10), "Default sky missing " + JSON.stringify(corner));
         if (channel === 2)
         {
@@ -1391,7 +1401,7 @@ try
         await verify(browser, streamed, "stream");
         // The 256 x 128 monitor selects Medium. Only its 3D targets use the 0.75 scale.
         await verify(browser, cameraSite, 1, ["192x96", "640x360"]);
-        await verify(browser, probes, 1);
+        await verify(browser, probes, "probes");
         await verify(browser, audio, "audio");
         await verify(browser, fallingBodies);
     }

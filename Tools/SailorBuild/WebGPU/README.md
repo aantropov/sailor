@@ -212,7 +212,10 @@ It uses screen-space local reflections (SSLR), strong horizon-based ambient
 occlusion (HBAO) and shadows from the selected directional light. The camera
 keeps its quality preset and cascade count. Point and spot lights still
 contribute lighting. The graph sets `LocalShadows: false` on `ShadowPrepass`
-to skip their shadow requests. Other graphs keep local shadows by default.
+to skip their shadow requests. It also sets `SunShafts: false` on `Sky` to
+skip the radial light shafts pass. Both options default to enabled for
+existing graphs. Setting the sky component's shaft intensity to zero
+disables that pass for all cameras.
 
 The final AgX pass meters the upward diffuse environment with an EV100
 floor of zero. Camera movement cannot change the meter. There is no

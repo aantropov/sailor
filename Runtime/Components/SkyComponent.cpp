@@ -313,7 +313,7 @@ void SkyComponent::SetSunShaftsDistance(int32_t value)
 
 void SkyComponent::SetSunShaftsIntensity(float value)
 {
-	m_skyParams.m_sunShaftsIntensity = glm::clamp(value, 0.001f, 1.0f);
+	m_skyParams.m_sunShaftsIntensity = glm::clamp(value, 0.0f, 1.0f);
 }
 
 void SkyComponent::SetDirectionalLight(

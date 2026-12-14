@@ -36,6 +36,13 @@ namespace Sailor::Framegraph
 		// The view borrows node storage; do not retain it across parameter changes.
 		SAILOR_API bool TryGetString(StringHash name, std::string_view& value) const;
 
+		// Existing graphs keep optional features unless a pass explicitly disables one.
+		bool IsOptionEnabled(StringHash name) const
+		{
+			std::string_view value;
+			return !TryGetString(name, value) || value != "false";
+		}
+
 		// Fixed color-output names eligible for MSAA. The first is the primary
 		// attachment; its explicit Surface sample count governs the whole pass.
 		SAILOR_API virtual const TVector<StringHash>& GetMsaaOutputs() const
