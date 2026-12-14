@@ -3,6 +3,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using SkiaSharp;
+using Map = YamlDotNet.RepresentationModel.YamlMappingNode;
 
 namespace SailorEditor.Workspace;
 
@@ -13,9 +14,9 @@ internal sealed partial class WebGpuAssets
 
     int _textureBudget;
 
-    void ReadTextureBudget()
+    void ReadTextureBudget(Map profile)
     {
-        int MiB(string key, int fallback) => Get(_profile, key) is { } value ?
+        int MiB(string key, int fallback) => Get(profile, key) is { } value ?
             int.Parse(value.ToString(), System.Globalization.CultureInfo.InvariantCulture) : fallback;
         _textureBudget = MiB("textureStreamingBudgetMiB", 0);
         if (_textureBudget is < 0 or > 65536)

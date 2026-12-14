@@ -157,8 +157,10 @@ such models, even when the startup world has no instance. Geometry loads on
 first use. Generated HLOD meshes are packaged through their chunk manifests.
 The site cannot import an arbitrary glTF from outside the exported catalog.
 
-The build reads the selected preset in `ProjectSettings.yaml` under
-`graphics.presets`. Omitted graphics fields inherit the selected engine preset.
+The build packages `graphics.defaultQuality` and `graphics.presets` from
+`ProjectSettings.yaml`. Each camera can set `qualityPreset` to override the
+project default for its frame graph. Omitted fields inherit engine defaults
+for that quality. Cameras share the texture budget, MSAA setting and FPS cap.
 Set **Max Resolution** in the project's graphics preset to limit the main
 camera's 3D targets. For example, `maxResolution: { width: 1920, height: 1080 }`
 fits the scaled scene inside Full HD while preserving its aspect ratio.
@@ -193,7 +195,8 @@ Texture promotion and eviction update bindings without redrawing static shadows.
 2. [FrameGraphImporter](../../../Runtime/AssetRegistry/FrameGraph/FrameGraphImporter.cpp)
    reads the asset from its path in `Content` and instantiates it for the camera.
    `RHIFrameGraph::Build` creates nodes, connects named resources and applies
-   parameters. A change to the renderer or output size rebuilds the graph.
+   parameters. Changing the renderer, camera quality or output size rebuilds
+   the graph.
 3. The game publishes resident meshes through the engine scene and spatial
    index. The normal C++ scene snapshots, draw packets, lighting, animation
    and reflection captures feed `Prepare` and `Process`. The graph determines

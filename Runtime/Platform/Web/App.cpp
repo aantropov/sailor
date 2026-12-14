@@ -63,50 +63,56 @@ App* App::GetInstance()
 
 namespace
 {
-	Settings::GraphicsQualityProfile profile;
-	Settings::EGraphicsQuality activeQuality;
+	Settings::GraphicsSettings graphics;
 
-	Settings::EGraphicsQuality LoadGraphics(const YAML::Node& catalog)
+	void LoadGraphics(const YAML::Node& settings)
 	{
-		const auto quality = magic_enum::enum_cast<Settings::EGraphicsQuality>(catalog["quality"].Scalar());
-		if (!quality)
-		{
-			throw std::runtime_error("Unknown graphics quality preset.");
-		}
-
-		// Fill partial game presets from the same defaults as a desktop build,
-		// then apply the engine's scalar, contact-shadow and cascade checks.
+		using Quality = Settings::EGraphicsQuality;
 		using Preset = YAML::convert<Settings::GraphicsQualityProfile>;
-		profile = Settings::GraphicsSettings().GetProfile(*quality);
-		auto values = Preset::encode(profile);
-		// The shared decoder derives an omitted hysteresis from the texture budget.
-		values.remove("textureStreamingHysteresisMiB");
-		for (const auto& entry : catalog["graphics"])
+		graphics = Settings::GraphicsSettings{};
+		graphics.m_defaultQuality = settings["defaultQuality"].as<Quality>();
+		const auto presets = settings["presets"];
+		for (const auto quality : magic_enum::enum_values<Quality>())
 		{
-			const auto& name = entry.first.Scalar();
-			if (name != "runtimeGIProbes" && name != "maxGiProbeStatesPerSnapshot")
+			auto& profile = graphics.m_presets[static_cast<size_t>(quality)];
+			if (const auto overrides = presets[magic_enum::enum_name(quality)])
 			{
-				values[name] = entry.second;
+				// Fill partial presets from engine defaults. The shared decoder derives
+				// omitted hysteresis from the texture budget.
+				auto values = Preset::encode(profile);
+				values.remove("textureStreamingHysteresisMiB");
+				for (const auto& entry : overrides)
+				{
+					const auto& name = entry.first.Scalar();
+					if (name != "runtimeGIProbes" && name != "maxGiProbeStatesPerSnapshot")
+					{
+						values[name] = entry.second;
+					}
+				}
+				Preset::decode(values, profile);
+			}
+			profile.m_bEnableGlobalIllumination = false;
+			if (profile.m_shadowCascadeCount > 4u)
+			{
+				throw std::runtime_error("WebGPU supports up to four shadow cascades.");
 			}
 		}
-		Preset::decode(values, profile);
-		profile.m_bEnableGlobalIllumination = false;
-		if (profile.m_shadowCascadeCount > 4u)
-		{
-			throw std::runtime_error("WebGPU supports up to four shadow cascades.");
-		}
-		return *quality;
 	}
+}
+
+const Settings::GraphicsSettings& App::GetGraphicsSettings()
+{
+	return graphics;
 }
 
 Settings::EGraphicsQuality App::GetActiveGraphicsQuality()
 {
-	return activeQuality;
+	return graphics.m_defaultQuality;
 }
 
 const Settings::GraphicsQualityProfile& App::GetActiveGraphicsSettings()
 {
-	return profile;
+	return graphics.GetProfile(GetActiveGraphicsQuality());
 }
 
 const Workspace::WorkspaceContext& App::GetWorkspaceContext()
@@ -320,7 +326,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE int SailorStartPackage(const char* data, size_t 
 		{
 			throw std::runtime_error("Unsupported asset catalog version.");
 		}
-		activeQuality = LoadGraphics(manifest);
+		LoadGraphics(manifest["graphics"]);
 		App::Initialize();
 		Web::Package::Get().Prepare(Web::Json::parse(resources, resources + resourceLength));
 		App::GetMainWindow()->SetRenderArea({ width, height });
@@ -372,18 +378,24 @@ extern "C" EMSCRIPTEN_KEEPALIVE bool SailorInitRenderer(const uint8_t* data, siz
 	}
 }
 
-extern "C" EMSCRIPTEN_KEEPALIVE const float* SailorGraphics()
+extern "C" EMSCRIPTEN_KEEPALIVE uint32_t SailorFpsCap()
 {
-	const auto& c = profile.m_contactShadows;
-	static const float graphics[] = {
-		profile.m_resolutionFactor, float(profile.m_fpsCap), float(profile.m_msaaSamples), float(profile.m_skyResolution),
-		profile.m_cloudsResolutionMultiplier, float(profile.m_bCloudsDithering), float(profile.m_vegetationInstanceBudget),
-		float(profile.m_lodBias), c.m_strength, c.m_distance, c.m_rayLength, float(c.m_steps), c.m_thickness, c.m_bias,
-		float(profile.GetShadowCascadeResolution(0)), float(profile.GetShadowCascadeResolution(1)),
-		float(profile.GetShadowCascadeResolution(2)), float(profile.GetShadowCascadeResolution(3)),
-		float(profile.m_maxResolution.m_width), float(profile.m_maxResolution.m_height)
-	};
-	return graphics;
+	return App::GetActiveGraphicsSettings().m_fpsCap;
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE float SailorDisplayScale()
+{
+	if (world)
+	{
+		for (const auto& camera : world->GetECS<CameraECS>()->GetActiveCameras())
+		{
+			if (!camera.GetRenderTarget())
+			{
+				return App::GetGraphicsSettings().GetProfile(camera.ResolveQuality()).m_resolutionFactor;
+			}
+		}
+	}
+	return App::GetActiveGraphicsSettings().m_resolutionFactor;
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE const AudioTransforms* SailorTick(int time, int clientWidth, int clientHeight, bool warming)

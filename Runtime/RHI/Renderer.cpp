@@ -585,29 +585,8 @@ FrameGraphPtr Renderer::ResolveCameraGraph(WorldPtr world, const CameraData& cam
 		}
 	}
 
-	// Resolve quality
-	Settings::EGraphicsQuality resolvedQuality = Settings::EGraphicsQuality::Low;
-	Settings::GraphicsQualityProfile profile{};
-
-	Settings::EGraphicsQualitySelection requestedQuality = camera.GetQualityPreset();
-	if (requestedQuality == Settings::EGraphicsQualitySelection::ProjectDefault)
-	{
-		if (camera.GetEditorRole())
-		{
-			resolvedQuality = App::GetActiveGraphicsQuality();
-		}
-		else
-		{
-			resolvedQuality = App::GetGraphicsSettings().m_defaultQuality;
-		}
-	}
-	else
-	{
-		resolvedQuality = Settings::ResolveQualitySelection(requestedQuality, App::GetGraphicsSettings().m_defaultQuality);
-	}
-
-	profile = App::GetGraphicsSettings().GetProfile(resolvedQuality);
-
+	const auto resolvedQuality = camera.ResolveQuality();
+	const auto& profile = App::GetGraphicsSettings().GetProfile(resolvedQuality);
 	uint32_t actualMsaa = static_cast<uint32_t>(m_msaaSamples);
 
 	const float resolutionFactor = profile.GetResolutionFactor(outputExtent);
@@ -861,9 +840,7 @@ bool Renderer::PushFrame(const Sailor::FrameState& frame)
 		pass.m_output = outOutput;
 		pass.m_renderExtent = outExtent;
 
-		// Resolve quality from App project settings, not cached graph mutable state
-		const auto defaultTier = bIsEditorRole ? App::GetActiveGraphicsQuality() : App::GetGraphicsSettings().m_defaultQuality;
-		pass.m_quality = Settings::ResolveQualitySelection(cameraData.GetQualityPreset(), defaultTier);
+		pass.m_quality = cameraData.ResolveQuality();
 		pass.m_qualityProfile = App::GetGraphicsSettings().GetProfile(pass.m_quality);
 
 		// Copy sky parameters once from world LightingECS

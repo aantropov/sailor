@@ -8035,6 +8035,12 @@ namespace Sailor::Tests
 			camB->SetRendererConfig(blueId);
 			camB->SetRenderTarget(TexturePtr{});
 
+			Math::Transform activeTransform;
+			CameraData activeData;
+			Require(world->GetECS<CameraECS>()->TryGetActiveCamera(activeTransform, activeData) &&
+				!activeData.GetRenderTarget() && activeData.ResolveQuality() == Settings::EGraphicsQuality::High,
+				"Streaming must follow the display camera even when a render texture camera comes first");
+
 			const uint64_t presentBefore4 = driver.GetPresentedFrameCount();
 			tick();
 			tick();

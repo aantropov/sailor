@@ -80,6 +80,7 @@ namespace
 	{
 		RHIFrameGraphPtr graph;
 		FileId config;
+		Settings::EGraphicsQuality quality{};
 		glm::ivec2 size{};
 	};
 	Package package;
@@ -97,20 +98,21 @@ namespace
 		auto& cached = cameras[index];
 		const auto config = camera.GetRendererConfig();
 		const Settings::GraphicsExtent output{ uint32_t(size.x), uint32_t(size.y) };
-		const auto& profile = App::GetActiveGraphicsSettings();
+		const auto quality = camera.ResolveQuality();
+		const auto& profile = App::GetGraphicsSettings().GetProfile(quality);
 		const auto extent = profile.GetRenderExtent(output);
 		view->m_cameraRenderExtents[index] = glm::ivec2(extent.m_width, extent.m_height);
-		if (cached.graph && cached.size == size && cached.config == config)
+		if (cached.graph && cached.size == size && cached.config == config && cached.quality == quality)
 		{
 			return;
 		}
 		const auto uid = config ? config : App::GetSubmodule<AssetRegistry>()->GetOrLoadFile(FrameGraphImporter::GetRendererAssetPath());
 		FrameGraphPtr graph;
-		if (!App::GetSubmodule<FrameGraphImporter>()->Instantiate(uid, graph, output, App::GetActiveGraphicsQuality(), profile))
+		if (!App::GetSubmodule<FrameGraphImporter>()->Instantiate(uid, graph, output, quality, profile))
 		{
 			throw std::runtime_error("Cannot load camera renderer " + uid.ToString());
 		}
-		cached = { graph->GetRHI(), config, size };
+		cached = { graph->GetRHI(), config, quality, size };
 		++generation;
 	}
 

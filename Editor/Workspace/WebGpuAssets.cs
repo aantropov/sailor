@@ -53,7 +53,8 @@ internal sealed partial class WebGpuAssets(string output, string content, string
     bool _hasReflectionProbes;
     bool _shadows;
     string _quality = "High";
-    Map _profile = new();
+    Map _presets = new();
+    bool _cloudsDithering, _contactShadows;
 
     public static bool Export(string content, string engineContent, string scene, string output, string jobFile,
         Action<string> report, CancellationToken token, string? workspace = null)
@@ -71,8 +72,14 @@ internal sealed partial class WebGpuAssets(string output, string content, string
                 {
                     var graphics = Mapping(Read(path), "graphics");
                     exporter._quality = Text(graphics, "defaultQuality", "High");
-                    exporter._profile = Mapping(Mapping(graphics, "presets"), exporter._quality);
-                    exporter.ReadTextureBudget();
+                    exporter._presets = Mapping(graphics, "presets");
+                    // Camera presets share a single device and texture budget.
+                    exporter.ReadTextureBudget(Mapping(exporter._presets, exporter._quality));
+                    foreach (Map profile in exporter._presets.Children.Values)
+                    {
+                        exporter._cloudsDithering |= Bool(profile, "cloudsDithering");
+                        exporter._contactShadows |= Float(Mapping(profile, "contactShadows"), "strength", 0) > 0;
+                    }
                 }
             }
             exporter.Index(content);
@@ -247,7 +254,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         {
             { "version", "5" }, { "assets", _package }, { "shaders", shaders },
             { "landscapes", _landscapes }, { "audioOwners", _audioOwners },
-            { "quality", _quality }, { "graphics", _profile }
+            { "graphics", new Map { { "defaultQuality", _quality }, { "presets", _presets } } }
         });
 
         void Write(string file, Map document)
@@ -339,7 +346,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
                     break;
                 case "Sky":
                     _clouds ??= ReadTexture(FileIdAt("Textures/CloudsMap.png"));
-                    if (Bool(_profile, "cloudsDithering"))
+                    if (_cloudsDithering)
                     {
                         const string sampler = "g_ditherPatternSampler";
                         var dither = textures.GetValueOrDefault(sampler) ?? ReadTexture(FileIdAt("Textures/DitherPattern.png"));
@@ -441,7 +448,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
             {
                 AddProgram("sky" + pass, sky, pass);
             }
-            if (Bool(_profile, "cloudsDithering"))
+            if (_cloudsDithering)
             {
                 AddProgram("skyDither", sky, "CLOUDS", "DITHER");
             }
@@ -716,8 +723,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         bool masked = queue == "Masked";
         string[] depthDefines = masked ? [..skin, "MASKED"] : skin;
         string depthSuffix = (skinned ? "Skin" : "") + (masked ? "Masked" : "");
-        bool contact = Float(Mapping(_profile, "contactShadows"), "strength", 0) > 0;
-        if (contact && !_jobs.ContainsKey("linearize"))
+        if (_contactShadows && !_jobs.ContainsKey("linearize"))
         {
             AddProgram("linearize", Find("Shaders/LinearizeDepth.shader"));
         }

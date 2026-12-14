@@ -234,8 +234,8 @@ async function start() {
     run.signal.addEventListener("abort", () => device.destroy(), { once: true });
     device.lost.then(info => stop(new Error("WebGPU device lost. Reload the page. " + info.message)));
     listen(device, "uncapturederror", event => stop(event.error));
-    const maxDimension = device.limits.maxTextureDimension2D / Math.max(1, manifest.graphics.resolutionFactor);
     const resize = () => {
+        const maxDimension = device.limits.maxTextureDimension2D / Math.max(1, game._SailorDisplayScale());
         const scale = Math.min(devicePixelRatio, 2,
             maxDimension / Math.max(1, canvas.clientWidth, canvas.clientHeight));
         const width = Math.max(1, Math.round(canvas.clientWidth * scale));
@@ -276,7 +276,8 @@ async function start() {
     }
     await files.ready();
     const audio = prepareAudio(manifest.audio);
-    const interval = manifest.graphics.fpsCap > 0 ? 1000 / manifest.graphics.fpsCap : 0;
+    const fpsCap = game._SailorFpsCap();
+    const interval = fpsCap > 0 ? 1000 / fpsCap : 0;
     let previous, elapsed = 0, nextFrame = 0;
     listen(document, "visibilitychange", () => {
         previous = undefined;

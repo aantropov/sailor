@@ -185,7 +185,8 @@ public sealed class WebGpuBuildTests : IDisposable
         var world = ReadWorld();
         var catalog = ReadCatalog();
         Assert.Equal(new[] { "name", "prefabs" }, ((YamlMappingNode)world).Children.Keys.Select(key => key.ToString()).Order());
-        Assert.False(((YamlMappingNode)catalog["graphics"]).Children.ContainsKey("cacheSkyEnvironmentMaps"));
+        Assert.Empty(((YamlMappingNode)catalog["graphics"]["presets"]).Children);
+        Assert.Equal("High", catalog["graphics"]["defaultQuality"].ToString());
         Assert.True(game.GetProperty("sky").GetProperty("srgb").GetBoolean());
         Assert.True(game.GetProperty("sky").GetProperty("mips").GetBoolean());
         var frame = ((YamlSequenceNode)ReadRenderer()["frame"]).Children;
@@ -254,7 +255,7 @@ public sealed class WebGpuBuildTests : IDisposable
         var game = manifest.RootElement;
         Assert.False(game.TryGetProperty("textureBudgetMiB", out _));
         Assert.False(game.TryGetProperty("textureHysteresisMiB", out _));
-        var profile = (YamlMappingNode)ReadCatalog()["graphics"];
+        var profile = (YamlMappingNode)ReadCatalog()["graphics"]["presets"]["High"];
         Assert.Equal(budget.ToString(), profile["textureStreamingBudgetMiB"].ToString());
         Assert.False(profile.Children.ContainsKey("textureStreamingHysteresisMiB"));
         var levels = game.GetProperty("images").GetProperty(Guid.Parse(logo).ToString("N") + ".png");
@@ -311,11 +312,13 @@ public sealed class WebGpuBuildTests : IDisposable
         using var jobs = JsonDocument.Parse(File.ReadAllText(Jobs));
         Assert.Equal("Sky.shader CLOUDS DITHER", jobs.RootElement.GetProperty("skyDither").GetProperty("name").GetString());
         var catalog = ReadCatalog();
-        Assert.Equal("Low", catalog["quality"].ToString());
-        Assert.Equal("90", catalog["graphics"]["textureStreamingBudgetMiB"].ToString());
-        Assert.Equal("12", catalog["graphics"]["textureStreamingHysteresisMiB"].ToString());
-        Assert.Equal("true", catalog["graphics"]["cacheSkyEnvironmentMaps"].ToString());
-        Assert.Equal("2", catalog["graphics"]["shadowCascadeCount"].ToString());
+        Assert.Equal("Low", catalog["graphics"]["defaultQuality"].ToString());
+        var presets = catalog["graphics"]["presets"];
+        Assert.Equal("256", presets["High"]["textureStreamingBudgetMiB"].ToString());
+        Assert.Equal("90", presets["Low"]["textureStreamingBudgetMiB"].ToString());
+        Assert.Equal("12", presets["Low"]["textureStreamingHysteresisMiB"].ToString());
+        Assert.Equal("true", presets["Low"]["cacheSkyEnvironmentMaps"].ToString());
+        Assert.Equal("2", presets["Low"]["shadowCascadeCount"].ToString());
         Assert.False(File.Exists(Path.Combine(Output, "assets.bin")));
         var contents = game.GetProperty("files").EnumerateObject().Where(item => item.Value.ValueKind == JsonValueKind.String).ToDictionary(item => item.Name, item =>
             File.ReadAllBytes(Path.Combine(Output, item.Value.GetString()!)));

@@ -1,10 +1,17 @@
 #include "ECS/CameraECS.h"
+#include "Sailor.h"
 #include "ECS/TransformECS.h"
 #include "Engine/GameObject.h"
 #include "RHI/SceneView.h"
 
 using namespace Sailor;
 using namespace Sailor::Tasks;
+
+Settings::EGraphicsQuality CameraData::ResolveQuality() const
+{
+	const auto fallback = GetEditorRole() ? App::GetActiveGraphicsQuality() : App::GetGraphicsSettings().m_defaultQuality;
+	return Settings::ResolveQualitySelection(GetQualityPreset(), fallback);
+}
 
 void CameraECS::Tick(float deltaTime)
 {
@@ -65,10 +72,8 @@ void CameraECS::CopyCameraData(RHI::RHISceneViewPtr& outCameras)
 
 bool CameraECS::TryGetActiveCamera(Math::Transform& outCameraTransform, CameraData& outCameraData)
 {
-	// Issue #184: an active editor-role camera (independent viewport camera
-	// created by engine world infrastructure) wins over authored cameras so
-	// viewport focus/picking/navigation follow the editor view. Without one,
-	// behavior stays the historical first-active-camera selection.
+	// Follow the editor viewport or the first display camera. Offscreen-only
+	// worlds can still use their first active camera for streaming.
 	CameraData* pBest = nullptr;
 	for (auto& data : m_components)
 	{
@@ -83,19 +88,13 @@ bool CameraECS::TryGetActiveCamera(Math::Transform& outCameraTransform, CameraDa
 			continue;
 		}
 
-#if defined(SAILOR_WEBGPU)
-		if (data.GetRenderTarget())
-		{
-			continue;
-		}
-#endif
 		if (data.GetEditorRole())
 		{
 			pBest = &data;
 			break;
 		}
 
-		if (!pBest)
+		if (!pBest || (pBest->GetRenderTarget() && !data.GetRenderTarget()))
 		{
 			pBest = &data;
 		}

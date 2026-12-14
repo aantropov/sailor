@@ -106,6 +106,7 @@ function writeTarget(content, original, scenePath) {
     }
     second.components[0].overrideProperties.renderTarget = monitor;
     second.components[0].overrideProperties.rendererConfig = monitorRenderer;
+    second.components[0].overrideProperties.qualityPreset = "Medium";
     world.prefabs = [second, other, camera, box];
     writeFileSync(scenePath, stringify(world));
     return files;
@@ -117,7 +118,8 @@ function publishCamera(scene, original) {
     const files = writeTarget(content, original, scene);
     const settings = join(workspace, "ProjectSettings.yaml");
     const low = preset => writeFileSync(settings, stringify({
-        graphics: { defaultQuality: "Low", presets: { Low: { resolutionFactor: 1, ...preset } } }
+        graphics: { defaultQuality: "Low", presets: {
+            Low: { resolutionFactor: 1, ...preset }, Medium: { resolutionFactor: 0.75 } } }
     }));
     low({ skyResolution: 95 });
     publish("invalid-sky", /skyResolution/);
@@ -130,14 +132,13 @@ function publishCamera(scene, original) {
     assert.equal(models.length, 2);
     assert.equal(models[0].geometry, models[1].geometry);
     assert.notDeepEqual(models[0].materials, models[1].materials);
-    const { graphics: profile, assets } = parse(readFileSync(join(output, "assets.yaml"), "utf8"));
+    const { graphics: { presets: { Low: profile } }, assets } = parse(readFileSync(join(output, "assets.yaml"), "utf8"));
     const renderer = assets[monitorRenderer.toLowerCase()];
     assert.equal(renderer.type, "renderer");
     assert.equal(renderer.path, "Monitor.renderer");
     assert.equal(Number(profile.textureStreamingBudgetMiB), 32);
     assert.equal(profile.textureStreamingHysteresisMiB, undefined);
-    assert.deepEqual(graphics.cascades, [1024, 512]);
-    assert.equal(graphics.vegetationInstanceBudget, 2048);
+    assert.equal(graphics, undefined);
     rmSync(settings);
     writeFileSync(join(content, "Monitor.rendertexture"), stringify({ version: 1, width: 0, height: 128 }));
     publish("invalid-target", /width out of range/);
@@ -708,6 +709,7 @@ function observeGpu(channel) {
             window.sceneFormat = color.format;
             window.samples.opaque = color.sampleCount;
             window.sceneSize = [color.width, color.height];
+            (window.cameraSizes ??= new Set()).add(window.sceneSize.join("x"));
         }
         if (channel === 2 && window.framesUploaded === 1)
         {
@@ -841,8 +843,9 @@ async function verifyMipBudget(page, directory, address) {
         await pause.promise;
         await route.fulfill({ contentType: "image/png", body: Buffer.from(pixels.at(-1), "base64") });
     });
-    catalog.graphics.textureStreamingBudgetMiB = 2;
-    catalog.graphics.textureStreamingHysteresisMiB = 1;
+    const profile = catalog.graphics.presets[catalog.graphics.defaultQuality];
+    profile.textureStreamingBudgetMiB = 2;
+    profile.textureStreamingHysteresisMiB = 1;
     await page.route("**/assets.yaml", route => route.fulfill({ body: stringify(catalog) }));
     await page.route("**/game.json", route => route.fulfill({ json: game }));
     await page.setViewportSize({ width: 960, height: 540 });
@@ -864,7 +867,7 @@ async function verifyMipBudget(page, directory, address) {
     await page.keyboard.up("t");
     assert.equal(requested.filter(size => size === 512).length, 1);
     assert.ok((await page.evaluate(() => window.boundMips)).every(pair => Math.min(...pair) >= 64));
-    delete catalog.graphics.textureStreamingHysteresisMiB;
+    delete profile.textureStreamingHysteresisMiB;
     requested.length = 0;
     await page.reload();
     await page.waitForFunction(() => window.boundMips?.some(pair => pair.includes(512)));
@@ -872,7 +875,7 @@ async function verifyMipBudget(page, directory, address) {
     assert.equal(requested.filter(size => size === 512).length, 1);
     // A surface extending beyond the viewport still needs its full texture.
     game.draws[0].bounds.fill(12, 3);
-    catalog.graphics.textureStreamingBudgetMiB = 4;
+    profile.textureStreamingBudgetMiB = 4;
     await page.setViewportSize({ width: 192, height: 128 });
     await page.reload();
     await page.waitForFunction(() => window.boundMips?.some(pair => Math.min(...pair) === 512));
@@ -893,7 +896,7 @@ async function verifyMipBudget(page, directory, address) {
     console.log("Verified delayed mip previews, direct promotion, the 2 MiB budget with and without hysteresis, and full detail on a clipped surface.");
 }
 
-async function verify(browser, directory, channel) {
+async function verify(browser, directory, channel, expectedSizes) {
     const preview = spawn("dotnet", [cli, "--preview", directory], { stdio: ["ignore", "pipe", "inherit"] });
     const exit = once(preview, "exit");
     const page = await browser.newPage({ viewport: { width: 640, height: 360 }, deviceScaleFactor: channel === 0 ? 2 : 1 });
@@ -990,6 +993,10 @@ async function verify(browser, directory, channel) {
             assert.deepEqual(errors, []);
             console.log(browser.browserType().name(), "Jolt box reached the floor.");
             return;
+        }
+        if (expectedSizes)
+        {
+            assert.deepEqual(await page.evaluate(() => [...window.cameraSizes].sort()), expectedSizes);
         }
         const present = () => page.evaluate(() => new Promise(resolve =>
             requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
@@ -1132,7 +1139,8 @@ try
     const preset = { msaaSamples: 1, resolutionFactor: 1, maxResolution: { width: 960, height: 540 } };
     writeFileSync(settings, stringify({ graphics: { defaultQuality: "High", presets: { High: preset } } }));
     const red = publish("red");
-    assert.deepEqual(JSON.parse(readFileSync(join(red, "game.json"))).graphics.maxResolution, preset.maxResolution);
+    const catalog = parse(readFileSync(join(red, "assets.yaml"), "utf8"));
+    assert.deepEqual(catalog.graphics.presets.High.maxResolution, preset.maxResolution);
     rmSync(settings);
     // Displace the box away from the camera and mask it with a texture.
     // The front face must be 2.75 m away in both the depth and color passes.
@@ -1208,7 +1216,8 @@ try
         await verify(browser, blue, 2);
         await verify(browser, animated, "animation");
         await verify(browser, streamed, "stream");
-        await verify(browser, cameraSite, 1);
+        // The 256 x 128 monitor selects Medium. Only its 3D targets use the 0.75 scale.
+        await verify(browser, cameraSite, 1, ["192x96", "640x360"]);
         await verify(browser, probes, 1);
         await verify(browser, fallingBodies);
     }

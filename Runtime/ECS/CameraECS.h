@@ -47,6 +47,7 @@ namespace Sailor
 
 		SAILOR_API void SetQualityPreset(Settings::EGraphicsQualitySelection preset) { m_qualityPreset = preset; }
 		SAILOR_API Settings::EGraphicsQualitySelection GetQualityPreset() const { return m_qualityPreset; }
+		SAILOR_API Settings::EGraphicsQuality ResolveQuality() const;
 
 		// Transient engine-assigned classification. True only for the
 		// independent editor viewport camera created by engine world
