@@ -301,6 +301,7 @@ namespace Sailor
 
 		SAILOR_API void GetLightsInFrustum(const Math::Frustum& frustum,
 			const Math::Transform& cameraTransform,
+			bool bLocalShadows,
 			TVector<RHI::RHILightProxy>& outDirectionalLights,
 			TVector<RHI::RHILightProxy>& outSortedPointLights,
 			TVector<RHI::RHILightProxy>& outSortedSpotLights);

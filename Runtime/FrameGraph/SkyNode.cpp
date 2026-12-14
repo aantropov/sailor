@@ -832,10 +832,10 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 	}
 	commands->EndDebugRegion(commandList);
 
-	// A large sun elevation jump makes the published sky lighting visibly stale.
-	// Finish that capture immediately and keep ordinary updates spread across frames.
+	// A new graph has no previous lighting to show while the six faces are captured.
+	// Publish the first sky and large sun jumps at once, then spread ordinary updates across frames.
 	constexpr float ImmediateCaptureElevationDelta = 0.25f;
-	const bool bImmediateCapture = m_bEnvironmentReady &&
+	const bool bImmediateCapture = !m_bEnvironmentReady ||
 		glm::abs(m_skyParams.m_lightDirection.y - m_readyEnvironmentParams.m_lightDirection.y) >
 			ImmediateCaptureElevationDelta;
 	const bool bRestartStaleCapture = bImmediateCapture &&

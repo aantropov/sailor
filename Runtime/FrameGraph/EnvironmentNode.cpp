@@ -341,10 +341,19 @@ void EnvironmentNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 			return;
 		}
 
+		const bool firstEnvironment = !m_environmentUsesSky && !m_staticRawCubemap;
 		frameGraph->SetSampler("g_rawEnvCubemap"_h, rawEnvCubemap);
 		frameGraph->SetSampler("g_envCubemap"_h, envCubemap);
 		frameGraph->SetSampler("g_irradianceCubemap"_h, irradianceCubemap);
 		frameGraph->SetSampler("g_sheenEnvCubemap"_h, sheenEnvCubemap);
+		// A fresh graph prepared this view before it had any environment maps.
+		// Bind the first complete set before RenderScene, preserving the light grid.
+		if (firstEnvironment && sceneView.m_submissionContext && sceneView.m_rhiLightsData)
+		{
+			auto bindings = sceneView.m_rhiLightsData;
+			frameGraph->BindEnvironmentSamplers(bindings, sceneView);
+			bindings->RecalculateCompatibility();
+		}
 		m_environmentUsesSky = bUsesSky;
 		if (bUsesSky) m_environmentSkyParams = source.m_sky;
 		if (source.m_type != EEnvironmentSource::Sky)

@@ -442,6 +442,12 @@ function publishAnimated(scene) {
             layerTextures: ["D6731B68-EFC1-43F7-AD03-AF253166BAD2"]
         } }]
     });
+    const camera = world.prefabs[0];
+    const { fileId: alternate } = parse(readFileSync(join(engine, "Content/Web.renderer.asset"), "utf8"));
+    camera.gameObjects[0].components = [0, 1];
+    camera.components.push({ typename: "WebProbe::RendererSwitch", overrideProperties: {
+        instanceId: "C48DF5044E494DC79C24979D4527C314_" + camera.gameObjects[0].instanceId, alternate
+    } });
     writeFileSync(scene, stringify(world));
     writeFileSync(join(workspace, "ProjectSettings.yaml"), stringify({ graphics: { defaultQuality: "High", presets: {
         High: { msaaSamples: 4, cloudsDithering: true, cacheSkyEnvironmentMaps: true, shadowCascadeCount: 4, shadowCascadeResolutions: [1024,512,512,256] } } } }));
@@ -468,6 +474,10 @@ function publishAnimated(scene) {
     const site = publish("animated");
     const game = JSON.parse(readFileSync(join(site, "game.json"), "utf8"));
     const { files } = game;
+    const web = parse(files["Web.renderer"].text);
+    const effects = web.frame.filter(p => p.name === "PostProcess").map(p => p.tag);
+    assert.deepEqual(effects, ["HBAO", "HBAOVertical", "HBAOHorizontal", "SSLR", "SSLRReconstruct", "SSLRComposite", "Tonemapping"]);
+    assert.equal(web.frame.some(p => ["MotionBlur", "EyeAdaptation", "Bloom", "AtmosphericFog"].includes(p.name)), false);
     const source = game.meshes.findIndex(mesh => mesh.fileId === model.toLowerCase());
     const draw = game.draws.find(draw => draw.source === source);
     assert.equal(draw.vertexStride, 104);
@@ -1109,8 +1119,24 @@ async function verify(browser, directory, channel, expectedSizes) {
             assert.deepEqual(slots.slice(2, 5).sort((a, b) => a - b), [6, 12, 18]);
             assert.deepEqual([slots[0], slots[1], slots[5]], [0x7fffffff, 5, 0x7fffffff]);
             assert.deepEqual(await page.evaluate(() => [window.atlasPages, window.lastPage]), [2, 1]);
+            // The alternate preset keeps the directional cascades but drops all local shadow indices.
+            await page.evaluate(() => window.pipelines.clear());
+            await page.keyboard.down("t");
+            await page.waitForFunction(() => window.pipelines.has("SSLR.shader COMPOSITE") &&
+                window.pipelines.has("Tonemapping.shader AGX ENVIRONMENT_EXPOSURE") && window.shadowSlots.every(s => s === 0x7fffffff));
+            // A busy device may skip a browser callback. Observe a rendered frame with the key released.
+            await page.keyboard.up("t");
+            await page.evaluate(() => window.pipelines.clear());
+            await page.waitForFunction(() => window.pipelines.has("SSLR.shader COMPOSITE"));
+            assert.equal(await page.evaluate(() => window.pipelines.has("HBAO.shader") &&
+                window.shadowSlots.every(s => s === 0x7fffffff)), true);
+            await page.evaluate(() => window.pipelines.clear());
+            await page.keyboard.down("t");
+            await page.waitForFunction(() => window.shadowSlots[1] === 5 && window.pipelines.has("Particle.shader"));
+            await page.keyboard.up("t");
+            assert.equal(await page.evaluate(() => window.shadowSlots.filter(s => s !== 0x7fffffff).length), 4);
             assert.deepEqual(errors, []);
-            console.log(browser.browserType().name(), "Skinning, terrain, MSAA depth, light culling, four cascades, EVSM and two pages of local shadows.");
+            console.log(browser.browserType().name(), "Skinning, terrain, MSAA depth, light culling, four cascades, EVSM, two local shadow pages and live renderer switching.");
             return;
         }
         if (channel === undefined)

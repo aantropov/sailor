@@ -2338,6 +2338,7 @@ void main() { result.value = params.value; }
 			{ "CLOUDS", "DITHER" })));
 		RequireSkyUniformLayout(ReflectedShader(compileRuntimeFragment("Shaders/SunShafts.shader", {})));
 		compileRuntimeFragment("Shaders/Tonemapping.shader", { "AGX" });
+		compileRuntimeFragment("Shaders/Tonemapping.shader", { "AGX", "ENVIRONMENT_EXPOSURE" });
 		compileRuntimeFragment("Shaders/Tonemapping.shader", { "ACES" });
 		compileRuntimeFragment(
 			"Shaders/Tonemapping.shader",

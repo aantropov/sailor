@@ -205,6 +205,27 @@ keeps its lowest available mip even if this minimum exceeds the budget.
 Render targets, shadow atlases and reflection probes allocate separately.
 Texture promotion and eviction update bindings without redrawing static shadows.
 
+## Switch renderers in a game
+
+[Web.renderer](../../../Content/Web.renderer) is an optional camera preset.
+It uses screen-space local reflections (SSLR), strong horizon-based ambient
+occlusion (HBAO) and shadows from the selected directional light. The camera
+keeps its quality preset and cascade count. Point and spot lights still
+contribute lighting. The graph sets `LocalShadows: false` on `ShadowPrepass`
+to skip their shadow requests. Other graphs keep local shadows by default.
+
+The final AgX pass meters the upward diffuse environment with an EV100
+floor of zero. Camera movement cannot change the meter. There is no
+histogram, temporal eye adaptation, bloom, fog, motion blur or depth of field.
+
+Set a camera's `rendererConfig` to the asset's `FileId` to start with this
+graph. For a runtime switch, store the alternate `FileId` as a serialized
+property of the game component in the startup scene. The exporter includes
+both graphs and shares matching shader permutations. On a key press save
+`GetRendererConfig()`, call `SetRendererConfig(alternate)` and restore the
+saved ID on the next press. The [browser fixture](../../../Tests/Fixtures/WebGPU/Source/WorkspaceModule.cpp)
+exercises this with T. Games choose their own input binding.
+
 ## From a renderer asset to the canvas
 
 1. The exporter registers each referenced `.renderer` by `FileId`, including

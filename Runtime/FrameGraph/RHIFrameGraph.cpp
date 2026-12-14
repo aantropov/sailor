@@ -236,72 +236,11 @@ namespace
 				17u);
 #endif
 			CloneTextureBindings(lightsTemplate, resources->m_lightsBindings);
-			if (auto texture = owner->GetSampler("g_irradianceCubemap"_h))
-			{
-				driver->AddSamplerToShaderBindings(
-					resources->m_lightsBindings,
-					"g_irradianceCubemap"_h,
-					texture,
-					3u);
-			}
-			if (auto texture = owner->GetSampler("g_brdfSampler"_h))
-			{
-				driver->AddSamplerToShaderBindings(
-					resources->m_lightsBindings,
-					"g_brdfSampler"_h,
-					texture,
-					4u);
-			}
-			if (auto texture = owner->GetSampler("g_envCubemap"_h))
-			{
-				driver->AddSamplerToShaderBindings(
-					resources->m_lightsBindings,
-					"g_envCubemap"_h,
-					texture,
-					5u);
-			}
-			auto sheenEnvironment = owner->GetSampler("g_sheenEnvCubemap"_h);
-			if (!sheenEnvironment)
-			{
-				sheenEnvironment = owner->GetSampler("g_envCubemap"_h);
-			}
-			if (sheenEnvironment)
-			{
-				driver->AddSamplerToShaderBindings(
-					resources->m_lightsBindings,
-					"g_sheenEnvCubemap"_h,
-					sheenEnvironment,
-					19u);
-			}
+			owner->BindEnvironmentSamplers(resources->m_lightsBindings, snapshot);
 			// Probe captures and lightweight camera graphs can omit screen-space AO.
 			RHITexturePtr ao = owner->GetRenderTarget("g_AO"_h);
 			driver->AddSamplerToShaderBindings(resources->m_lightsBindings, "g_aoSampler"_h,
 				ao ? ao : driver->GetDefaultTexture(), 8u);
-			auto localEnvironment = owner->GetSampler("g_localEnvCubemap"_h);
-			if (!localEnvironment) localEnvironment = owner->GetSampler("g_envCubemap"_h);
-			if (localEnvironment)
-				driver->AddSamplerToShaderBindings(resources->m_lightsBindings, "g_localEnvCubemap"_h, localEnvironment, 21u);
-			auto localSheen = owner->GetSampler("g_localSheenEnvCubemap"_h);
-			if (!localSheen) localSheen = sheenEnvironment;
-			if (localSheen)
-			{
-				driver->AddSamplerToShaderBindings(
-					resources->m_lightsBindings,
-					"g_localSheenEnvCubemap"_h, localSheen, 22u);
-			}
-			auto reflectionFallback = owner->GetSampler("g_envCubemap"_h);
-			if (reflectionFallback)
-			{
-				TVector<RHITexturePtr> reflectionTextures;
-				reflectionTextures.Reserve(MaxReflectionTextures);
-				for (uint32_t index = 0u; index < MaxReflectionTextures; ++index)
-				{
-					auto texture = snapshot.m_reflections ? snapshot.m_reflections->m_textures[index] : RHITexturePtr{};
-					reflectionTextures.Add(texture ? texture : reflectionFallback);
-				}
-				driver->AddSamplerToShaderBindings(resources->m_lightsBindings,
-					"reflectionTextures"_h, reflectionTextures, 24u);
-			}
 			resources->m_lightsBindings->RecalculateCompatibility();
 			resources->m_lightsTemplate = lightsTemplate;
 			resources->m_sharedLightsStorage = sharedResources->m_lightsStorage;
@@ -396,6 +335,36 @@ void RHIFrameGraph::PublishGlobalIlluminationRenderStats(const RHIGlobalIllumina
 	m_globalIlluminationStatsLock.Lock();
 	m_globalIlluminationStats = stats;
 	m_globalIlluminationStatsLock.Unlock();
+}
+
+void RHIFrameGraph::BindEnvironmentSamplers(RHIShaderBindingSetPtr& bindings, const RHISceneViewSnapshot& snapshot) const
+{
+	auto& driver = Renderer::GetDriver();
+	auto bind = [&](StringHash name, uint32_t slot, RHITexturePtr fallback = {})
+	{
+		auto texture = GetSampler(name);
+		if (!texture) texture = std::move(fallback);
+		if (texture) driver->AddSamplerToShaderBindings(bindings, name, texture, slot);
+		return texture;
+	};
+
+	bind("g_irradianceCubemap"_h, 3u);
+	bind("g_brdfSampler"_h, 4u);
+	const auto environment = bind("g_envCubemap"_h, 5u);
+	const auto sheen = bind("g_sheenEnvCubemap"_h, 19u, environment);
+	bind("g_localEnvCubemap"_h, 21u, environment);
+	bind("g_localSheenEnvCubemap"_h, 22u, sheen);
+	if (environment)
+	{
+		TVector<RHITexturePtr> textures;
+		textures.Reserve(MaxReflectionTextures);
+		for (uint32_t index = 0u; index < MaxReflectionTextures; ++index)
+		{
+			auto texture = snapshot.m_reflections ? snapshot.m_reflections->m_textures[index] : RHITexturePtr{};
+			textures.Add(texture ? texture : environment);
+		}
+		driver->AddSamplerToShaderBindings(bindings, "reflectionTextures"_h, textures, 24u);
+	}
 }
 
 bool RHIFrameGraph::BindDisabledContactShadows(RHIShaderBindingSetPtr& bindings)
@@ -512,6 +481,13 @@ bool RHIFrameGraph::Build(const FrameGraphAsset& asset)
 			}
 		}
 
+		// Shadow requests are prepared per view before the graph is recorded.
+		if (name == "ShadowPrepass"_h)
+		{
+			std::string_view value;
+			m_bLocalShadowsEnabled = !pNewNode->TryGetString("LocalShadows"_h, value) || value != "false";
+		}
+
 		for (const auto& param : node.m_renderTargets)
 		{
 			const auto resourceName = StringHash::Runtime(*param.m_second);
@@ -554,6 +530,7 @@ void RHIFrameGraph::Clear()
 	m_values.Clear();
 	m_renderTargets.Clear();
 	m_bUsesCameraOutput = false;
+	m_bLocalShadowsEnabled = true;
 	m_surfaces.Clear();
 	m_msaaSources.Clear();
 	m_msaaSurfaces.Clear();

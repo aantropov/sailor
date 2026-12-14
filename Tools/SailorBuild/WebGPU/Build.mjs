@@ -169,7 +169,8 @@ try
     {
         if (job.inputs)
         {
-            checkBindings(programs[id], new Set(["frame", "previousFrame", "light", "data", "sailorLinear", "sailorRepeat", ...job.inputs]));
+            checkBindings(programs[id], new Set(["frame", "previousFrame", "light", "g_irradianceCubemap",
+                "data", "sailorLinear", "sailorRepeat", ...job.inputs]));
         }
     }
     if (programs.ui)

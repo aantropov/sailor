@@ -38,6 +38,7 @@ namespace Sailor::RHI
 		SAILOR_API TVector<FrameGraphNodePtr>& GetGraph() { return m_graph; }
 		SAILOR_API const TVector<FrameGraphNodePtr>& GetGraph() const { return m_graph; }
 		SAILOR_API bool HasPresentationIntent() const;
+		bool AreLocalShadowsEnabled() const { return m_bLocalShadowsEnabled; }
 
 		SAILOR_API void SetSampler(StringHash name, RHI::RHITexturePtr sampler);
 		SAILOR_API void SetRenderTarget(StringHash name, RHI::RHIRenderTargetPtr sampler);
@@ -58,6 +59,7 @@ namespace Sailor::RHI
 		SAILOR_API glm::ivec2 GetSceneRenderExtent();
 
 		// Full material shaders may also run in a depth-only or light-space pass.
+		void BindEnvironmentSamplers(RHIShaderBindingSetPtr& bindings, const RHISceneViewSnapshot& snapshot) const;
 		SAILOR_API bool BindDisabledContactShadows(RHIShaderBindingSetPtr& bindings);
 
 		// Linear depth is valid only for the depth attachment and view that produced it.
@@ -153,6 +155,7 @@ namespace Sailor::RHI
 		RHI::RHIMeshPtr m_postEffectPlane;
 
 		bool m_bUsesCameraOutput = false;
+		bool m_bLocalShadowsEnabled = true;
 		Settings::GraphicsExtent m_cameraOutputExtent{0u, 0u};
 		Settings::EGraphicsQuality m_cameraQuality = Settings::EGraphicsQuality::Medium;
 		Settings::GraphicsQualityProfile m_cameraQualityProfile{};

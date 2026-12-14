@@ -6,6 +6,7 @@
 #include "Settings/GraphicsSettings.h"
 #include "RHI/Mesh.h"
 #include "Components/AudioSourceComponent.h"
+#include "Components/CameraComponent.h"
 #include "Components/Component.h"
 #include "Components/MeshRendererComponent.h"
 #include "ECS/TransformECS.h"
@@ -19,6 +20,29 @@
 namespace WebProbe
 {
 	using namespace Sailor;
+
+	class RendererSwitch final : public Component
+	{
+		SAILOR_WORKSPACE_REFLECTABLE(RendererSwitch)
+
+	public:
+		FileId GetAlternate() const { return m_alternate; }
+		void SetAlternate(FileId value) { m_alternate = value; }
+
+		void Tick(float) override
+		{
+			if (GetWorld()->GetInput().IsKeyPressed('T'))
+			{
+				auto camera = GetOwner()->GetComponent<CameraComponent>();
+				const auto previous = camera->GetRendererConfig();
+				camera->SetRendererConfig(m_alternate);
+				m_alternate = previous;
+			}
+		}
+
+	private:
+		FileId m_alternate;
+	};
 
 	class Sound final : public Component
 	{
@@ -321,6 +345,9 @@ namespace WebProbe
 REFL_AUTO(type(WebProbe::Spinner, bases<Sailor::Component>))
 REFL_AUTO(type(WebProbe::Streaming, bases<Sailor::Component>))
 REFL_AUTO(type(WebProbe::Sound, bases<Sailor::Component>))
+REFL_AUTO(type(WebProbe::RendererSwitch, bases<Sailor::Component>),
+	func(GetAlternate, property("alternate")),
+	func(SetAlternate, property("alternate")))
 
 extern "C" SAILOR_WORKSPACE_MODULE_EXPORT const Sailor::Workspace::WorkspaceModuleApiV1*
 SAILOR_WORKSPACE_CALL SailorGetWorkspaceModuleApiV1() noexcept
@@ -331,7 +358,7 @@ SAILOR_WORKSPACE_CALL SailorGetWorkspaceModuleApiV1() noexcept
 	{
 		sizeof(WorkspaceModuleApiV1), WorkspaceModuleApiVersion, name, sizeof(name) - 1,
 		GetWorkspaceModuleAbiTagV1(), GetWorkspaceModuleAbiTagV1Length(),
-		&RegisterWorkspaceTypesV1<TWorkspaceTypeList<WebProbe::Spinner, WebProbe::Streaming, WebProbe::Sound>>
+		&RegisterWorkspaceTypesV1<TWorkspaceTypeList<WebProbe::Spinner, WebProbe::Streaming, WebProbe::Sound, WebProbe::RendererSwitch>>
 	};
 	return &api;
 }

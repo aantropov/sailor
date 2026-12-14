@@ -347,16 +347,23 @@ void LightingECS::EndPlay()
 
 void LightingECS::GetLightsInFrustum(const Math::Frustum& frustum,
 	const Math::Transform& cameraTransform,
+	bool bLocalShadows,
 	TVector<RHI::RHILightProxy>& outDirectionalLights,
 	TVector<RHI::RHILightProxy>& outSortedPointLights,
 	TVector<RHI::RHILightProxy>& outSortedSpotLights)
 {
 	SAILOR_PROFILE_FUNCTION();
 
-	// TODO: Cache lights that cast shadows separately to decrease algo complexity
-	const size_t numGpuLightSlots = GetGpuLightSlotsCount(m_components.Num());
+	// With directional shadows only, the shadow caster is already known.
+	const size_t slots = GetGpuLightSlotsCount(m_components.Num());
+	const size_t first = bLocalShadows ? 0u : m_shadows.m_directionalLightIndex;
+	if (first >= slots)
+	{
+		return;
+	}
+	const size_t end = bLocalShadows ? slots : first + 1u;
 	const auto& graphicsProfile = App::GetActiveGraphicsSettings();
-	for (size_t index = 0; index < numGpuLightSlots; index++)
+	for (size_t index = first; index < end; ++index)
 	{
 		auto& light = m_components[index];
 		if (light.m_shadowType != RHI::EShadowType::None && light.m_bIsActive &&

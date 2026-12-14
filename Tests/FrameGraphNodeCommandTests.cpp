@@ -3565,9 +3565,10 @@ frame:
 			const auto first = handoff(100);
 			onRender([&]()
 			{
-				for (uint32_t i = 0; i < 7; ++i) process(true, false);
+				process(true, false);
 				SkyParameters captured;
-				Require(sky->GetEnvironmentSkyParams(captured) && captured == first, "the first complete capture must keep its queued parameters");
+				Require(sky->GetEnvironmentSkyParams(captured) && captured == first,
+					"a new graph must capture all six sky faces in its first ready frame");
 				for (auto error : { VK_ERROR_OUT_OF_HOST_MEMORY, VK_ERROR_OUT_OF_DEVICE_MEMORY })
 				for (int stage = 0; stage < 3; ++stage)
 				{

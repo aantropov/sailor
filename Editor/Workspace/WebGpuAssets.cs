@@ -28,6 +28,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
     readonly Dictionary<string, Map> _shaders = [];
     readonly HashSet<string> _generatedDepth = [];
     readonly Dictionary<string, object> _jobs = [];
+    readonly HashSet<(string Shader, string Defines, string Inputs)> _screenPrograms = [];
     sealed record Asset(string Path, Map Metadata);
     sealed record Mesh(Guid FileId, int MeshIndex, string? File, long Bytes, int Lods, float Reduction);
     sealed record Draw(int Source, long VertexOffset, int VertexStride, long IndexOffset, int Count, int Slot,
@@ -278,9 +279,8 @@ internal sealed partial class WebGpuAssets(string output, string content, string
     }
 
     // Keep the graph at its virtual path. Resolve each camera by the same FileId as on desktop.
-    void IncludeRenderer(Map camera)
+    void IncludeRenderer(Guid? config)
     {
-        var config = Reference(camera, "rendererConfig");
         var id = config ?? FileIdAt("DefaultRenderer.renderer");
         if (_graphSamplers.ContainsKey(id))
         {
@@ -325,7 +325,6 @@ internal sealed partial class WebGpuAssets(string output, string content, string
                 case "MotionBlur":
                     string shader = options.GetValueOrDefault("shader", node == "MotionBlur" ? "Shaders/MotionBlur.shader" : "");
                     string[] defines = Defines(options);
-                    string program = "screen" + _jobs.Count;
                     foreach (var target in targets.Values)
                     {
                         if (!resources.Contains(target))
@@ -333,7 +332,12 @@ internal sealed partial class WebGpuAssets(string output, string content, string
                             throw new InvalidDataException($"Unresolved screen input {target} in {shader}.");
                         }
                     }
-                    AddShader(program, Find(shader), false, defines, targets.Keys.ToArray());
+                    // Share permutations across camera presets without skipping input validation.
+                    var inputs = targets.Keys.Order(StringComparer.Ordinal).ToArray();
+                    if (_screenPrograms.Add((shader, string.Join(' ', defines), string.Join(',', inputs))))
+                    {
+                        AddShader("screen" + _jobs.Count, Find(shader), false, defines, inputs);
+                    }
                     break;
                 case "ExperimentalParticles":
                     IncludeParticles(options);
@@ -483,8 +487,9 @@ internal sealed partial class WebGpuAssets(string output, string content, string
             case "Sailor::EditorComponent":
                 return false;
             case "Sailor::CameraComponent":
-                IncludeRenderer(properties);
-                if (Reference(properties, "rendererConfig") is { } renderer)
+                var config = Reference(properties, "rendererConfig");
+                IncludeRenderer(config);
+                if (config is { } renderer)
                 {
                     properties.Children["rendererConfig"] = renderer.ToString("B");
                 }
@@ -547,6 +552,16 @@ internal sealed partial class WebGpuAssets(string output, string content, string
                 }
                 return true;
             default:
+                // A script can switch a camera to a different renderer during play.
+                foreach (var value in properties.Children.Values)
+                {
+                    var fileId = value is Map reference ? Text(reference, "fileId") : (value as YamlScalarNode)?.Value;
+                    if (Guid.TryParse(fileId, out var id) && _assets.TryGetValue(id, out var asset) &&
+                        Text(asset.Metadata, "assetInfoType") == "Sailor::FrameGraphAssetInfo")
+                    {
+                        IncludeRenderer(id);
+                    }
+                }
                 return true;
         }
     }

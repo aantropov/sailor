@@ -219,13 +219,14 @@ void Web::Render(const Frame& frame)
 	uint32_t main = UINT32_MAX;
 	for (uint32_t i = 0; i < view->m_cameras.Num(); ++i)
 	{
-		const auto& camera = view->m_cameras[i];
+		auto& camera = view->m_cameras[i];
 		const auto target = camera.GetRenderTarget();
 		if (!target && main == UINT32_MAX)
 		{
 			main = i;
 		}
 		PrepareGraph(i, camera, target ? glm::ivec2(target->GetWidth(), target->GetHeight()) : size);
+		camera.SetLocalShadowsEnabled(cameras[i].graph->AreLocalShadowsEnabled());
 	}
 	if (main == UINT32_MAX)
 	{
@@ -249,6 +250,10 @@ void Web::Render(const Frame& frame)
 	view->m_reflections = probes->GetSnapshot();
 	const uint32_t firstCapture = view->m_cameras.Num();
 	auto captures = probes->Capture(view);
+	for (size_t i = firstCapture; i < view->m_cameras.Num(); ++i)
+	{
+		view->m_cameras[i].SetLocalShadowsEnabled(source->AreLocalShadowsEnabled());
+	}
 	view->m_firstShadowCamera = captures.IsEmpty() ? (main + 1) % firstCapture : firstCapture;
 	frame.world.GetECS<LightingECS>()->FillLightingData(view, 0);
 	view->PrepareSnapshots();

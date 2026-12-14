@@ -1103,6 +1103,7 @@ void Renderer::CaptureSceneView(FrameSubmission& submission, const Sailor::Frame
 		if (pass.m_cameraIndex < cameraCount)
 		{
 			rhiSceneView->m_cameraRenderExtents[pass.m_cameraIndex] = pass.m_renderExtent;
+			rhiSceneView->m_cameras[pass.m_cameraIndex].SetLocalShadowsEnabled(pass.m_frameGraph->AreLocalShadowsEnabled());
 		}
 	}
 
@@ -1141,6 +1142,10 @@ void Renderer::CaptureSceneView(FrameSubmission& submission, const Sailor::Frame
 	if (rhiSceneView->m_cameras.Num() > firstCaptureCamera)
 	{
 		rhiSceneView->m_firstShadowCamera = firstCaptureCamera;
+		for (size_t i = firstCaptureCamera; i < rhiSceneView->m_cameras.Num(); ++i)
+		{
+			rhiSceneView->m_cameras[i].SetLocalShadowsEnabled(submission.m_frameGraph->AreLocalShadowsEnabled());
+		}
 	}
 	const uint32_t shadowSlot = static_cast<uint32_t>(
 		(submission.m_submissionId - 1u) % m_submissionContexts.Num());

@@ -101,6 +101,7 @@ void LightingECS::FillLightingData(RHI::RHISceneViewPtr& sceneView, uint32_t sha
 
 		GetLightsInFrustum(frustum,
 			sceneView->m_cameraTransforms[i],
+			camera.AreLocalShadowsEnabled(),
 			m_shadows.m_directionalLightsScratch,
 			m_shadows.m_pointLightsScratch,
 			m_shadows.m_spotLightsScratch);
@@ -121,18 +122,6 @@ void LightingECS::FillLightingData(RHI::RHISceneViewPtr& sceneView, uint32_t sha
 				updateShadowMaps);
 			numCsmSnapshots = (std::max)(numCsmSnapshots, snapshotIndex);
 		}
-		PrepareLocalShadowPasses(sceneView,
-			m_shadows.m_spotLightsScratch,
-			m_shadows.m_pointLightsScratch,
-			sceneView->m_cameraTransforms[i],
-			camera,
-			viewportHeight,
-			flightSlot,
-			flightResources,
-			shadowIndices,
-			shadowAtlasTiles,
-			updateShadowMaps,
-			i >= sceneView->m_firstShadowCamera);
 		for (uint32_t cascadeIndex = 0u;
 			cascadeIndex < snapshotIndex - cameraCsmSnapshotStart &&
 				cameraCsmSnapshotStart + cascadeIndex < flightResources.m_csmSnapshots.Num();
@@ -140,6 +129,31 @@ void LightingECS::FillLightingData(RHI::RHISceneViewPtr& sceneView, uint32_t sha
 		{
 			shadowMatrices[cascadeIndex] =
 				flightResources.m_csmSnapshots[cameraCsmSnapshotStart + cascadeIndex].m_lightMatrix;
+		}
+		const bool hasLocalShadows = !m_shadows.m_spotLightsScratch.IsEmpty() || !m_shadows.m_pointLightsScratch.IsEmpty();
+		if (hasLocalShadows)
+		{
+			PrepareLocalShadowPasses(sceneView,
+				m_shadows.m_spotLightsScratch,
+				m_shadows.m_pointLightsScratch,
+				sceneView->m_cameraTransforms[i],
+				camera,
+				viewportHeight,
+				flightSlot,
+				flightResources,
+				shadowIndices,
+				shadowAtlasTiles,
+				updateShadowMaps,
+				i >= sceneView->m_firstShadowCamera);
+		}
+		if (m_shadows.m_bBindingsDirty)
+		{
+			PublishShadowMapBindings();
+		}
+		sceneView->m_rhiLightsDataPerCamera[i] = m_shadows.m_bindings;
+		if (!hasLocalShadows)
+		{
+			continue;
 		}
 		for (const auto& allocation : m_shadows.m_localAllocations)
 		{
@@ -171,11 +185,6 @@ void LightingECS::FillLightingData(RHI::RHISceneViewPtr& sceneView, uint32_t sha
 				shadowMatrices[slot] = flightSnapshots[face].m_lightMatrix;
 			}
 		}
-		if (m_shadows.m_bBindingsDirty)
-		{
-			PublishShadowMapBindings();
-		}
-		sceneView->m_rhiLightsDataPerCamera[i] = m_shadows.m_bindings;
 	}
 
 	if (flightResources.m_csmSnapshots.Num() > numCsmSnapshots)
