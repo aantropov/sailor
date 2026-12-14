@@ -1,4 +1,5 @@
 #include "ECS/LightingECS.h"
+#include "RHI/RenderQueue.h"
 #include "AssetRegistry/Material/MaterialImporter.h"
 #include "AssetRegistry/Texture/TextureImporter.h"
 #include "ECS/LightingECSInternal.h"
@@ -51,7 +52,7 @@ namespace
 					{
 						samplers.AddRange(group.m_materialTextureSamplers[i]);
 					}
-					else if (i < group.m_renderQueueTags.Num() && group.m_renderQueueTags[i] == "Masked"_h.GetHash() &&
+					else if (i < group.m_renderQueueTags.Num() && group.m_renderQueueTags[i] == RHI::RenderQueue::Masked &&
 						i < group.m_baseColorSamplers.Num() && group.m_baseColorSamplers[i])
 					{
 						samplers.Add(group.m_baseColorSamplers[i]);

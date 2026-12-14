@@ -1,4 +1,5 @@
 #include "MaterialImporter.h"
+#include "MaterialUniforms.h"
 #include "AssetRegistry/Texture/TextureImporter.h"
 #include "AssetRegistry/Shader/ShaderCompiler.h"
 #include "RHI/Material.h"
@@ -181,6 +182,7 @@ void Material::ClearSamplers()
 {
 	SAILOR_PROFILE_FUNCTION();
 	m_samplers.Clear();
+	m_bIsDirty = true;
 	AdvanceContentRevision();
 	AdvanceRenderMetadataRevision();
 }
@@ -189,6 +191,7 @@ void Material::ClearUniforms()
 {
 	m_uniformsVec4.Clear();
 	m_uniformsFloat.Clear();
+	m_bIsDirty = true;
 	AdvanceContentRevision();
 	AdvanceRenderMetadataRevision();
 }
@@ -260,4 +263,49 @@ void Material::SetUniform(StringHash name, glm::vec4 value)
 		m_renderMetadata.m_baseColorFactor = ResolveBaseColorFactor(*this);
 		if (currentBaseColorAlpha != m_renderMetadata.m_baseColorFactor.a) AdvanceRenderMetadataRevision();
 	}
+}
+
+void Material::UpdateRHIResourceAndUniforms()
+{
+	UpdateRHIResource();
+	CommitUniforms();
+}
+
+void Material::SynchronizeUniformValues(const Material& source)
+{
+	const float previousAlpha = m_renderMetadata.m_baseColorFactor.a;
+	const float previousCutoff = m_renderMetadata.m_alphaCutoff;
+	m_uniformsVec4 = source.m_uniformsVec4;
+	m_uniformsFloat = source.m_uniformsFloat;
+	m_renderMetadata.m_baseColorFactor = source.m_renderMetadata.m_baseColorFactor;
+	m_renderMetadata.m_alphaCutoff = source.m_renderMetadata.m_alphaCutoff;
+	if (previousAlpha != m_renderMetadata.m_baseColorFactor.a || previousCutoff != m_renderMetadata.m_alphaCutoff)
+		AdvanceRenderMetadataRevision();
+	m_bIsDirty = true;
+	AdvanceContentRevision();
+	CommitUniforms();
+}
+
+void Material::UpdateUniforms(RHI::RHICommandListPtr cmdList, RHI::RHIShaderBindingSetPtr bindings)
+{
+	if (!bindings)
+	{
+		return;
+	}
+	MaterialUniforms uniforms(std::move(bindings));
+	for (const auto& uniform : m_uniformsVec4)
+	{
+		uniforms.Set(uniform.m_first, uniform.m_second);
+	}
+	for (const auto& uniform : m_uniformsFloat)
+	{
+		uniforms.Set(uniform.m_first, uniform.m_second);
+	}
+	auto* textures = App::GetSubmodule<TextureImporter>();
+	for (const auto& sampler : m_samplers)
+	{
+		uniforms.SetSampler(sampler.m_first, sampler.m_second ?
+			static_cast<uint32_t>(textures->GetTextureIndex(sampler.m_second->GetFileId())) : 0u);
+	}
+	uniforms.Upload(cmdList);
 }

@@ -1,5 +1,6 @@
 #include "Platform/Web/Package.h"
 #include "Platform/Web/Assets.h"
+#include "AssetRegistry/Material/MaterialImporter.h"
 #include "AssetRegistry/Texture/TextureStreamingInternal.h"
 #include "RHI/Renderer.h"
 #include "RHI/Texture.h"
@@ -220,6 +221,14 @@ void Package::ImageReady(uint32_t id, uint32_t width, uint32_t height)
 	for (const auto& user : image.users)
 	{
 		driver->UpdateShaderBinding(user.m_first, user.m_second, image.texture);
+	}
+	auto waiting = std::move(image.waiting);
+	for (auto& material : waiting)
+	{
+		if (material && material->IsDirty())
+		{
+			material->UpdateRHIResourceAndUniforms();
+		}
 	}
 }
 

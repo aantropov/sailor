@@ -1,4 +1,5 @@
 #include "SceneView.h"
+#include "RHI/RenderQueue.h"
 #include "Core/StringHash.h"
 #include "ECS/CameraECS.h"
 #include "ECS/TransformECS.h"
@@ -74,8 +75,8 @@ void RHIMaterialMetadata::AppendTo(RHIInstancedMeshGroup& group, RHIMaterialPtr 
 void RHIMaterialMetadata::AppendShadowMesh(RHIShadowCasterProxy& caster, const RHIMeshPtr& mesh,
 	const glm::mat4& matrix, const RHIMaterialPtr& material, float maxCameraDistance) const
 {
-	const bool bMasked = m_renderQueueTag == "Masked"_h.GetHash();
-	if (m_renderQueueTag != "Opaque"_h.GetHash() && !bMasked) return;
+	const bool bMasked = m_renderQueueTag == RenderQueue::Masked;
+	if (m_renderQueueTag != RenderQueue::Opaque && !bMasked) return;
 
 	RHIShadowMeshProxy shadowMesh;
 	shadowMesh.m_mesh = mesh;
@@ -255,7 +256,6 @@ namespace
 		}
 		resource.m_mainRevision = mainRevision;
 
-		const size_t maskedQueue = "Masked"_h.GetHash();
 		size_t depthRevision = geometryRevision;
 		auto hashDepthMaterial = [&](const RHIMaterialPtr& material,
 			size_t renderQueue,
@@ -279,7 +279,7 @@ namespace
 				{
 					HashMaterialVersion(depthRevision, material);
 				}
-				if (renderQueue == maskedQueue)
+				if (renderQueue == RenderQueue::Masked)
 				{
 					HashCombine(
 						depthRevision,

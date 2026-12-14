@@ -86,8 +86,8 @@ namespace Sailor
 		void AdvanceContentRevision(bool bSurfaceChanged = true);
 		void AdvanceRenderMetadataRevision();
 		void UpdateRenderMetadata();
-		void ForcelyUpdateUniforms();
-		void UpdateUniforms(RHI::RHICommandListPtr cmdList);
+		void CommitUniforms();
+		void UpdateUniforms(RHI::RHICommandListPtr cmdList, RHI::RHIShaderBindingSetPtr bindings);
 
 		// Publishes initial CPU state; GPU readiness is checked separately.
 		std::atomic<bool> m_bIsInitialized{ false };

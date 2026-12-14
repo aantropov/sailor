@@ -1,4 +1,5 @@
 #include "ShadowPrepassNode.h"
+#include "RHI/RenderQueue.h"
 #include "Core/StringHash.h"
 #include "RHI/PackedDrawCommands.hpp"
 #include "RHI/MaterialPreparationCache.h"
@@ -324,8 +325,6 @@ void ShadowPrepassNode::BuildStableArenas(const RHISceneViewSnapshot& sceneView,
 	auto& viewResources = *resources.m_activeShadowViews[passIndex];
 	auto& payloadComplete = resources.m_shadowPayloadComplete[passIndex];
 	const uint64_t materialSubmissionId = sceneView.m_submissionContext->GetSubmissionId();
-	const size_t opaqueQueueTag = size_t("Opaque"_h.GetHash());
-	const size_t maskedQueueTag = size_t("Masked"_h.GetHash());
 	RHIPackedDrawSceneState sceneState{ sceneView.m_sceneVersions };
 	HashCombine(sceneState.m_configurationRevision, static_cast<uint32_t>(shadowPass.m_shadowType),
 		sceneView.m_submissionContext->GetMaterialRevision());
@@ -403,7 +402,7 @@ void ShadowPrepassNode::BuildStableArenas(const RHISceneViewSnapshot& sceneView,
 					const RHIMaterialPtr& customDepthMaterial,
 					const RHIMaterialVersionPtr& customDepthMaterialVersion, uint64_t stableKey)
 			{
-				if (renderQueueTag != opaqueQueueTag && renderQueueTag != maskedQueueTag)
+				if (renderQueueTag != RenderQueue::Opaque && renderQueueTag != RenderQueue::Masked)
 				{
 					return;
 				}
@@ -419,7 +418,7 @@ void ShadowPrepassNode::BuildStableArenas(const RHISceneViewSnapshot& sceneView,
 						RHIVertexDescription::DefaultBoneIdsBinding) &&
 					mesh->m_vertexDescription->HasAttribute(
 						RHIVertexDescription::DefaultBoneWeightsBinding);
-				const bool bMasked = renderQueueTag == maskedQueueTag;
+				const bool bMasked = renderQueueTag == RenderQueue::Masked;
 				auto depthMaterial = SelectShadowMaterial(
 					mesh->m_vertexDescription, shadowPass.m_shadowType, bSkinned, bMasked,
 					customDepthShader, customDepthMaterial, customDepthMaterialVersion, sceneView.m_frame);
@@ -536,8 +535,6 @@ void ShadowPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView
 	auto& viewResources = *resources.m_activeShadowViews[passIndex];
 	auto& payloadComplete = resources.m_shadowPayloadComplete[passIndex];
 	const uint64_t materialSubmissionId = sceneView.m_submissionContext->GetSubmissionId();
-	const size_t opaqueQueueTag = size_t("Opaque"_h.GetHash());
-	const size_t maskedQueueTag = size_t("Masked"_h.GetHash());
 	const Math::Frustum lightFrustum(shadowPass.m_lightMatrix);
 	for (const auto& proxy : shadowPass.m_meshList)
 	{
@@ -557,8 +554,8 @@ void ShadowPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView
 			const auto& mesh = sceneView.ResolveMesh(proxy, shadowMeshIndex);
 			if (!mesh)
 			{
-				if (shadowMesh.m_renderQueueTag == opaqueQueueTag ||
-					shadowMesh.m_renderQueueTag == maskedQueueTag)
+				if (shadowMesh.m_renderQueueTag == RenderQueue::Opaque ||
+					shadowMesh.m_renderQueueTag == RenderQueue::Masked)
 				{
 					payloadComplete[payloadIndex] = false;
 				}
@@ -567,7 +564,7 @@ void ShadowPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView
 			const glm::mat4 meshWorldMatrix = proxy.ResolveMeshWorldMatrix(shadowMesh);
 
 			const size_t renderQueueTag = shadowMesh.m_renderQueueTag;
-			if (renderQueueTag != opaqueQueueTag && renderQueueTag != maskedQueueTag)
+			if (renderQueueTag != RenderQueue::Opaque && renderQueueTag != RenderQueue::Masked)
 			{
 				continue;
 			}
@@ -598,7 +595,7 @@ void ShadowPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView
 					}
 				}
 			}
-			const bool bMasked = renderQueueTag == maskedQueueTag;
+			const bool bMasked = renderQueueTag == RenderQueue::Masked;
 			auto depthMaterial = SelectShadowMaterial(
 				mesh->m_vertexDescription, shadowPass.m_shadowType, bSkinned, bMasked,
 				shadowMesh.m_customDepthShader, shadowMesh.m_customDepthMaterial,
@@ -675,7 +672,7 @@ void ShadowPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView
 			{
 				const size_t renderQueueTag =
 					meshIndex < group.m_renderQueueTags.Num() ? group.m_renderQueueTags[meshIndex] : 0u;
-				if (renderQueueTag != opaqueQueueTag && renderQueueTag != maskedQueueTag)
+				if (renderQueueTag != RenderQueue::Opaque && renderQueueTag != RenderQueue::Masked)
 				{
 					continue;
 				}
@@ -692,7 +689,7 @@ void ShadowPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView
 						RHI::RHIVertexDescription::DefaultBoneIdsBinding) &&
 					sourceMesh->m_vertexDescription->HasAttribute(
 						RHI::RHIVertexDescription::DefaultBoneWeightsBinding);
-				const bool bMasked = renderQueueTag == maskedQueueTag;
+				const bool bMasked = renderQueueTag == RenderQueue::Masked;
 				ShaderSetPtr customDepthShader;
 				RHIMaterialPtr customDepthMaterial;
 				if (meshIndex < group.m_sourceMaterialShaders.Num() &&

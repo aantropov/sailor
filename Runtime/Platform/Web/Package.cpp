@@ -1,8 +1,10 @@
 #include "RHI/Cubemap.h"
+#include "RHI/RenderQueue.h"
 #include "Platform/Web/Package.h"
 #include "AssetRegistry/Shader/ShaderCompiler.h"
 #include "Platform/Web/Assets.h"
 #include "AssetRegistry/Material/MaterialImporter.h"
+#include "AssetRegistry/Material/MaterialUniforms.h"
 #include "ECS/StaticMeshRendererECS.h"
 #include "ECS/AnimationECS.h"
 #include "ECS/TransformECS.h"
@@ -68,6 +70,33 @@ namespace
 	}
 }
 
+void Package::BindSampler(Material& material, const ShaderLayoutBinding& field, uint32_t slot, TexturePtr target)
+{
+	auto bindings = material.rhi->GetBindings();
+	auto& driver = Renderer::GetDriver();
+	auto texture = driver->GetDefaultTexture();
+	if (slot && slot <= m_images.Num() && !m_images[slot - 1].levels.IsEmpty())
+	{
+		auto& image = m_images[slot - 1];
+		if (image.texture)
+		{
+			texture = image.texture;
+		}
+		image.users.Add({ bindings, field.m_name });
+		material.metadata.m_textureSamplers.Add(slot);
+	}
+	else if (target)
+	{
+		texture = target->GetRHI();
+		material.targets.Add(std::move(target));
+	}
+	if (field.m_name == "baseColorSampler"_h || field.m_name == "albedoSampler"_h)
+	{
+		material.metadata.m_baseColorSampler = slot;
+	}
+	driver->AddSamplerToShaderBindings(bindings, field.m_name, texture, field.m_binding);
+}
+
 void Package::LoadMaterial(const Json& entry, const Json& catalog)
 {
 	auto& driver = Renderer::GetDriver();
@@ -80,7 +109,7 @@ void Package::LoadMaterial(const Json& entry, const Json& catalog)
 		throw std::runtime_error("Missing material " + id);
 	}
 	const auto state = source ? source->GetRenderState() : RenderState(true, true, 0, false,
-		ECullMode::Back, EBlendMode::None, EFillMode::Fill, "Opaque"_h.GetHash());
+		ECullMode::Back, EBlendMode::None, EFillMode::Fill, RenderQueue::Opaque);
 	auto description = entry.at("skinned").get<bool>() ? driver->GetOrAddVertexDescription<VertexP3N3T3B3UV2C4I4W4>() :
 		driver->GetOrAddVertexDescription<VertexP3N3T3B3UV2C4>();
 	Material material;
@@ -88,15 +117,61 @@ void Package::LoadMaterial(const Json& entry, const Json& catalog)
 	auto bindings = material.rhi->GetBindings();
 	const auto layout = bindings->GetLayoutBindings();
 	const auto defaults = App::GetSubmodule<ShaderCompiler>()->LoadShaderAsset(shader->GetFileId());
-	TMap<StringHash, glm::vec4> uniforms;
+	auto& metadata = material.metadata;
+	metadata.m_renderQueueTag = state.GetTag();
+	metadata.m_shader = shader;
+	// WebGPU resolves the shadow permutation through its source material.
+	metadata.m_bRequiresCustomDepthShader = true;
+	MaterialUniforms uniforms(bindings);
 	auto apply = [&](const auto& values)
 	{
 		for (const auto& value : values)
 		{
-			const std::string_view name = value.m_first;
-			uniforms[StringHash::Runtime(name.substr(name.rfind('.') + 1))] = glm::vec4(*value.m_second);
+			const auto name = StringHash::Runtime(value.m_first);
+			uniforms.Set(name, *value.m_second);
+			if (name == "material.baseColorFactor"_h || name == "material.albedo"_h)
+			{
+				metadata.m_baseColorFactor = glm::vec4(*value.m_second);
+			}
+			if (name == "material.alphaCutoff"_h)
+			{
+				metadata.m_alphaCutoff = glm::vec4(*value.m_second).x;
+			}
 		}
 	};
+	const auto& textures = entry.at("textures");
+	auto* importer = App::GetSubmodule<TextureImporter>();
+	for (const auto& field : layout)
+	{
+		if (field.m_type == EShaderBindingType::CombinedImageSampler)
+		{
+			TexturePtr target;
+			uint32_t slot = 0;
+			if (auto found = textures.find(field.m_name.ToString()); found != textures.end())
+			{
+				if (found->at("target").get<bool>())
+				{
+					const FileId uid(Text(*found, "fileId"));
+					target = App::GetSubmodule<AssetRegistry>()->LoadAssetFromFile<Texture>(uid);
+					if (!target || !target->GetRHI())
+					{
+						throw std::runtime_error("Missing render texture " + uid.ToString());
+					}
+					slot = static_cast<uint32_t>(importer->GetTextureIndex(uid));
+				}
+				else
+				{
+					const auto image = RegisterImage(*found, catalog, false);
+					slot = m_images[image].state.m_slot;
+				}
+			}
+			BindSampler(material, field, slot, std::move(target));
+		}
+		else if (field.m_type == EShaderBindingType::StorageBuffer || field.m_type == EShaderBindingType::UniformBuffer)
+		{
+			driver->AddBufferToShaderBindings(bindings, field.m_name, field.m_paddedSize, field.m_binding, field.m_type);
+		}
+	}
 	apply(defaults->GetDefaultUniformsFloat());
 	apply(defaults->GetDefaultUniformsVec4());
 	if (source)
@@ -104,81 +179,77 @@ void Package::LoadMaterial(const Json& entry, const Json& catalog)
 		apply(source->GetUniformsFloat());
 		apply(source->GetUniformsVec4());
 	}
-	const auto& textures = entry.at("textures");
-	material.hasBaseColor = textures.contains("baseColorSampler");
+	for (const auto& [name, image] : textures.items())
+	{
+		const auto slot = importer->GetTextureIndex(FileId(Text(image, "fileId")));
+		uniforms.SetSampler(StringHash::Runtime(name), static_cast<uint32_t>(slot));
+	}
+	uniforms.Upload();
+	bindings->RecalculateCompatibility();
+	const auto index = static_cast<uint32_t>(m_materials.Num());
+	m_materials.Add(std::move(material));
+	if (!id.empty())
+	{
+		const FileId uid(id);
+		m_materialsById[uid].Add(index);
+		if (auto loaded = App::GetSubmodule<MaterialImporter>()->GetLoadedMaterial(uid))
+		{
+			loaded->UpdateRHIResource();
+		}
+	}
+}
+
+void Package::RefreshMaterial(uint32_t index, const Sailor::Material& source)
+{
+	auto& material = m_materials[index];
+	auto& metadata = material.metadata;
+	const auto& next = source.GetRenderMetadata();
+	if (material.revision == source.GetRenderMetadataRevision() && metadata.m_baseColorFactor == next.m_baseColorFactor)
+	{
+		return;
+	}
+	material.revision = source.GetRenderMetadataRevision();
+	const auto oldBaseColor = metadata.m_baseColorSampler;
+	auto previous = std::move(metadata.m_textureSamplers);
+	auto bindings = material.rhi->GetBindings();
+	for (const auto slot : previous)
+	{
+		m_images[slot - 1].users.RemoveAll([&](const auto& user) { return user.m_first == bindings; });
+	}
+	material.targets.Clear(false);
+	auto* importer = App::GetSubmodule<TextureImporter>();
+	const auto layout = bindings->GetLayoutBindings();
 	for (const auto& field : layout)
 	{
 		if (field.m_type == EShaderBindingType::CombinedImageSampler)
 		{
-			auto texture = driver->GetDefaultTexture();
-			auto found = textures.find(field.m_name.ToString());
-			if (found != textures.end())
-			{
-				if (found->at("target").get<bool>())
-				{
-					const FileId id(Text(*found, "fileId"));
-					auto target = App::GetSubmodule<AssetRegistry>()->LoadAssetFromFile<Texture>(id);
-					if (!target || !target->GetRHI())
-					{
-						throw std::runtime_error("Missing render texture " + id.ToString());
-					}
-					texture = target->GetRHI();
-					material.targets.Add(std::move(target));
-				}
-				else
-				{
-					const auto id = RegisterImage(*found, catalog, false);
-					material.slots.Add(m_images[id].state.m_slot);
-					m_images[id].users.Add({ bindings, field.m_name });
-				}
-			}
-			driver->AddSamplerToShaderBindings(bindings, field.m_name, texture, field.m_binding);
-		}
-		else if (field.m_type == EShaderBindingType::StorageBuffer || field.m_type == EShaderBindingType::UniformBuffer)
-		{
-			TVector<uint8_t> bytes;
-			bytes.Resize(field.m_paddedSize);
-			memset(bytes.GetData(), 0, bytes.Num());
-			for (const auto& member : field.m_members)
-			{
-				if (member.m_type == EShaderBindingMemberType::Int && textures.contains(member.m_name.ToString()))
-				{
-					// Material-local texture slots still use zero as "no texture" in GLSL.
-					const uint32_t present = 1;
-					memcpy(bytes.GetData() + member.m_absoluteOffset, &present, sizeof(present));
-					continue;
-				}
-				const glm::vec4* value = nullptr;
-				if (!uniforms.Find(member.m_name, value))
-				{
-					continue;
-				}
-				for (size_t i = 0; i < 4 && i < member.m_size / 4; ++i)
-				{
-					const auto number = (*value)[i];
-					const auto word = member.m_type == EShaderBindingMemberType::Int ?
-						uint32_t(number) : std::bit_cast<uint32_t>(number);
-					memcpy(bytes.GetData() + member.m_absoluteOffset + i * 4, &word, 4);
-					if (member.m_name == "baseColorFactor"_h && i < 4)
-					{
-						material.color[i] = number;
-					}
-					if (member.m_name == "alphaCutoff"_h)
-					{
-						material.cutoff = number;
-					}
-				}
-			}
-			driver->AddBufferToShaderBindings(bindings, field.m_name, bytes.Num(), field.m_binding, field.m_type);
-			driver->UpdateShaderBinding_Immediate(bindings, field.m_name, bytes.GetData(), bytes.Num());
+			const TexturePtr* sampler = nullptr;
+			const bool found = source.GetSamplers().Find(field.m_name, sampler) && *sampler;
+			const auto slot = found ? static_cast<uint32_t>(importer->GetTextureIndex((*sampler)->GetFileId())) : 0u;
+			BindSampler(material, field, slot, found ? *sampler : TexturePtr{});
 		}
 	}
-	bindings->RecalculateCompatibility();
-	if (!id.empty())
+	if (metadata.m_baseColorFactor == next.m_baseColorFactor && metadata.m_alphaCutoff == next.m_alphaCutoff &&
+		metadata.m_baseColorSampler == oldBaseColor && metadata.m_textureSamplers == previous)
 	{
-		AssetRegistry::Source::Get().RegisterMaterial(FileId(id), material.rhi);
+		return;
 	}
-	m_materials.Add(std::move(material));
+	metadata.m_baseColorFactor = next.m_baseColorFactor;
+	metadata.m_alphaCutoff = next.m_alphaCutoff;
+	for (auto& model : m_models)
+	{
+		if (model.materials.Contains(index))
+		{
+			model.topology.Clear();
+		}
+	}
+	for (auto& item : m_active)
+	{
+		if (item.source < m_models.Num() && !m_models[item.source].topology)
+		{
+			item.overrideLods.Clear();
+		}
+	}
 }
 
 RHIMeshPtr& Package::Draw::GetMesh()
@@ -258,35 +329,11 @@ void Package::Bind(Model& model, const TerrainMesh* terrain)
 	{
 		const auto& base = draws[i].mesh;
 		const auto& material = m_materials[model.materials[i]];
-		const auto tag = material.rhi->GetRenderState().GetTag();
+		const glm::mat4 transform(1.0f);
 		proxy.m_meshes.Add(base);
-		proxy.m_meshModelMatrices.Add(glm::mat4(1.0f));
-		proxy.m_overrideMaterials.Add(material.rhi);
-		proxy.m_renderQueueTags.Add(tag);
-		proxy.m_baseColorFactors.Add(material.color);
-		proxy.m_alphaCutoffs.Add(material.cutoff);
-		const auto sampler = material.hasBaseColor ? 1u : 0u;
-		proxy.m_baseColorSamplers.Add(sampler);
-		if (m_streaming)
-		{
-			proxy.m_materialTextureSamplers.Add(material.slots);
-		}
-		if (tag != size_t("Transparent"_h.GetHash()))
-		{
-			RHIShadowMeshProxy caster;
-			caster.m_mesh = base;
-			caster.m_renderQueueTag = tag;
-			caster.m_baseColorFactor = material.color;
-			caster.m_alphaCutoff = material.cutoff;
-			caster.m_baseColorSampler = sampler;
-			if (m_streaming)
-			{
-				caster.m_materialTextureSamplers = material.slots;
-			}
-			caster.m_customDepthMaterial = material.rhi;
-			caster.m_customDepthShader = material.rhi->GetSourceShader();
-			shadow->m_meshes.Add(std::move(caster));
-		}
+		proxy.m_meshModelMatrices.Add(transform);
+		material.metadata.AppendTo(proxy, material.rhi);
+		material.metadata.AppendShadowMesh(*shadow, base, transform, material.rhi);
 	}
 	if (!shadow->m_meshes.IsEmpty())
 	{
@@ -419,7 +466,7 @@ void Package::Load(const uint8_t* geometry, size_t length, const uint8_t* noise,
 	}
 	for (const auto& material : manifest.at("terrainMaterials"))
 	{
-		for (const auto slot : m_materials[material.get<size_t>()].slots)
+		for (const auto slot : m_materials[material.get<size_t>()].metadata.m_textureSamplers)
 		{
 			RequestImage(slot);
 		}
@@ -571,7 +618,7 @@ bool Package::Request(uint32_t source)
 	}
 	for (const auto material : model.materials)
 	{
-		for (const uint32_t slot : m_materials[material].slots)
+		for (const uint32_t slot : m_materials[material].metadata.m_textureSamplers)
 		{
 			ready &= RequestImage(slot);
 		}

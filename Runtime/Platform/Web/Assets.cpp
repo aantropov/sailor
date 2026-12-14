@@ -220,39 +220,67 @@ size_t TextureImporter::GetTextureIndex(FileId uid)
 	return AssetRegistry::Source::Get().m_entries.Find(uid, entry) ? entry->sampler : 0u;
 }
 
-namespace
+// Prefabs can own a material before the device exists. Register each cooked
+// permutation on that same object, including after an unload and a later reload.
+void Material::UpdateRHIResource()
 {
-	class PackagedMaterial final : public Material
+	auto& package = Package::Get();
+	const TVector<uint32_t>* indices = nullptr;
+	if (!package.m_materialsById.Find(GetFileId(), indices))
 	{
-	public:
-		using Material::Material;
-
-		void Publish(const RHI::RHIMaterialPtr& material)
+		return;
+	}
+	for (auto index : *indices)
+	{
+		auto& variant = package.m_materials[index];
+		const auto& material = variant.rhi;
+		const auto bits = material->GetVertexDescription()->GetVertexAttributeBits();
+		if (!m_rhiMaterials.ContainsKey(bits))
 		{
-			const auto bits = material->GetVertexDescription()->GetVertexAttributeBits();
 			m_rhiMaterials.Insert(bits, material);
-			if (!m_shader)
-			{
-				m_shader = material->GetSourceShader();
-				m_renderState = material->GetRenderState();
-				m_commonShaderBindings = material->GetBindings();
-				AdvanceContentRevision();
-				AdvanceRenderMetadataRevision();
-				m_bIsInitialized.store(true, std::memory_order_release);
-			}
+			variant.revision = 0;
 		}
-	};
+		if (!m_commonShaderBindings)
+		{
+			m_shader = material->GetSourceShader();
+			m_renderState = material->GetRenderState();
+			m_commonShaderBindings = material->GetBindings();
+			AdvanceContentRevision();
+			AdvanceRenderMetadataRevision();
+			m_bIsInitialized.store(true, std::memory_order_release);
+		}
+	}
 }
 
-// Prefabs can acquire a material before the graphics device exists. Publish
-// the same cooked permutations to current owners and to later reloads.
-void AssetRegistry::Source::RegisterMaterial(FileId uid, const RHI::RHIMaterialPtr& material)
+void Material::CommitUniforms()
 {
-	m_materials[uid].Add(material);
-	if (auto loaded = m_entries[uid].cached.DynamicCast<PackagedMaterial>())
+	auto& package = Package::Get();
+	if (!m_commonShaderBindings)
 	{
-		loaded->Publish(material);
+		return;
 	}
+	// Keep the published material intact until every replacement has its first mip.
+	for (const auto& sampler : m_samplers)
+	{
+		if (sampler.m_second && !sampler.m_second->IsReady())
+		{
+			const auto slot = static_cast<uint32_t>(App::GetSubmodule<TextureImporter>()->GetTextureIndex(sampler.m_second->GetFileId()));
+			if (!slot || slot > package.m_images.Num() || package.m_images[slot - 1].levels.IsEmpty())
+			{
+				throw std::runtime_error("Missing packaged sampler " + sampler.m_first.ToString());
+			}
+			package.m_images[slot - 1].waiting.AddUnique(App::GetSubmodule<MaterialImporter>()->GetLoadedMaterial(GetFileId()));
+			package.RequestImage(slot);
+			m_bIsDirty = true;
+			return;
+		}
+	}
+	for (auto index : package.m_materialsById[GetFileId()])
+	{
+		UpdateUniforms({}, package.m_materials[index].rhi->GetBindings());
+		package.RefreshMaterial(index, *this);
+	}
+	m_bIsDirty = false;
 }
 
 RHI::RHIMaterialPtr Material::GetOrAddRHI(RHI::RHIVertexDescriptionPtr description)
@@ -429,7 +457,7 @@ Tasks::TaskPtr<MaterialPtr> MaterialImporter::LoadMaterial(FileId uid, MaterialP
 		{
 			throw std::runtime_error("Missing material " + uid.ToString());
 		}
-		auto material = TObjectPtr<PackagedMaterial>::Make(allocator, uid);
+		auto material = MaterialPtr::Make(allocator, uid);
 		material->ApplyProperties(*asset);
 		for (const auto& sampler : LoadSamplers(*asset))
 		{
@@ -439,14 +467,7 @@ Tasks::TaskPtr<MaterialPtr> MaterialImporter::LoadMaterial(FileId uid, MaterialP
 			}
 			material->m_samplers.Insert(StringHash::Runtime(sampler.m_first), sampler.m_second->GetResult());
 		}
-		const TVector<RHI::RHIMaterialPtr>* variants = nullptr;
-		if (source.m_materials.Find(uid, variants))
-		{
-			for (const auto& variant : *variants)
-			{
-				material->Publish(variant);
-			}
-		}
+		material->UpdateRHIResource();
 		return material;
 	});
 }

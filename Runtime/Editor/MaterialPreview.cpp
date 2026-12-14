@@ -1,4 +1,5 @@
 #include "Platform/FileSystem.h"
+#include "RHI/RenderQueue.h"
 #include "MaterialPreview.h"
 #include "AssetRegistry/AssetRegistry.h"
 #include "AssetRegistry/Material/MaterialImporter.h"
@@ -505,7 +506,7 @@ namespace
 					MaterialAsset::Data data;
 					data.m_shader = shaderInfo->GetFileId();
 					data.m_renderState = RenderState(true, true, 0, false, ECullMode::Back, EBlendMode::None,
-						EFillMode::Fill, "Opaque"_h.GetHash(), true);
+						EFillMode::Fill, RenderQueue::Opaque, true);
 					data.m_uniformsVec4 = shader->GetDefaultUniformsVec4();
 					data.m_uniformsFloat = shader->GetDefaultUniformsFloat();
 					data.m_uniformsVec4["material.baseColorFactor"] = glm::vec4(0.65f, 0.65f, 0.65f, 1);
@@ -562,7 +563,7 @@ namespace
 			const auto tag = material->GetRenderState().GetTag();
 			auto shader = App::GetSubmodule<ShaderCompiler>()->LoadShaderAsset(material->GetShader()->GetFileId());
 			if (!shader || shader->GetGlslVertexCode().empty() || shader->GetGlslFragmentCode().empty() ||
-				(tag != "Opaque"_h.GetHash() && tag != "Masked"_h.GetHash() && tag != "Transparent"_h.GetHash()))
+				(tag != RenderQueue::Opaque && tag != RenderQueue::Masked && tag != RenderQueue::Transparent))
 			{
 				diagnostic = "A model material does not provide a supported surface shader and render queue.";
 				return false;

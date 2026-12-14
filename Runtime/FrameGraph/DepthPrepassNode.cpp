@@ -1,4 +1,5 @@
 #include "DepthPrepassNode.h"
+#include "RHI/RenderQueue.h"
 #include "Core/StringHash.h"
 #include "RHI/SceneView.h"
 #include "RHI/Renderer.h"
@@ -34,7 +35,7 @@ namespace
 		{
 			data.m_materialInstance = materialInstance;
 		}
-		else if (sourceState.GetTag() == size_t("Masked"_h.GetHash()))
+		else if (sourceState.GetTag() == RenderQueue::Masked)
 		{
 			data.m_materialInstance = baseColorSampler;
 			const float effectiveAlphaCutoff = baseColorAlpha > 0.000001f ? alphaCutoff / baseColorAlpha : 2.0f;
@@ -78,7 +79,7 @@ RHI::RHIMaterialPtr DepthPrepassNode::GetOrAddDepthMaterial(
 	{
 		return source;
 	}
-	const bool bMasked = state.GetTag() == size_t("Masked"_h.GetHash());
+	const bool bMasked = state.GetTag() == RenderQueue::Masked;
 	const auto cullMode = state.GetCullMode();
 	auto& materials = bMasked ?
 		(bSkinned ? m_skinnedMaskedDepthOnlyMaterials : m_maskedDepthOnlyMaterials) :
@@ -256,7 +257,7 @@ void DepthPrepassNode::BuildStableArenas(const RHISceneViewSnapshot& sceneView,
 	auto& packet = resources.m_packet;
 	auto& customPacket = resources.m_customPacket;
 	const uint64_t materialSubmissionId = sceneView.m_submissionContext->GetSubmissionId();
-	const bool bMaskedQueue = queueTagHash == size_t("Masked"_h.GetHash());
+	const bool bMaskedQueue = queueTagHash == RenderQueue::Masked;
 	for (const EMobilityType mobility : { EMobilityType::Static, EMobilityType::Stationary })
 	{
 		const size_t arenaPayloadIndex = TPackedDrawPacket<PerInstanceData>::ToSegmentIndex(mobility);
@@ -550,7 +551,7 @@ void DepthPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 	SAILOR_PROFILE_SCOPE("Build visible depth packet");
 	auto& packet = resources.m_packet;
 	auto& customPacket = resources.m_customPacket;
-	const bool bMaskedQueue = queueTagHash == size_t("Masked"_h.GetHash());
+	const bool bMaskedQueue = queueTagHash == RenderQueue::Masked;
 	for (const auto& proxy : sceneView.m_proxies)
 	{
 		const auto* source = proxy.GetSource();

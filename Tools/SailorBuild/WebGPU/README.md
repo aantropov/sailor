@@ -121,6 +121,12 @@ catalog keeps defines and default values once per asset across permutations.
 CPU texture requests, including heightmaps, use the desktop decoder and the
 format in the texture metadata.
 
+Gameplay can edit the loaded material with `SetUniform` or `SetSampler` and
+publish with `UpdateRHIResourceAndUniforms()`. The native and web drivers use
+the same reflected offsets and block sizes. A replacement sampler keeps the
+previous image bound until the new preview is resident. Mip updates use the
+existing binding without rebuilding the shadow caster.
+
 The cooker writes vertex data and LOD indices once per model and mesh selection.
 Material overrides share those buffers. Before a graphics device exists, the
 model factory already exposes the mesh handles, material slots and bounds.

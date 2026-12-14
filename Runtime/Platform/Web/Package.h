@@ -3,10 +3,11 @@
 #include "Platform/Web/Render.h"
 #include "AssetRegistry/Texture/TextureStreaming.h"
 #include "RHI/Mesh.h"
+#include "RHI/MaterialMetadata.h"
 #include "FrameGraph/RHIFrameGraph.h"
 #include <nlohmann/json.hpp>
 
-namespace Sailor { class ModelImporter; }
+namespace Sailor { class ModelImporter; class Material; }
 namespace Sailor::TextureStreaming { struct Controller; }
 
 namespace Sailor::Web
@@ -54,6 +55,7 @@ namespace Sailor::Web
 			TVector<std::string> levels;
 			TextureStreaming::State state;
 			TVector<TPair<RHIShaderBindingSetPtr, StringHash>> users;
+			TVector<MaterialPtr> waiting;
 			RHITexturePtr texture;
 			bool pinned = false;
 			bool direct = false;
@@ -70,11 +72,9 @@ namespace Sailor::Web
 		struct Material
 		{
 			RHIMaterialPtr rhi;
-			TVector<uint32_t> slots;
+			RHIMaterialMetadata metadata;
 			TVector<TexturePtr> targets;
-			glm::vec4 color{ 1.0f };
-			float cutoff = 0.5f;
-			bool hasBaseColor = false;
+			uint64_t revision = 0;
 		};
 		struct Draw
 		{
@@ -111,6 +111,9 @@ namespace Sailor::Web
 		bool RequestGeometry(uint32_t index);
 		void Bind(Model& model, const TerrainMesh* terrain = nullptr);
 		friend class Sailor::ModelImporter;
+		friend class Sailor::Material;
+		void BindSampler(Material& material, const ShaderLayoutBinding& field, uint32_t slot, TexturePtr target);
+		void RefreshMaterial(uint32_t index, const Sailor::Material& source);
 
 		uint32_t RegisterImage(const Json& info, const Json& catalog, bool pinned);
 		void Fetch(uint32_t image, uint32_t level);
@@ -137,6 +140,7 @@ namespace Sailor::Web
 		TVector<Model> m_models;
 		uint32_t m_geometryCount = 0;
 		TVector<Material> m_materials;
+		TMap<FileId, TVector<uint32_t>> m_materialsById;
 		TVector<Image> m_images;
 		TMap<ImageKey, uint32_t> m_files;
 		TMap<std::string, TVector<TPair<StringHash, uint32_t>>> m_samplers;

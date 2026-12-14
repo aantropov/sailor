@@ -1,4 +1,5 @@
 #include "AssetRegistry/Material/MaterialImporter.h"
+#include "RHI/RenderQueue.h"
 #include "Memory/ObjectPtr.hpp"
 #include "AssetRegistry/FileId.h"
 #include "AssetRegistry/AssetRegistry.h"
@@ -34,7 +35,7 @@ namespace
 		defines.RemoveFirst("DEPTH_ONLY"); // Selected by the camera depth pass.
 		auto shader = App::GetSubmodule<ShaderCompiler>()->LoadShaderAsset(material.GetShader());
 		const auto tag = material.GetRenderState().GetTag();
-		const bool forward = tag == "Opaque"_h.GetHash() || tag == "Masked"_h.GetHash() || tag == "Transparent"_h.GetHash();
+		const bool forward = tag == RHI::RenderQueue::Opaque || tag == RHI::RenderQueue::Masked || tag == RHI::RenderQueue::Transparent;
 		if (forward && shader && shader->GetSupportedDefines().Contains("MOTIONS") && !defines.Contains("MOTIONS"))
 			defines.Add("MOTIONS");
 		return defines;
@@ -56,7 +57,7 @@ MaterialPtr Material::CreateInstance(WorldPtr world, const MaterialPtr& material
 	newMaterial->m_bIsDirty = true;
 
 	newMaterial->UpdateRHIResource();
-	newMaterial->UpdateUniforms(world->GetCommandList());
+	newMaterial->UpdateUniforms(world->GetCommandList(), newMaterial->m_commonShaderBindings);
 
 	return newMaterial;
 }
@@ -76,7 +77,7 @@ Tasks::ITaskPtr Material::OnHotReload()
 		{
 			AdvanceRenderMetadataRevision();
 			UpdateRHIResource();
-			ForcelyUpdateUniforms();
+			CommitUniforms();
 			// Consumers observing the scheduling revision must also see publication.
 			AdvanceContentRevision();
 		}, EThreadType::Render);
@@ -163,31 +164,20 @@ void Material::UpdateRHIResource()
 
 	{
 		SAILOR_PROFILE_SCOPE("Update shader bindings");
-		// Create all bindings first
-		// TODO: Remove boilerplate
-		for (auto& uniform : m_uniformsVec4)
+		auto prepare = [this](const auto& uniforms)
 		{
-			if (m_commonShaderBindings->HasParameter(uniform.m_first))
+			for (const auto& uniform : uniforms)
 			{
-				StringHash outBinding;
-				StringHash outVariable;
-
-				RHI::RHIShaderBindingSet::ParseParameter(uniform.m_first, outBinding, outVariable);
-				m_commonShaderBindings->GetOrAddShaderBinding(outBinding);
+				StringHash binding, variable;
+				RHI::RHIShaderBindingSet::ParseParameter(uniform.m_first, binding, variable);
+				if (m_commonShaderBindings->HasParameter(binding, variable))
+				{
+					m_commonShaderBindings->GetOrAddShaderBinding(binding);
+				}
 			}
-		}
-
-		for (auto& uniform : m_uniformsFloat)
-		{
-			if (m_commonShaderBindings->HasParameter(uniform.m_first))
-			{
-				StringHash outBinding;
-				StringHash outVariable;
-
-				RHI::RHIShaderBindingSet::ParseParameter(uniform.m_first, outBinding, outVariable);
-				m_commonShaderBindings->GetOrAddShaderBinding(outBinding);
-			}
-		}
+		};
+		prepare(m_uniformsVec4);
+		prepare(m_uniformsFloat);
 	}
 
 	m_commonShaderBindings->RecalculateCompatibility();
@@ -195,124 +185,7 @@ void Material::UpdateRHIResource()
 	m_bIsInitialized.store(true, std::memory_order_release);
 }
 
-void Material::UpdateRHIResourceAndUniforms()
-{
-	UpdateRHIResource();
-	ForcelyUpdateUniforms();
-}
-
-void Material::SynchronizeUniformValues(const Material& source)
-{
-	const float previousAlpha = m_renderMetadata.m_baseColorFactor.a;
-	const float previousCutoff = m_renderMetadata.m_alphaCutoff;
-	m_uniformsVec4 = source.m_uniformsVec4;
-	m_uniformsFloat = source.m_uniformsFloat;
-	m_renderMetadata.m_baseColorFactor = source.m_renderMetadata.m_baseColorFactor;
-	m_renderMetadata.m_alphaCutoff = source.m_renderMetadata.m_alphaCutoff;
-	if (previousAlpha != m_renderMetadata.m_baseColorFactor.a || previousCutoff != m_renderMetadata.m_alphaCutoff)
-		AdvanceRenderMetadataRevision();
-	m_bIsDirty = true;
-	AdvanceContentRevision();
-	ForcelyUpdateUniforms();
-}
-
-void Material::UpdateUniforms(RHI::RHICommandListPtr cmdList)
-{
-	if (!m_commonShaderBindings)
-	{
-		return;
-	}
-
-	TMap<StringHash, TVector<uint8_t>> bindingData;
-
-	auto writeParameter = [this, &bindingData](
-		StringHash bindingName,
-		StringHash variableName,
-		const void* value,
-		size_t valueSize)
-		{
-			if (!m_commonShaderBindings->HasParameter(bindingName, variableName))
-			{
-				return;
-			}
-
-			RHI::RHIShaderBindingPtr& binding =
-				m_commonShaderBindings->GetOrAddShaderBinding(bindingName);
-			RHI::ShaderLayoutBindingMember memberLayout;
-			if (!binding->FindVariableInUniformBuffer(
-				variableName,
-				memberLayout))
-			{
-				return;
-			}
-
-			const size_t bindingSize = (std::max)(
-				static_cast<size_t>(binding->GetLayout().m_size),
-				static_cast<size_t>(binding->GetLayout().m_paddedSize));
-			if (bindingSize == 0 ||
-				value == nullptr ||
-				valueSize > memberLayout.m_size ||
-				memberLayout.m_absoluteOffset > bindingSize ||
-				valueSize > bindingSize - memberLayout.m_absoluteOffset)
-			{
-				ensure(false,
-					"Cannot pack material parameter %s.%s",
-					bindingName.ToString().c_str(), variableName.ToString().c_str());
-				return;
-			}
-
-			TVector<uint8_t>& data = bindingData[bindingName];
-			if (data.IsEmpty())
-			{
-				// Value-initialize the complete reflected block. Optional material
-				// fields which are absent from the asset must remain deterministic
-				// zeros instead of retaining data from a recycled SSBO allocation.
-				data.Resize(bindingSize);
-			}
-
-			std::memcpy(
-				data.GetData() + memberLayout.m_absoluteOffset,
-				value,
-				valueSize);
-		};
-
-	for (auto& uniform : m_uniformsVec4)
-	{
-		StringHash bindingName, variableName;
-		RHI::RHIShaderBindingSet::ParseParameter(uniform.m_first, bindingName, variableName);
-		const glm::vec4 value = uniform.m_second;
-		writeParameter(bindingName, variableName, &value, sizeof(value));
-	}
-
-	for (auto& uniform : m_uniformsFloat)
-	{
-		StringHash bindingName, variableName;
-		RHI::RHIShaderBindingSet::ParseParameter(uniform.m_first, bindingName, variableName);
-		const float value = uniform.m_second;
-		writeParameter(bindingName, variableName, &value, sizeof(value));
-	}
-
-	for (auto& sampler : m_samplers)
-	{
-		const uint32_t value = static_cast<uint32_t>(
-			App::GetSubmodule<TextureImporter>()->GetTextureIndex(
-				sampler.m_second->GetFileId()));
-		writeParameter("material"_h, sampler.m_first, &value, sizeof(value));
-	}
-
-	for (const auto& data : bindingData)
-	{
-		RHI::RHIShaderBindingPtr& binding =
-			m_commonShaderBindings->GetOrAddShaderBinding(data.m_first);
-		RHI::Renderer::GetDriverCommands()->UpdateShaderBinding(
-			cmdList,
-			binding,
-			data.m_second->GetData(),
-			data.m_second->Num());
-	}
-}
-
-void Material::ForcelyUpdateUniforms()
+void Material::CommitUniforms()
 {
 	if (!m_commonShaderBindings)
 	{
@@ -333,15 +206,15 @@ void Material::ForcelyUpdateUniforms()
 		SAILOR_PROFILE_SCOPE("Create command list");
 
 		cmdList = RHI::Renderer::GetDriver()->CreateCommandList(false, RHI::ECommandListQueue::Transfer);
-		RHI::Renderer::GetDriver()->SetDebugName(cmdList, "Forcely Update Uniforms"_h);
+		RHI::Renderer::GetDriver()->SetDebugName(cmdList, "Commit material uniforms"_h);
 		RHI::Renderer::GetDriverCommands()->BeginCommandList(cmdList, true);
-		UpdateUniforms(cmdList);
+		UpdateUniforms(cmdList, m_commonShaderBindings);
 		RHI::Renderer::GetDriverCommands()->EndCommandList(cmdList);
 	}
 
 	// Create fences to track the state of material update
 	RHI::RHIFencePtr fence = RHI::RHIFencePtr::Make();
-	RHI::Renderer::GetDriver()->SetDebugName(fence, "Forcely update uniforms"_h);
+	RHI::Renderer::GetDriver()->SetDebugName(fence, "Commit material uniforms"_h);
 
 	RHI::Renderer::GetDriver()->TrackDelayedInitialization(m_commonShaderBindings.GetRawPtr(), fence);
 	m_rhiMaterials.LockAll();

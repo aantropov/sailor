@@ -602,7 +602,12 @@ function observeGpu(channel) {
         observe(GPUDevice, "createCommandEncoder", device => {
             window.canDrawIndirect = device.features.has("indirect-first-instance");
         });
-        observe(GPURenderPassEncoder, "drawIndexed", pass => {
+        observe(GPURenderPassEncoder, "drawIndexed", (pass, _, indices) => {
+            // A shadow tile can be allocated even when all the casters were rejected.
+            if (pass.label.startsWith("Record Shadow Map Pass") && indices === 36)
+            {
+                window.boxCastsShadow = true;
+            }
             if (pass.label.startsWith("DepthPrepass QueueTag:Opaque"))
             {
                 window.directDepth = true;
@@ -612,6 +617,7 @@ function observeGpu(channel) {
     if (channel === "mips")
     {
         window.boundMips = [];
+        window.materialBinds = 0;
         const pairs = new WeakMap();
         observe(GPUDevice, "createBindGroup", (_, group, descriptor) => {
             const widths = descriptor.entries.map(entry => views.get(entry.resource)?.width).filter(Boolean);
@@ -622,6 +628,10 @@ function observeGpu(channel) {
         });
         observe(GPURenderPassEncoder, "setBindGroup", (_, result, index, group) => {
             const widths = pairs.get(group);
+            if (index === 3 && widths)
+            {
+                ++window.materialBinds;
+            }
             const last = window.boundMips.at(-1);
             if (index === 3 && widths && (last?.[0] !== widths[0] || last?.[1] !== widths[1]))
             {
@@ -754,7 +764,7 @@ async function verifyMipBudget(page, directory, address) {
             ctx.fillRect(0, 0, size, size);
             return canvas.toDataURL().split(",")[1];
         });
-    }, levels);
+    }, [...levels, 96]);
     const { baseColorSampler, detailSampler } = game.materials[0].textures;
     const small = baseColorSampler.file;
     for (const sampler of [...Object.values(game.graphSamplers.default), game.sky])
@@ -781,6 +791,19 @@ async function verifyMipBudget(page, directory, address) {
     // At a distance of 3 m a 2 m radius requests the top mip at this resolution.
     game.draws[0].bounds.fill(2, 3);
     const catalog = parse(readFileSync(join(directory, "assets.yaml"), "utf8"));
+    // A cooked but initially invisible material contributes an unrequested texture.
+    const replacement = { ...detailSampler, fileId: "10b696b5-bfb6-4c05-a7c6-f1cae2930ec1", file: "replacement.png" };
+    const entry = structuredClone(catalog.assets[detailSampler.fileId]);
+    entry.path = "Textures/Delayed.png";
+    Object.assign(entry.metadata, { fileId: replacement.fileId, filename: "Delayed.png" });
+    catalog.assets[replacement.fileId] = entry;
+    game.images[replacement.file] = [{ file: replacement.file, width: 96, height: 96 }];
+    game.materials.push({ ...game.materials[0], fileId: "", textures: { detailSampler: replacement } });
+    const pause = Promise.withResolvers();
+    await page.route("**/replacement.png", async route => {
+        await pause.promise;
+        await route.fulfill({ contentType: "image/png", body: Buffer.from(pixels.at(-1), "base64") });
+    });
     catalog.graphics.textureStreamingBudgetMiB = 2;
     catalog.graphics.textureStreamingHysteresisMiB = 1;
     await page.route("**/assets.yaml", route => route.fulfill({ body: stringify(catalog) }));
@@ -817,6 +840,19 @@ async function verifyMipBudget(page, directory, address) {
     await page.reload();
     await page.waitForFunction(() => window.boundMips?.some(pair => Math.min(...pair) === 512));
     assert.ok(await page.evaluate(() => Math.max(...window.sceneSize) < 256));
+    // Leave enough headroom to test an explicit sampler edit independently of budget demotions.
+    const loading = page.waitForRequest("**/replacement.png");
+    await page.keyboard.down("i");
+    await loading;
+    const before = await page.evaluate(() => [window.materialBinds, window.boundMips.length]);
+    await page.waitForFunction(n => window.materialBinds >= n + 5, before[0]);
+    assert.equal(await page.evaluate(() => window.boundMips.length), before[1]);
+    pause.resolve();
+    await page.waitForFunction(() => window.boundMips.at(-1).includes(96));
+    await page.keyboard.up("i");
+    await page.waitForFunction(() => Math.min(...window.boundMips.at(-1)) === 512);
+    assert.ok((await page.evaluate(() => window.boundMips)).every(pair => Math.min(...pair) >= 64));
+    console.log("Kept drawing with the previous sampler through a delayed edit and restored it.");
     console.log("Verified delayed mip previews, direct promotion, the 2 MiB budget with and without hysteresis, and full detail on a clipped surface.");
 }
 
@@ -881,6 +917,7 @@ async function verify(browser, directory, channel) {
                 culling: [...window.pipelines].some(name => name.startsWith("ComputeMeshCulling.shader"))
             }));
             assert.equal(directDepth, true);
+            assert.equal(await page.evaluate(() => window.boxCastsShadow), true, "Skinned box missing from shadow draws");
             assert.equal(culling, supported);
             assert.equal(indirect, supported);
             const particlePasses = await page.evaluate(() => [...window.pipelines].filter(name => name.includes("Particle")));
@@ -917,7 +954,7 @@ async function verify(browser, directory, channel) {
         await page.waitForFunction(() => document.querySelector("canvas").height === 520 * devicePixelRatio);
         // The canvas backing store changes before the compositor presents the new frame.
         await present();
-        const pixels = await page.evaluate(async data => {
+        const sample = async () => page.evaluate(async data => {
             const bitmap = await createImageBitmap(await (await fetch("data:image/png;base64," + data)).blob());
             const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d");
             ctx.drawImage(bitmap, 0, 0);
@@ -925,12 +962,16 @@ async function verify(browser, directory, channel) {
             const x = bitmap.width / 2, y = bitmap.height / 2;
             return [pixel(x - 10, y), pixel(x + 10, y), pixel(0, 0)];
         }, (await page.screenshot()).toString("base64"));
-        const [left, right, corner] = pixels;
-        for (const center of [left, right])
-        {
-            assert.ok(center[channel] > 120 && center.every((v, i) => i === channel || v < center[channel] - 60), JSON.stringify(pixels));
-        }
-        assert.ok(corner.every(v => v > 10), "Default sky missing " + JSON.stringify(pixels));
+        const checkColor = async expected => {
+            const pixels = await sample();
+            for (const center of pixels.slice(0, 2))
+            {
+                assert.ok(center[expected] > 120 && center.every((v, i) => i === expected || v < center[expected] - 60), JSON.stringify(pixels));
+            }
+            return pixels;
+        };
+        const [left, right, corner] = await checkColor(channel);
+        assert.ok(corner.every(v => v > 10), "Default sky missing " + JSON.stringify(corner));
         if (channel === 2)
         {
             const order = () => page.evaluate(() => window.passes.filter(name =>
@@ -957,6 +998,13 @@ async function verify(browser, directory, channel) {
         if (channel === 0)
         {
             assert.deepEqual(await sizes(), [[840, 1040], [436, 540], [436, 540]]);
+            await page.keyboard.down("u");
+            await present();
+            await checkColor(2);
+            await page.keyboard.up("u");
+            await present();
+            await checkColor(0);
+            console.log(browser.browserType().name(), "Updated a loaded material from red to blue and back.");
             const position = await pointerCoordinates(page);
             await page.mouse.move(...position(220, 150));
             await page.mouse.down({ button: "right" });

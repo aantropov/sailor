@@ -35,7 +35,6 @@ namespace Sailor
 		TextureStreaming::Controller* InitializeTextures();
 		uint32_t RegisterSampler(FileId uid, const RHI::RHITexturePtr& texture);
 		void SetSampler(uint32_t slot, const RHI::RHITexturePtr& texture);
-		void RegisterMaterial(FileId uid, const RHI::RHIMaterialPtr& material);
 		FileId RegisterShader(std::string_view path);
 
 		struct Entry
@@ -51,7 +50,6 @@ namespace Sailor
 		bool TryUnload(FileId id, IAssetFactory* factory);
 
 		TMap<FileId, Entry> m_entries;
-		TMap<FileId, TVector<RHI::RHIMaterialPtr>> m_materials;
 		Memory::ObjectAllocatorPtr m_allocator;
 		bool m_deviceReady = false;
 	};

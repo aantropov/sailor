@@ -180,11 +180,41 @@ namespace WebProbe
 				throw std::runtime_error("The texture and its stable sampler slot must publish the same image");
 			}
 			m_slot = image.m_index;
-			const auto& material = renderer->GetMaterials()[0];
-			if (!material->IsReady() || !material->AreGpuDependenciesReady() || !material->GetShader() ||
+			auto material = renderer->GetMaterials()[0];
+			if (!material->IsReady() || (!m_previous && !material->AreGpuDependenciesReady()) || !material->GetShader() ||
 				!material->GetShaderBindings() || material->GetRenderMetadata().m_baseColorSampler != m_slot)
 			{
 				throw std::runtime_error("Web material has no published shader or bindings");
+			}
+			if (GetWorld()->GetInput().IsKeyDown('I') && !m_previous)
+			{
+				const TexturePtr* detail = nullptr;
+				auto* registry = App::GetSubmodule<AssetRegistry>();
+				auto delayed = registry->LoadAssetFromFile<Texture>(registry->GetOrLoadFile("Content/Textures/Delayed.png"));
+				if (!delayed || !material->GetSamplers().Find("detailSampler"_h, detail))
+				{
+					throw std::runtime_error("Missing replacement sampler");
+				}
+				m_previous = *detail;
+				material->SetSampler("detailSampler"_h, delayed);
+				material->UpdateRHIResourceAndUniforms();
+			}
+			else if (!GetWorld()->GetInput().IsKeyDown('I') && m_previous)
+			{
+				material->SetSampler("detailSampler"_h, m_previous);
+				m_previous.Clear();
+				material->UpdateRHIResourceAndUniforms();
+			}
+			const bool editing = GetWorld()->GetInput().IsKeyDown('U');
+			if (editing != m_editing)
+			{
+				m_editing = editing;
+				material->SetUniform("material.tint"_h, editing ? glm::vec4(0, 0, 1, 1) : glm::vec4(1, 0, 0, 1));
+				material->UpdateRHIResourceAndUniforms();
+				if (!material->IsReady() || material->IsDirty())
+				{
+					throw std::runtime_error("Runtime material edit was not published");
+				}
 			}
 			ImGui::SetNextWindowPos(ImVec2(16, 16), ImGuiCond_FirstUseEver);
 			ImGui::SetNextWindowSize(ImVec2(180, 110));
@@ -224,7 +254,9 @@ namespace WebProbe
 		float m_angle = 0.0f;
 		bool m_rotating = false;
 		TexturePtr m_texture;
+		TexturePtr m_previous;
 		uint32_t m_slot = 0;
+		bool m_editing = false;
 		bool m_dragging = false;
 	};
 }

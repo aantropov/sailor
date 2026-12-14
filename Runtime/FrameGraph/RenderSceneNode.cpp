@@ -1,4 +1,5 @@
 #include "RenderSceneNode.h"
+#include "RHI/RenderQueue.h"
 #include "RHI/PackedDrawCommands.hpp"
 #include "RHI/MaterialPreparationCache.h"
 #include "RHI/SceneView.h"
@@ -39,9 +40,9 @@ namespace
 			return false;
 		}
 		const auto tag = material->GetRenderState().GetTag();
-		if (queueTagHash == size_t(HashString("OpaqueAndMasked")))
+		if (queueTagHash == RenderQueue::OpaqueAndMasked)
 		{
-			return tag == size_t(HashString("Opaque")) || tag == size_t(HashString("Masked"));
+			return tag == RenderQueue::Opaque || tag == RenderQueue::Masked;
 		}
 		return tag == queueTagHash;
 	}
