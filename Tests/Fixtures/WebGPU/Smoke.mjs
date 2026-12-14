@@ -686,9 +686,11 @@ function observeGpu(channel) {
         {
             window.samples.depth = views.get(descriptor.depthStencilAttachment.view)?.sampleCount;
         }
+        const color = views.get(descriptor.colorAttachments[0]?.view);
+        if (color?.label === "EditorOutput") window.outputFormat = color.format;
         if (label.startsWith("RenderScene QueueTag:Opaque"))
         {
-            const color = views.get(descriptor.colorAttachments[0].view);
+            window.sceneFormat = color.format;
             window.samples.opaque = color.sampleCount;
             window.sceneSize = [color.width, color.height];
         }
@@ -985,6 +987,8 @@ async function verify(browser, directory, channel) {
             assert.equal(await page.evaluate(() => Boolean(window.usedIndirect) ||
                 [...window.pipelines].some(name => name.startsWith("ComputeMeshCulling.shader"))), false);
             assert.deepEqual(await sizes(), [[1280, 720], [960, 540], [960, 540]]);
+            assert.deepEqual(await page.evaluate(() => [window.sceneFormat, window.outputFormat]),
+                ["rgba16float", "bgra8unorm-srgb"]);
             // Every view angle and roughness must have a positive, finite DFG scale.
             const missing = await page.evaluate(async () => {
                 const { device, texture } = window.brdf;

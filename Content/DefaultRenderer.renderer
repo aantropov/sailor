@@ -64,7 +64,7 @@ renderTargets:
   bIsCompatibleWithComputeShaders: true
 
 - name: EditorOutput
-  format: B8G8R8A8_UNORM
+  format: B8G8R8A8_SRGB
   width: ViewportWidth
   height: ViewportHeight
   bIsSurface: false

@@ -227,8 +227,10 @@ field, an alias or a conditional choice between two fields.
   the star catalog, precomputed cloud noise and the camera quality preset.
 - Post-processing includes linear depth, ambient occlusion, screen-space
   reflections, refraction, fog, motion blur, exposure, bloom and tonemapping.
-  The graph controls intermediate formats. An sRGB attachment after linear
-  tonemapping preserves more detail in dark gradients than 8-bit linear UNORM.
+  The default game and editor graphs keep scene colour in RGBA16F. After
+  tonemapping, the sRGB `EditorOutput` attachment preserves dark gradients.
+  Sampling it decodes back to linear for compositing. Custom graphs retain
+  their declared formats on both platforms.
 - `ExperimentalParticles` needs the model, both materials, a YAML header
   and a matching `.dat` with 80 bytes per particle per frame. The exporter
   checks the frame data before publishing.
