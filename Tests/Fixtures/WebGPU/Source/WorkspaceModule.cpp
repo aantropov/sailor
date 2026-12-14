@@ -1,6 +1,7 @@
 #include "AssetRegistry/AssetRegistry.h"
 #include "AssetRegistry/Material/MaterialImporter.h"
 #include "AssetRegistry/Model/ModelImporter.h"
+#include "AssetRegistry/Shader/ShaderCompiler.h"
 #include "AssetRegistry/Texture/TextureImporter.h"
 #include "Settings/GraphicsSettings.h"
 #include "RHI/Mesh.h"
@@ -127,6 +128,21 @@ namespace WebProbe
 			{
 				throw std::runtime_error("A component must use the registered model and material");
 			}
+
+			const auto& material = materials[0];
+			const auto asset = App::GetSubmodule<MaterialImporter>()->LoadMaterialAsset(material->GetFileId());
+			const auto shader = App::GetSubmodule<ShaderCompiler>()->LoadShaderAsset(registry->GetOrLoadFile("Content/Probe.shader"));
+			const TexturePtr* base = nullptr;
+			const glm::vec4* tint = nullptr;
+			const glm::vec4* fallback = nullptr;
+			if (!asset || !shader || asset->GetShader() != registry->GetOrLoadFile("Content/Probe.shader") ||
+				!shader->GetDefaultUniformsVec4().Find("material.tint", fallback) || *fallback != glm::vec4(0, 1, 0, 1) ||
+				!material->GetUniformsVec4().Find("material.tint"_h, tint) || *tint != glm::vec4(1, 0, 0, 1) ||
+				!material->GetSamplers().Find("baseColorSampler"_h, base) || *base != m_texture ||
+				material->GetRenderState().IsRequiredCustomDepthShader() != asset->GetRenderState().IsRequiredCustomDepthShader())
+			{
+				throw std::runtime_error("Material properties, shader defaults and sampler references must survive packaging");
+			}
 		}
 
 		void Tick(float dt) override
@@ -165,7 +181,8 @@ namespace WebProbe
 			}
 			m_slot = image.m_index;
 			const auto& material = renderer->GetMaterials()[0];
-			if (!material->IsReady() || !material->GetShader() || !material->GetShaderBindings())
+			if (!material->IsReady() || !material->AreGpuDependenciesReady() || !material->GetShader() ||
+				!material->GetShaderBindings() || material->GetRenderMetadata().m_baseColorSampler != m_slot)
 			{
 				throw std::runtime_error("Web material has no published shader or bindings");
 			}

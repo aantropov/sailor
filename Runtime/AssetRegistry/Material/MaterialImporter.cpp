@@ -8,7 +8,6 @@
 #include "Core/StringHash.h"
 #include "Math/Math.h"
 #include "Core/Utils.h"
-#include "YamlExceptionBoundary.h"
 #include "Engine/World.h"
 #include "Memory/WeakPtr.hpp"
 #include "Memory/ObjectAllocator.hpp"
@@ -24,14 +23,11 @@
 #include "RHI/Shader.h"
 #include "RHI/Fence.h"
 #include "RHI/CommandList.h"
-#include "AssetRegistry/Texture/TextureImporter.h"
 
 using namespace Sailor;
 
 namespace
 {
-	std::atomic<uint64_t> g_materialContentRevision{};
-
 	TVector<std::string> ResolveForwardDefines(const MaterialAsset& material)
 	{
 		auto defines = material.GetShaderDefines();
@@ -43,172 +39,6 @@ namespace
 			defines.Add("MOTIONS");
 		return defines;
 	}
-
-	bool IsBaseColorMetadataUniform(StringHash name)
-	{
-		return name == "material.baseColorFactor"_h ||
-			name == "material.albedo"_h;
-	}
-
-	bool IsEmissiveUniform(StringHash name)
-	{
-		return name == "material.emissiveFactor"_h ||
-			name == "material.emissive"_h || name == "material.emission"_h;
-	}
-
-	glm::vec4 ResolveBaseColorFactor(const Material& material)
-	{
-		const glm::vec4* value = nullptr;
-		if (!material.GetUniformsVec4().Find("material.baseColorFactor"_h, value))
-			material.GetUniformsVec4().Find("material.albedo"_h, value);
-		return value ? *value : glm::vec4(1.0f);
-	}
-}
-
-uint64_t Material::GetGlobalContentRevision()
-{
-	return g_materialContentRevision.load(std::memory_order_acquire);
-}
-
-void Material::AdvanceContentRevision(bool bSurfaceChanged)
-{
-	if (bSurfaceChanged)
-	{
-		m_surfaceRevision.fetch_add(1, std::memory_order_release);
-	}
-	m_contentRevision.fetch_add(1, std::memory_order_release);
-	g_materialContentRevision.fetch_add(1, std::memory_order_release);
-}
-
-void Material::AdvanceRenderMetadataRevision()
-{
-	UpdateRenderMetadata();
-	m_renderMetadataRevision.fetch_add(1, std::memory_order_release);
-}
-
-void Material::UpdateRenderMetadata()
-{
-	RHI::RHIMaterialMetadata metadata;
-	metadata.m_renderQueueTag = m_renderState.GetTag();
-	metadata.m_bRequiresCustomDepthShader = m_renderState.IsRequiredCustomDepthShader();
-	metadata.m_shader = m_shader;
-	metadata.m_baseColorFactor = ResolveBaseColorFactor(*this);
-	const float* cutoff = nullptr;
-	if (m_uniformsFloat.Find("material.alphaCutoff"_h, cutoff)) metadata.m_alphaCutoff = *cutoff;
-
-	const TexturePtr* baseColor = nullptr;
-	if (!m_samplers.Find("baseColorSampler"_h, baseColor)) m_samplers.Find("albedoSampler"_h, baseColor);
-	if (auto* textures = App::GetSubmodule<TextureImporter>())
-	{
-		if (baseColor && *baseColor)
-			metadata.m_baseColorSampler = static_cast<uint32_t>(textures->GetTextureIndex((*baseColor)->GetFileId()));
-#if !defined(__APPLE__)
-		if (textures->IsStreamingEnabled())
-#endif
-		{
-			for (const auto& sampler : m_samplers)
-			{
-				metadata.m_textureSamplers.Add(sampler.m_second ?
-					static_cast<uint32_t>(textures->GetTextureIndex(sampler.m_second->GetFileId())) : 0u);
-			}
-			RHI::NormalizeTextureSamplers(metadata.m_textureSamplers);
-		}
-	}
-	m_renderMetadata = std::move(metadata);
-}
-
-void Material::SetShader(ShaderSetPtr shader)
-{
-	m_shader = shader;
-	AdvanceContentRevision();
-	AdvanceRenderMetadataRevision();
-}
-
-void Material::SetRenderState(const RHI::RenderState& renderState)
-{
-	m_renderState = renderState;
-	AdvanceContentRevision();
-	AdvanceRenderMetadataRevision();
-}
-
-bool Material::HasGpuInitializationFailed() const
-{
-	bool failed = m_commonShaderBindings && m_commonShaderBindings->HasInitializationFailed();
-	if (m_commonShaderBindings)
-	{
-		for (const auto& binding : m_commonShaderBindings->GetShaderBindings())
-		{
-			if (binding.m_second)
-			{
-				for (const auto& texture : binding.m_second->GetTextureBindings())
-				{
-					failed = failed || (texture && texture->HasInitializationFailed());
-				}
-			}
-		}
-	}
-	TVector<uint32_t> indices;
-	auto* textures = App::GetSubmodule<TextureImporter>();
-	for (const auto& sampler : m_samplers)
-	{
-		if (sampler.m_second)
-		{
-			indices.Emplace(textures->GetTextureIndex(sampler.m_second->GetFileId()));
-		}
-	}
-	const auto snapshot = textures->GetTextureSamplersSnapshot(indices);
-	for (const auto& slot : snapshot.m_slots)
-	{
-		failed = failed || (slot.m_texture && slot.m_texture->HasInitializationFailed());
-	}
-	if (failed)
-	{
-		m_bGpuInitializationFailed.store(true, std::memory_order_release);
-	}
-	return failed;
-}
-
-bool Material::AreGpuDependenciesReady() const
-{
-	if (IsDirty() || !IsReady() || HasGpuInitializationFailed())
-	{
-		return false;
-	}
-	for (const auto& binding : m_commonShaderBindings->GetShaderBindings())
-	{
-		if (binding.m_second)
-		{
-			for (const auto& texture : binding.m_second->GetTextureBindings())
-			{
-				if (texture && !texture->IsReady())
-				{
-					return false;
-				}
-			}
-		}
-	}
-	TVector<uint32_t> indices;
-	auto* textures = App::GetSubmodule<TextureImporter>();
-	for (const auto& sampler : m_samplers)
-	{
-		if (sampler.m_second)
-		{
-			const auto index = textures->GetTextureIndex(sampler.m_second->GetFileId());
-			if (!index)
-			{
-				return false;
-			}
-			indices.Emplace(index);
-		}
-	}
-	for (const auto& slot : textures->GetTextureSamplersSnapshot(indices).m_slots)
-	{
-		if (!slot.m_texture || !slot.m_texture->IsReady())
-		{
-			return false;
-		}
-	}
-	return true;
 }
 
 MaterialPtr Material::CreateInstance(WorldPtr world, const MaterialPtr& material)
@@ -252,91 +82,6 @@ Tasks::ITaskPtr Material::OnHotReload()
 		}, EThreadType::Render);
 
 	return updateRHI;
-}
-
-void Material::ClearSamplers()
-{
-	SAILOR_PROFILE_FUNCTION();
-	m_samplers.Clear();
-	AdvanceContentRevision();
-	AdvanceRenderMetadataRevision();
-}
-
-void Material::ClearUniforms()
-{
-	m_uniformsVec4.Clear();
-	m_uniformsFloat.Clear();
-	AdvanceContentRevision();
-	AdvanceRenderMetadataRevision();
-}
-
-void Material::SetSampler(StringHash name, TexturePtr value)
-{
-	SAILOR_PROFILE_FUNCTION();
-
-	if (value)
-	{
-		m_samplers.At_Lock(name) = value;
-		m_samplers.Unlock(name);
-
-		m_bIsDirty = true;
-		AdvanceContentRevision();
-		AdvanceRenderMetadataRevision();
-	}
-}
-
-void Material::SetUniform(StringHash name, float value)
-{
-	SAILOR_PROFILE_FUNCTION();
-
-	float* currentValue = nullptr;
-	if (m_uniformsFloat.Find(name, currentValue) && currentValue && *currentValue == value)
-	{
-		return;
-	}
-
-	bool bRenderMetadataChanged = false;
-	if (name == "material.alphaCutoff"_h)
-	{
-		constexpr float defaultAlphaCutoff = 0.5f;
-		const float currentAlphaCutoff = currentValue ? *currentValue : defaultAlphaCutoff;
-		bRenderMetadataChanged = currentAlphaCutoff != value;
-	}
-
-	m_uniformsFloat.At_Lock(name) = value;
-	m_uniformsFloat.Unlock(name);
-
-	m_bIsDirty = true;
-	AdvanceContentRevision();
-	if (bRenderMetadataChanged)
-	{
-		AdvanceRenderMetadataRevision();
-	}
-}
-
-void Material::SetUniform(StringHash name, glm::vec4 value)
-{
-	SAILOR_PROFILE_FUNCTION();
-
-	glm::vec4* currentValue = nullptr;
-	if (m_uniformsVec4.Find(name, currentValue) && currentValue && *currentValue == value)
-	{
-		return;
-	}
-
-	const bool bBaseColorMetadataUniform = IsBaseColorMetadataUniform(name);
-	const float currentBaseColorAlpha = m_renderMetadata.m_baseColorFactor.a;
-
-	m_uniformsVec4.At_Lock(name) = value;
-	m_uniformsVec4.Unlock(name);
-
-	m_bIsDirty = true;
-	AdvanceContentRevision(!IsEmissiveUniform(name));
-	if (bBaseColorMetadataUniform)
-	{
-		m_renderMetadata.m_baseColorFactor = ResolveBaseColorFactor(*this);
-		if (currentBaseColorAlpha != m_renderMetadata.m_baseColorFactor.a) AdvanceRenderMetadataRevision();
-	}
 }
 
 RHI::RHIMaterialPtr Material::GetOrAddRHI(RHI::RHIVertexDescriptionPtr vertexDescription)
@@ -619,81 +364,17 @@ void Material::ForcelyUpdateUniforms()
 			}));
 }
 
-YAML::Node MaterialAsset::Serialize() const
-{
-	return Serialize(*m_pData);
-}
-
-YAML::Node MaterialAsset::Serialize(const Data& data)
-{
-	YAML::Node outData;
-
-	::Serialize(outData, "bEnableDepthTest", data.m_renderState.IsDepthTestEnabled());
-	::Serialize(outData, "bEnableZWrite", data.m_renderState.IsEnabledZWrite());
-	::Serialize(outData, "bSupportMultisampling", data.m_renderState.SupportMultisampling());
-	::Serialize(outData, "bCustomDepthShader", data.m_renderState.IsRequiredCustomDepthShader());
-	::Serialize(outData, "depthBias", data.m_renderState.GetDepthBias());
-	::Serialize(outData, "cullMode", data.m_renderState.GetCullMode());
-	::Serialize(outData, "fillMode", data.m_renderState.GetFillMode());
-	::Serialize(outData, "blendMode", data.m_renderState.GetBlendMode());
-	::Serialize(outData, "defines", data.m_shaderDefines);
-	::Serialize(outData, "samplers", data.m_samplers);
-	::Serialize(outData, "uniformsVec4", data.m_uniformsVec4);
-	::Serialize(outData, "uniformsFloat", data.m_uniformsFloat);
-	::Serialize(outData, "shaderUid", data.m_shader);
-	::Serialize(outData, "renderQueue", data.m_renderQueue);
-
-	return outData;
-}
-
-void MaterialAsset::Deserialize(const YAML::Node& outData)
-{
-	m_pData = TUniquePtr<Data>::Make();
-
-	bool bEnableDepthTest = true;
-	bool bEnableZWrite = true;
-	bool bSupportMultisampling = true;
-	bool bCustomDepthShader = false;
-	float depthBias = 0.0f;
-	RHI::ECullMode cullMode = RHI::ECullMode::Back;
-	RHI::EBlendMode blendMode = RHI::EBlendMode::None;
-	RHI::EFillMode fillMode = RHI::EFillMode::Fill;
-	std::string_view renderQueue = "Opaque";
-
-	m_pData->m_shaderDefines.Clear();
-	m_pData->m_uniformsVec4.Clear();
-	m_pData->m_uniformsFloat.Clear();
-
-	::Deserialize(outData, "bEnableDepthTest", bEnableDepthTest);
-	::Deserialize(outData, "bEnableZWrite", bEnableZWrite);
-	::Deserialize(outData, "bCustomDepthShader", bCustomDepthShader);
-	::Deserialize(outData, "bSupportMultisampling", bSupportMultisampling);
-	::Deserialize(outData, "depthBias", depthBias);
-	::Deserialize(outData, "cullMode", cullMode);
-	::Deserialize(outData, "fillMode", fillMode);
-	::Deserialize(outData, "blendMode", blendMode);
-	::Deserialize(outData, "defines", m_pData->m_shaderDefines);
-	::Deserialize(outData, "samplers", m_pData->m_samplers);
-	::Deserialize(outData, "uniformsVec4", m_pData->m_uniformsVec4);
-	::Deserialize(outData, "uniformsFloat", m_pData->m_uniformsFloat);
-	::Deserialize(outData, "shaderUid", m_pData->m_shader);
-	::Deserialize(outData, "renderQueue", renderQueue);
-
-	m_pData->m_renderQueue = renderQueue;
-	const size_t tag = HashString(renderQueue);
-	m_pData->m_renderState = RHI::RenderState(bEnableDepthTest, bEnableZWrite, depthBias, bCustomDepthShader, cullMode, blendMode, fillMode, tag, bSupportMultisampling);
-}
-
 MaterialImporter::MaterialImporter(MaterialAssetInfoHandler* infoHandler)
 {
 	SAILOR_PROFILE_FUNCTION();
 	m_allocator = ObjectAllocatorPtr::Make(EAllocationPolicy::SharedMemory_MultiThreaded);
-	infoHandler->Subscribe(this);
+	m_source = TUniquePtr<Source>::Make(*this, *infoHandler);
 }
 
 MaterialImporter::~MaterialImporter()
 {
-	for (auto& instance : m_loadedMaterials)
+	m_source->Unsubscribe();
+	for (auto& instance : m_source->m_loadedMaterials)
 	{
 		instance.m_second.DestroyObject(m_allocator);
 	}
@@ -730,10 +411,10 @@ void MaterialImporter::OnUpdateAssetInfo(AssetInfoPtr assetInfo, bool bWasExpire
 		return;
 	}
 
-	auto& promise = m_promises.At_Lock(uid, nullptr);
+	auto& promise = m_source->m_promises.At_Lock(uid, nullptr);
 	promise = CreateMaterialTask(material, asset, true, promise);
 	auto task = promise;
-	m_promises.Unlock(uid);
+	m_source->m_promises.Unlock(uid);
 	auto acknowledge = Tasks::CreateTask<bool>("Acknowledge material reload"_h, [registry, token, task]()
 		{
 			const bool succeeded = task->GetResult().IsValid();
@@ -748,51 +429,7 @@ void MaterialImporter::OnUpdateAssetInfo(AssetInfoPtr assetInfo, bool bWasExpire
 
 bool MaterialImporter::IsMaterialLoaded(FileId uid) const
 {
-	return m_loadedMaterials.ContainsKey(uid);
-}
-
-TSharedPtr<MaterialAsset> MaterialImporter::LoadMaterialAsset(FileId uid)
-{
-	SAILOR_PROFILE_FUNCTION();
-
-	if (MaterialAssetInfoPtr materialAssetInfo = dynamic_cast<MaterialAssetInfoPtr>(App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr(uid)))
-	{
-		SAILOR_PROFILE_TEXT(materialAssetInfo->GetAssetFilepath());
-
-		const std::string& filepath = materialAssetInfo->GetAssetFilepath();
-
-		std::string materialYaml;
-		if (!AssetRegistry::ReadAllTextFile(filepath, materialYaml))
-		{
-			SAILOR_LOG_ERROR("Cannot read material YAML '%s'.", filepath.c_str());
-			return TSharedPtr<MaterialAsset>();
-		}
-
-		YAML::Node yamlNode;
-		std::string yamlDiagnostic;
-		if (!External::TryLoadYaml(materialYaml, yamlNode, yamlDiagnostic))
-		{
-			SAILOR_LOG_ERROR("Cannot parse material YAML '%s': %s", filepath.c_str(), yamlDiagnostic.c_str());
-			return TSharedPtr<MaterialAsset>();
-		}
-
-		auto material = TSharedPtr<MaterialAsset>::Make();
-		if (!External::GuardYamlExceptions(
-				[&material, &yamlNode]()
-				{
-					material->Deserialize(yamlNode);
-				},
-				yamlDiagnostic))
-		{
-			SAILOR_LOG_ERROR("Cannot deserialize material YAML '%s': %s", filepath.c_str(), yamlDiagnostic.c_str());
-			return TSharedPtr<MaterialAsset>();
-		}
-
-		return material;
-	}
-
-	SAILOR_LOG("Cannot find material asset info with FileId: %s", uid.ToString().c_str());
-	return TSharedPtr<MaterialAsset>();
+	return m_source->m_loadedMaterials.ContainsKey(uid);
 }
 
 const FileId& MaterialImporter::CreateMaterialAsset(const std::string& assetFilepath, MaterialAsset::Data data)
@@ -827,14 +464,14 @@ const FileId& MaterialImporter::CreateMaterialAsset(const std::string& assetFile
 MaterialPtr MaterialImporter::GetLoadedMaterial(FileId uid)
 {
 	MaterialPtr material;
-	m_loadedMaterials.TryGet(uid, material);
+	m_source->m_loadedMaterials.TryGet(uid, material);
 	return material;
 }
 
 Tasks::TaskPtr<MaterialPtr> MaterialImporter::GetLoadPromise(FileId uid)
 {
 	Tasks::TaskPtr<MaterialPtr> promise;
-	m_promises.TryGet(uid, promise);
+	m_source->m_promises.TryGet(uid, promise);
 	return promise;
 }
 
@@ -845,16 +482,7 @@ Tasks::TaskPtr<MaterialPtr> MaterialImporter::CreateMaterialTask(
 	ShaderSetPtr shader;
 	auto loadShader = App::GetSubmodule<ShaderCompiler>()->LoadShader(
 		asset->GetShader(), shader, ResolveForwardDefines(*asset));
-	TVector<TPair<std::string, Tasks::TaskPtr<TexturePtr>>> samplers;
-	for (const auto& sampler : asset->GetSamplers())
-	{
-		if (*sampler.m_second)
-		{
-			TexturePtr texture;
-			samplers.Emplace(sampler.m_first,
-				App::GetSubmodule<TextureImporter>()->LoadTexture(*sampler.m_second, texture, !bTransient));
-		}
-	}
+	auto samplers = LoadSamplers(*asset, bTransient);
 	const std::string filename = bTransient ? "Transient material preview" :
 		App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr(material->GetFileId())->GetAssetFilepath();
 
@@ -870,7 +498,7 @@ Tasks::TaskPtr<MaterialPtr> MaterialImporter::CreateMaterialTask(
 
 			Material prepared(material->GetFileId());
 			prepared.m_shader = shader;
-			prepared.m_renderState = asset->GetRenderState();
+			prepared.ApplyProperties(*asset);
 			for (const auto& sampler : samplers)
 			{
 				auto texture = sampler.m_second ? sampler.m_second->GetResult() : TexturePtr{};
@@ -882,15 +510,6 @@ Tasks::TaskPtr<MaterialPtr> MaterialImporter::CreateMaterialTask(
 				}
 				prepared.m_samplers.Insert(StringHash::Runtime(sampler.m_first), texture);
 			}
-			for (const auto& uniform : asset->GetUniformsVec4())
-			{
-				prepared.m_uniformsVec4.Insert(StringHash::Runtime(uniform.m_first), *uniform.m_second);
-			}
-			for (const auto& uniform : asset->GetUniformsFloat())
-			{
-				prepared.m_uniformsFloat.Insert(StringHash::Runtime(uniform.m_first), *uniform.m_second);
-			}
-
 			prepared.UpdateRHIResourceAndUniforms();
 			if (prepared.IsDirty() || !prepared.m_commonShaderBindings)
 			{
@@ -973,14 +592,14 @@ Tasks::TaskPtr<MaterialPtr> MaterialImporter::CreateTransientMaterial(TSharedPtr
 Tasks::TaskPtr<MaterialPtr> MaterialImporter::LoadMaterial(FileId uid, MaterialPtr& outMaterial)
 {
 	SAILOR_PROFILE_FUNCTION();
-	auto& promise = m_promises.At_Lock(uid, nullptr);
-	auto& material = m_loadedMaterials.At_Lock(uid, MaterialPtr{});
+	auto& promise = m_source->m_promises.At_Lock(uid, nullptr);
+	auto& material = m_source->m_loadedMaterials.At_Lock(uid, MaterialPtr{});
 	if (promise && !promise->IsFinished())
 	{
 		outMaterial = material;
 		auto task = promise;
-		m_loadedMaterials.Unlock(uid);
-		m_promises.Unlock(uid);
+		m_source->m_loadedMaterials.Unlock(uid);
+		m_source->m_promises.Unlock(uid);
 		return task;
 	}
 	if (material && material->m_bIsInitialized.load(std::memory_order_acquire) &&
@@ -988,8 +607,8 @@ Tasks::TaskPtr<MaterialPtr> MaterialImporter::LoadMaterial(FileId uid, MaterialP
 	{
 		outMaterial = material;
 		auto task = Tasks::TaskPtr<MaterialPtr>::Make(material);
-		m_loadedMaterials.Unlock(uid);
-		m_promises.Unlock(uid);
+		m_source->m_loadedMaterials.Unlock(uid);
+		m_source->m_promises.Unlock(uid);
 		return task;
 	}
 
@@ -997,8 +616,8 @@ Tasks::TaskPtr<MaterialPtr> MaterialImporter::LoadMaterial(FileId uid, MaterialP
 	if (!asset)
 	{
 		outMaterial = nullptr;
-		m_loadedMaterials.Unlock(uid);
-		m_promises.Unlock(uid);
+		m_source->m_loadedMaterials.Unlock(uid);
+		m_source->m_promises.Unlock(uid);
 		return {};
 	}
 	if (!material)
@@ -1008,26 +627,26 @@ Tasks::TaskPtr<MaterialPtr> MaterialImporter::LoadMaterial(FileId uid, MaterialP
 	promise = CreateMaterialTask(material, asset, false, promise);
 	outMaterial = material;
 	auto task = promise;
-	m_loadedMaterials.Unlock(uid);
-	m_promises.Unlock(uid);
+	m_source->m_loadedMaterials.Unlock(uid);
+	m_source->m_promises.Unlock(uid);
 	task->Run();
 	return task;
 }
 
 void MaterialImporter::CollectGarbage()
 {
-	m_promises.LockAll();
-	auto ids = m_promises.GetKeys();
-	m_promises.UnlockAll();
+	m_source->m_promises.LockAll();
+	auto ids = m_source->m_promises.GetKeys();
+	m_source->m_promises.UnlockAll();
 
 	for (const auto& id : ids)
 	{
-		auto promise = m_promises.At_Lock(id);
+		auto promise = m_source->m_promises.At_Lock(id);
 		if (!promise || promise->IsFinished())
 		{
-			m_promises.ForcelyRemove(id);
+			m_source->m_promises.ForcelyRemove(id);
 		}
-		m_promises.Unlock(id);
+		m_source->m_promises.Unlock(id);
 	}
 
 	CollectPendingUnloads();
@@ -1036,7 +655,7 @@ void MaterialImporter::CollectGarbage()
 bool MaterialImporter::TryUnloadAsset(FileId uid, bool bForce)
 {
 	MaterialPtr retired;
-	const bool bUnloaded = TryUnloadCachedAsset(uid, bForce, m_promises, m_loadedMaterials,
+	const bool bUnloaded = TryUnloadCachedAsset(uid, bForce, m_source->m_promises, m_source->m_loadedMaterials,
 		[](MaterialPtr& material)
 		{
 			if (material.GetNumRetainedReferences() != 1 + material->m_reloadSources.Num())

@@ -24,6 +24,8 @@
 
 namespace Sailor
 {
+	class MaterialAsset;
+
 	class Material : public Object
 	{
 	public:
@@ -80,6 +82,7 @@ namespace Sailor
 
 	protected:
 
+		void ApplyProperties(const MaterialAsset& asset);
 		void AdvanceContentRevision(bool bSurfaceChanged = true);
 		void AdvanceRenderMetadataRevision();
 		void UpdateRenderMetadata();
@@ -148,15 +151,15 @@ namespace Sailor
 		friend class MaterialImporter;
 	};
 
-	class MaterialImporter final : public TSubmodule<MaterialImporter>, public IAssetInfoHandlerListener, public IUnloadableAssetFactory
+	class MaterialImporter final : public TSubmodule<MaterialImporter>, public IUnloadableAssetFactory
 	{
 	public:
 
 		SAILOR_API MaterialImporter(MaterialAssetInfoHandler* infoHandler);
 		SAILOR_API virtual ~MaterialImporter() override;
 
-		SAILOR_API virtual void OnImportAsset(AssetInfoPtr assetInfo) override;
-		SAILOR_API virtual void OnUpdateAssetInfo(AssetInfoPtr assetInfo, bool bWasExpired) override;
+		SAILOR_API void OnImportAsset(AssetInfoPtr assetInfo);
+		SAILOR_API void OnUpdateAssetInfo(AssetInfoPtr assetInfo, bool bWasExpired);
 
 		SAILOR_API TSharedPtr<MaterialAsset> LoadMaterialAsset(FileId uid);
 
@@ -185,8 +188,17 @@ namespace Sailor
 			TSharedPtr<MaterialAsset> asset, bool bHotReload, const Tasks::ITaskPtr& previous,
 			bool bTransient = false);
 
-		TConcurrentMap<FileId, Tasks::TaskPtr<MaterialPtr>> m_promises;
-		TConcurrentMap<FileId, MaterialPtr> m_loadedMaterials;
+		using SamplerLoads = TVector<TPair<std::string, Tasks::TaskPtr<TexturePtr>>>;
+		static SamplerLoads LoadSamplers(const MaterialAsset& asset, bool bTransient = false);
+
+		struct Source final : TAssetSource<MaterialImporter>
+		{
+			using TAssetSource<MaterialImporter>::TAssetSource;
+			TConcurrentMap<FileId, Tasks::TaskPtr<MaterialPtr>> m_promises;
+			TConcurrentMap<FileId, MaterialPtr> m_loadedMaterials;
+		};
+
+		TUniquePtr<Source> m_source;
 
 		Memory::ObjectAllocatorPtr m_allocator;
 	};

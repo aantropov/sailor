@@ -113,8 +113,14 @@ unload request runs during garbage collection. The `Force` variant waits for
 outstanding work and reports failure while a consumer still holds the object.
 
 The browser reads `game.json` to locate the startup geometry in `geometry.bin`,
-the mesh and texture files, and content files named by hash. The player
-mounts the latter at their original virtual paths before deserialization.
+mesh and texture files, and source files for the engine. The player mounts
+hash-named `*.data` files and inline material text at their original virtual paths
+before deserialization. The shared material importer reads each `.mat` file.
+Inlining these small files avoids one HTTP request per material. The shader
+catalog keeps defines and default values once per asset across permutations.
+CPU texture requests, including heightmaps, use the desktop decoder and the
+format in the texture metadata.
+
 The cooker writes vertex data and LOD indices once per model and mesh selection.
 Material overrides share those buffers. Before a graphics device exists, the
 model factory already exposes the mesh handles, material slots and bounds.

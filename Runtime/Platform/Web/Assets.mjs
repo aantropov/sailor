@@ -23,7 +23,7 @@ export function withBytes(game, bytes, receive) {
 
 // Node validation and the player mount identical, read-only content before BeginPlay.
 export async function startGame(game, scene, catalog, manifest, read, width, height) {
-    const { files } = manifest;
+    const { files, ...layout } = manifest;
     if (!game._SailorStartPackage || !game.FS || !files)
     {
         throw new Error("Rebuild the WebAssembly runtime for the asset catalog.");
@@ -35,19 +35,20 @@ export async function startGame(game, scene, catalog, manifest, read, width, hei
     async function mount() {
         for (const [path, file] of queue)
         {
-            if (!/^[a-f0-9]{32}\.data$/i.test(file) || /[\\:\0]/.test(path) ||
+            const inline = typeof file?.text === "string";
+            if ((!inline && (typeof file !== "string" || !/^[a-f0-9]{32}\.data$/i.test(file))) || /[\\:\0]/.test(path) ||
                 path.split("/").some(part => !part || part === "." || part === ".."))
             {
                 throw new Error("Invalid content entry " + path);
             }
             const dest = "/Content/" + path;
-            const bytes = await read(file);
+            const bytes = inline ? new TextEncoder().encode(file.text) : await read(file);
             game.FS.mkdirTree(dest.slice(0, dest.lastIndexOf("/")));
             game.FS.writeFile(dest, bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), { canOwn: true });
         }
     }
     await Promise.all(Array.from({ length: Math.min(6, entries.length) }, mount));
-    const resources = new TextEncoder().encode(JSON.stringify(manifest));
+    const resources = new TextEncoder().encode(JSON.stringify(layout));
     return withBytes(game, scene, (world, length) =>
         withBytes(game, catalog, (index, size) =>
             withBytes(game, resources, (data, bytes) =>

@@ -72,17 +72,38 @@ void Package::LoadMaterial(const Json& entry, const Json& catalog)
 {
 	auto& driver = Renderer::GetDriver();
 	const auto shader = ShaderCompiler::Source::Get().GetProgram(StringHash::Runtime(Text(entry, "program")));
-	const RenderState state(entry.at("depthTest"), entry.at("depthWrite"), 0, entry.at("depth"),
-		magic_enum::enum_cast<ECullMode>(Text(entry, "cull")).value(),
-		magic_enum::enum_cast<EBlendMode>(Text(entry, "blend")).value(),
-		EFillMode::Fill, size_t(HashString(Text(entry, "queue"))));
+	const auto& id = Text(entry, "fileId");
+	const auto source = id.empty() ? TSharedPtr<MaterialAsset>{} :
+		App::GetSubmodule<MaterialImporter>()->LoadMaterialAsset(FileId(id));
+	if (!id.empty() && !source)
+	{
+		throw std::runtime_error("Missing material " + id);
+	}
+	const auto state = source ? source->GetRenderState() : RenderState(true, true, 0, false,
+		ECullMode::Back, EBlendMode::None, EFillMode::Fill, "Opaque"_h.GetHash());
 	auto description = entry.at("skinned").get<bool>() ? driver->GetOrAddVertexDescription<VertexP3N3T3B3UV2C4I4W4>() :
 		driver->GetOrAddVertexDescription<VertexP3N3T3B3UV2C4>();
 	Material material;
 	material.rhi = driver->CreateMaterial(description, EPrimitiveTopology::TriangleList, state, shader);
 	auto bindings = material.rhi->GetBindings();
 	const auto layout = bindings->GetLayoutBindings();
-	const auto& uniforms = entry.at("uniforms");
+	const auto defaults = App::GetSubmodule<ShaderCompiler>()->LoadShaderAsset(shader->GetFileId());
+	TMap<StringHash, glm::vec4> uniforms;
+	auto apply = [&](const auto& values)
+	{
+		for (const auto& value : values)
+		{
+			const std::string_view name = value.m_first;
+			uniforms[StringHash::Runtime(name.substr(name.rfind('.') + 1))] = glm::vec4(*value.m_second);
+		}
+	};
+	apply(defaults->GetDefaultUniformsFloat());
+	apply(defaults->GetDefaultUniformsVec4());
+	if (source)
+	{
+		apply(source->GetUniformsFloat());
+		apply(source->GetUniformsVec4());
+	}
 	const auto& textures = entry.at("textures");
 	material.hasBaseColor = textures.contains("baseColorSampler");
 	for (const auto& field : layout)
@@ -127,14 +148,14 @@ void Package::LoadMaterial(const Json& entry, const Json& catalog)
 					memcpy(bytes.GetData() + member.m_absoluteOffset, &present, sizeof(present));
 					continue;
 				}
-				const auto value = uniforms.find(member.m_name.ToString());
-				if (value == uniforms.end())
+				const glm::vec4* value = nullptr;
+				if (!uniforms.Find(member.m_name, value))
 				{
 					continue;
 				}
-				for (size_t i = 0; i < value->size() && i < member.m_size / 4; ++i)
+				for (size_t i = 0; i < 4 && i < member.m_size / 4; ++i)
 				{
-					const auto number = value->at(i).get<float>();
+					const auto number = (*value)[i];
 					const auto word = member.m_type == EShaderBindingMemberType::Int ?
 						uint32_t(number) : std::bit_cast<uint32_t>(number);
 					memcpy(bytes.GetData() + member.m_absoluteOffset + i * 4, &word, 4);
@@ -153,7 +174,7 @@ void Package::LoadMaterial(const Json& entry, const Json& catalog)
 		}
 	}
 	bindings->RecalculateCompatibility();
-	if (const auto& id = Text(entry, "fileId"); !id.empty())
+	if (!id.empty())
 	{
 		AssetRegistry::Source::Get().RegisterMaterial(FileId(id), material.rhi);
 	}

@@ -42,26 +42,6 @@ void AssetRegistry::NotifyTextReadForTests(const std::filesystem::path& path)
 }
 #endif
 
-std::string AssetRegistry::GetContentFolder()
-{
-	return GetWorkspaceContentFolder();
-}
-
-std::string AssetRegistry::GetWorkspaceContentFolder()
-{
-	return AsFolderPath(App::GetWorkspaceContext().GetContent());
-}
-
-std::string AssetRegistry::GetEngineContentFolder()
-{
-	return AsFolderPath(App::GetWorkspaceContext().GetEngineContent());
-}
-
-std::string AssetRegistry::GetCacheFolder()
-{
-	return AsFolderPath(App::GetWorkspaceContext().GetCache());
-}
-
 AssetRegistry::AssetRegistry() : AssetRegistry(App::GetWorkspaceContext(), App::GetSubmodule<Tasks::Scheduler>())
 {
 }
@@ -98,17 +78,6 @@ bool AssetRegistry::ResolveContentFile(std::string_view virtualPath, AssetReadLo
 		return false;
 	}
 	outLocation = winner.Value();
-	return true;
-}
-
-bool AssetRegistry::GetContentFileModificationTime(std::string_view virtualPath, std::time_t& outTimestamp) const
-{
-	AssetReadLocation location;
-	if (!ResolveContentFile(virtualPath, location))
-	{
-		return false;
-	}
-	outTimestamp = Utils::GetFileModificationTime(PathToUtf8(location.m_physicalPath));
 	return true;
 }
 

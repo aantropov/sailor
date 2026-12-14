@@ -19,16 +19,6 @@ namespace Sailor::AssetRegistryInternal
 	std::atomic<uint64_t> g_nextAssetProcessingGeneration = 0;
 	thread_local AssetScanSourceRevisionCache* g_activeSourceRevisionCache = nullptr;
 
-	std::string AsFolderPath(const std::filesystem::path& path)
-	{
-		std::string result = PathToUtf8(path);
-		if (!result.ends_with('/'))
-		{
-			result += '/';
-		}
-		return result;
-	}
-
 	std::string PathKey(const std::filesystem::path& path)
 	{
 		std::string value = PathToUtf8(path.lexically_normal());

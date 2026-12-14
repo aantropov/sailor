@@ -5,6 +5,7 @@
 #include "AssetRegistry/Shader/ShaderCompiler.h"
 #include "AssetRegistry/Texture/TextureImporter.h"
 #include "AssetRegistry/Texture/TextureStreamingInternal.h"
+#include "Core/FileRevision.h"
 #include "RHI/Material.h"
 #include "RHI/Texture.h"
 
@@ -70,6 +71,50 @@ AssetInfo::AssetInfo()
 {
 	m_metaLoadTime = std::time(nullptr);
 	m_assetImportTime = 0;
+}
+
+namespace
+{
+	std::string AsFolderPath(const std::filesystem::path& path)
+	{
+		std::string result = Workspace::PathToUtf8(path);
+		if (!result.ends_with('/'))
+		{
+			result += '/';
+		}
+		return result;
+	}
+}
+
+std::string AssetRegistry::GetContentFolder()
+{
+	return GetWorkspaceContentFolder();
+}
+
+std::string AssetRegistry::GetWorkspaceContentFolder()
+{
+	return AsFolderPath(App::GetWorkspaceContext().GetContent());
+}
+
+std::string AssetRegistry::GetEngineContentFolder()
+{
+	return AsFolderPath(App::GetWorkspaceContext().GetEngineContent());
+}
+
+std::string AssetRegistry::GetCacheFolder()
+{
+	return AsFolderPath(App::GetWorkspaceContext().GetCache());
+}
+
+bool AssetRegistry::GetContentFileModificationTime(std::string_view virtualPath, std::time_t& outTimestamp) const
+{
+	AssetReadLocation location;
+	if (!ResolveContentFile(virtualPath, location))
+	{
+		return false;
+	}
+	outTimestamp = Utils::GetFileModificationTime(Workspace::PathToUtf8(location.m_physicalPath));
+	return true;
 }
 
 bool AssetRegistry::ReadAllTextFile(const std::string& filename, std::string& text)

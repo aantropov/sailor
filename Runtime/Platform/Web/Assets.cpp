@@ -236,6 +236,8 @@ namespace
 				m_shader = material->GetSourceShader();
 				m_renderState = material->GetRenderState();
 				m_commonShaderBindings = material->GetBindings();
+				AdvanceContentRevision();
+				AdvanceRenderMetadataRevision();
 				m_bIsInitialized.store(true, std::memory_order_release);
 			}
 		}
@@ -377,13 +379,14 @@ Tasks::TaskPtr<TexturePtr> TextureImporter::LoadTexture(FileId uid, TexturePtr& 
 		}
 		return texture;
 	});
-	if (out && (!bMaterial || out->HasCpuData()))
+	if (out)
 	{
 		// Direct consumers keep the full image even if a material requested a preview first.
-		out.DynamicCast<PackagedTexture>()->m_direct = true;
+		auto& direct = out.DynamicCast<PackagedTexture>()->m_direct;
+		direct |= !bMaterial || out->HasCpuData();
 		if (source.m_deviceReady)
 		{
-			Package::Get().RequestImage(static_cast<uint32_t>(GetTextureIndex(uid)), true);
+			Package::Get().RequestImage(static_cast<uint32_t>(GetTextureIndex(uid)), direct);
 		}
 	}
 	return task;
@@ -391,8 +394,6 @@ Tasks::TaskPtr<TexturePtr> TextureImporter::LoadTexture(FileId uid, TexturePtr& 
 
 MaterialImporter::MaterialImporter(MaterialAssetInfoHandler*) : m_allocator(Memory::ObjectAllocatorPtr::Make(EAllocationPolicy::SharedMemory_MultiThreaded)) {}
 MaterialImporter::~MaterialImporter() = default;
-void MaterialImporter::OnImportAsset(AssetInfoPtr) {}
-void MaterialImporter::OnUpdateAssetInfo(AssetInfoPtr, bool) {}
 
 TexturePtr TextureImporter::GetLoadedTexture(FileId uid)
 {
@@ -423,7 +424,21 @@ Tasks::TaskPtr<MaterialPtr> MaterialImporter::LoadMaterial(FileId uid, MaterialP
 	auto& source = AssetRegistry::Source::Get();
 	return source.Load(uid, out, this, [&](const YAML::Node&, const auto& allocator)
 	{
+		const auto asset = LoadMaterialAsset(uid);
+		if (!asset)
+		{
+			throw std::runtime_error("Missing material " + uid.ToString());
+		}
 		auto material = TObjectPtr<PackagedMaterial>::Make(allocator, uid);
+		material->ApplyProperties(*asset);
+		for (const auto& sampler : LoadSamplers(*asset))
+		{
+			if (!sampler.m_second || !sampler.m_second->GetResult())
+			{
+				throw std::runtime_error("Missing sampler " + sampler.m_first + " in " + uid.ToString());
+			}
+			material->m_samplers.Insert(StringHash::Runtime(sampler.m_first), sampler.m_second->GetResult());
+		}
 		const TVector<RHI::RHIMaterialPtr>* variants = nullptr;
 		if (source.m_materials.Find(uid, variants))
 		{
@@ -499,11 +514,6 @@ FileId AssetRegistry::Source::RegisterShader(std::string_view path)
 	registry->m_fileIds.Add(key, info->m_fileId);
 	registry->m_loadedAssetInfo.Add(info->m_fileId, info);
 	return info->m_fileId;
-}
-
-std::string AssetRegistry::GetCacheFolder()
-{
-	return "/Cache/";
 }
 
 bool AssetRegistry::ResolveContentFile(std::string_view path, AssetReadLocation& location) const

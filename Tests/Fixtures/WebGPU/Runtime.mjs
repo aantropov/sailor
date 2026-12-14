@@ -40,13 +40,15 @@ test("Content is mounted by virtual path before game startup, without a packed b
     game.FS = { mkdirTree() {}, writeFile(path, bytes) { files.set(path, [...bytes]); } };
     game._SailorStartPackage = (world, length, width, height, catalog, size, address, bytes) => {
         const manifest = JSON.parse(new TextDecoder().decode(game.HEAPU8.subarray(address, address + bytes)));
-        assert.deepEqual(manifest.files, content);
-        assert.equal(files.size, 9);
+        assert.deepEqual(manifest, { models: [] });
+        assert.equal(files.size, 10);
+        assert.deepEqual(files.get("/Content/house.mat"), [...new TextEncoder().encode(content["house.mat"].text)]);
         assert.deepEqual(files.get("/Content/StreamingAssets/таблица.txt"), [1, 2]);
         return 3;
     };
     const content = Object.fromEntries(Array.from({ length: 8 }, (_, i) => ["actors/" + i + ".glb", file]));
     content["StreamingAssets/таблица.txt"] = file;
+    content["house.mat"] = { text: "name: Кућа\n" };
     const read = async id => {
         assert.equal(id, file);
         peak = Math.max(peak, ++running);
@@ -54,13 +56,19 @@ test("Content is mounted by virtual path before game startup, without a packed b
         --running;
         return data;
     };
-    assert.equal(await startGame(game, data, data, { files: content }, read, 10, 10), 3);
+    assert.equal(await startGame(game, data, data, { files: content, models: [] }, read, 10, 10), 3);
     assert.ok(peak > 1 && peak <= 6);
     for (const bad of ["../escape", "/Content/bad", "a/./b", "C:/bad", "a\\b", "a//b", "x\0y"])
     {
-        await assert.rejects(startGame(game, data, data, { files: { [bad]: file } }, assert.fail), /Invalid content entry/);
+        for (const entry of [file, { text: "test" }])
+        {
+            await assert.rejects(startGame(game, data, data, { files: { [bad]: entry } }, assert.fail), /Invalid content entry/);
+        }
     }
-    await assert.rejects(startGame(game, data, data, { files: { valid: "../x.data" } }, assert.fail), /Invalid content entry/);
+    for (const entry of ["../x.data", { text: 3 }, null, [file]])
+    {
+        await assert.rejects(startGame(game, data, data, { files: { valid: entry } }, assert.fail), /Invalid content entry/);
+    }
     await assert.rejects(startGame(game, data, data, { files: { valid: file } }, async () => { throw new Error("missing file"); }), /missing file/);
 });
 

@@ -22,6 +22,8 @@ add_library(SailorWebRuntime STATIC
   Runtime/AssetRegistry/Animation/AnimationPose.cpp
   Runtime/AssetRegistry/FrameGraph/FrameGraphParser.cpp
   Runtime/AssetRegistry/Landscape/LandscapeVegetationAsset.cpp
+  Runtime/AssetRegistry/Material/Material.cpp
+  Runtime/AssetRegistry/Material/MaterialAsset.cpp
   Runtime/AssetRegistry/Material/MaterialAssetInfo.cpp
   Runtime/AssetRegistry/Model/GltfAccessor.cpp
   Runtime/AssetRegistry/Model/GltfFileSystem.cpp

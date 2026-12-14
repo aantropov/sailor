@@ -266,6 +266,7 @@ namespace
 			| static_cast<uint8_t>(EWorldBehaviourBit::CallBeginPlay) | static_cast<uint8_t>(EWorldBehaviourBit::EcsTickable);
 		world = TUniquePtr<World>::Make(scene["name"].as<std::string>("Sailor"), mask);
 		AssetRegistry::Source::Get().LoadPackage(catalog["assets"], world->GetAllocator());
+		ShaderCompiler::Source::Get().LoadAssets(catalog["shaders"]);
 		LoadWorld(scene);
 		for (const auto& owner : catalog["audioOwners"])
 		{

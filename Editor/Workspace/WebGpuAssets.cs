@@ -20,6 +20,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
     readonly record struct WebVertex(WorldChunkGeometry.Vertex Vertex, Vector3 Tangent, Vector3 Bitangent);
     readonly Dictionary<string, string> _programs = [];
     readonly Dictionary<string, Map> _shaders = [];
+    readonly HashSet<string> _generatedDepth = [];
     readonly Dictionary<string, object> _jobs = [];
     sealed record Asset(string Path, Map Metadata);
     sealed record Mesh(Guid FileId, int MeshIndex, string? File, long Bytes, int Lods, float Reduction);
@@ -37,7 +38,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
     readonly Dictionary<(Guid Id, bool Skinned, int Landscape), int> _materialIds = [];
     readonly Map _package = new();
     readonly Dictionary<Guid, string> _files = [];
-    readonly Dictionary<string, string> _contentFiles = new(StringComparer.Ordinal);
+    readonly Dictionary<string, object> _contentFiles = new(StringComparer.Ordinal);
     static string Number<T>(T value) where T : IFormattable => value.ToString(null, CultureInfo.InvariantCulture);
     readonly List<object> _audio = [];
     readonly Sequence _audioOwners = new();
@@ -62,6 +63,8 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         try
         {
             using var geometry = File.Create(Path.Combine(output, "geometry.bin"));
+            content = WorkspacePathPolicy.NormalizePhysicalPath(content);
+            engineContent = WorkspacePathPolicy.NormalizePhysicalPath(engineContent);
             var exporter = new WebGpuAssets(output, content, engineContent, geometry, report, token);
             if (workspace != null)
             {
@@ -80,7 +83,6 @@ internal sealed partial class WebGpuAssets(string output, string content, string
                 exporter.Index(engineContent);
             }
             exporter.WriteWorld(Read(WorkspacePathPolicy.ResolveOwnedPath(content, scene, "Startup scene")));
-            exporter.IncludeRendererShaders();
             File.WriteAllText(jobFile, JsonSerializer.Serialize(exporter._jobs, JsonSerializerOptions.Web));
             return exporter._clouds != null;
         }
@@ -128,6 +130,10 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         if (relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
         {
             relative = Path.GetRelativePath(engineContent, path);
+        }
+        if (!WorkspacePathPolicy.IsSafeRelativePath(relative))
+        {
+            throw new InvalidDataException("Invalid content path for " + Path.GetFileName(path));
         }
         return relative.Replace('\\', '/');
     }
@@ -223,11 +229,25 @@ internal sealed partial class WebGpuAssets(string output, string content, string
             }
             IncludeFile(relative, path);
         }
+        IncludeRendererShaders();
+        var shaders = new Map();
+        foreach (var (path, source) in _shaders)
+        {
+            // Program permutations share one ShaderAsset. GLSL stays in the build inputs.
+            var metadata = new Map(source.Children.Where(field =>
+                !field.Key.ToString().StartsWith("glsl", StringComparison.Ordinal)));
+            if (_generatedDepth.Contains(path))
+            {
+                // The compiler derives this permutation for custom depth passes.
+                metadata.Children["defines"] = new Sequence(Items(source, "defines").Children) { "DEPTH_ONLY" };
+            }
+            shaders.Add(ContentPath(path), metadata);
+        }
         // Repacking or reordering resources must leave the world and its FileIds intact.
         Write("scene.world", new Map { { "name", name }, { "prefabs", prefabs } });
         Write("assets.yaml", new Map
         {
-            { "version", "3" }, { "assets", _package },
+            { "version", "3" }, { "assets", _package }, { "shaders", shaders },
             { "streams", _streams }, { "landscapes", _landscapes }, { "audioOwners", _audioOwners },
             { "quality", _quality }, { "graphics", _profile }, { "renderers", _renderers }
         });
@@ -615,11 +635,15 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         if (id != Guid.Empty)
         {
             var material = Resolve(id, "Material");
+            var text = File.ReadAllText(material.Path);
             if (!_package.Children.ContainsKey(id.ToString()))
             {
                 _package.Add(id.ToString(), CatalogAsset("material", material));
+                // Mount short .mat files without issuing a separate HTTP request for every material.
+                _contentFiles.Add(ContentPath(material.Path), new { text });
             }
-            data = Read(material.Path);
+            using var reader = new StringReader(text);
+            data = ReadMapping(material.Path, reader);
         }
         var shader = Reference(data, "shaderUid") is { } uid ? Resolve(uid, "Shader").Path :
             Find(landscape >= 0 ? "Shaders/Landscape.shader" : "Shaders/Standard_glTF.shader");
@@ -651,16 +675,6 @@ internal sealed partial class WebGpuAssets(string output, string content, string
             program = "material" + _programs.Count;
             _programs.Add(key, program);
             AddProgram(program, shader, defines);
-        }
-        var uniforms = new Dictionary<string, float[]>();
-        foreach (var section in new[] { "defaultUniformsFloat", "defaultUniformsVec4", "uniformsFloat", "uniformsVec4" })
-        {
-            var source = section.StartsWith("default", StringComparison.Ordinal) ? _shaders[shader] : data;
-            foreach (var (property, value) in Mapping(source, section))
-            {
-                var values = value is Sequence vector ? vector.Children.Select(Parse).ToArray() : [Parse(value)];
-                uniforms[property.ToString().Split('.').Last()] = values;
-            }
         }
         var textures = new Dictionary<string, Texture>();
         var samplers = Mapping(data, "samplers");
@@ -705,7 +719,11 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         bool prepass = !particle && (queue is "Opaque" or "Masked") && depthTest && depthWrite &&
             (_nodes.Contains("DepthPrepass") || _hasReflectionProbes);
         bool depth = prepass && Bool(data, "bCustomDepthShader", false);
-        if (depth && supported.Contains("DEPTH_ONLY") && !_jobs.ContainsKey(program + "Depth"))
+        if (depth && !supported.Contains("DEPTH_ONLY"))
+        {
+            _generatedDepth.Add(shader);
+        }
+        else if (depth && !_jobs.ContainsKey(program + "Depth"))
         {
             AddProgram(program + "Depth", shader, [..defines, "DEPTH_ONLY"]);
         }
@@ -742,14 +760,10 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         }
         return new
         {
-            fileId = id == Guid.Empty ? "" : id.ToString(), program, shadow, depth, skinned, particle, uniforms, textures,
-            queue, cull = Text(data, "cullMode", "Back"),
-            motion = defines.Contains("MOTIONS"), surface = defines.Contains("SSLR_SURFACE"),
-            blend = Text(data, "blendMode", "None"), depthWrite, depthTest
+            fileId = id == Guid.Empty ? "" : id.ToString(), program, shadow, depth, skinned, particle, textures,
+            queue, motion = defines.Contains("MOTIONS"), surface = defines.Contains("SSLR_SURFACE")
         };
     }
-
-    static float Parse(YamlNode node) => float.Parse(node.ToString(), CultureInfo.InvariantCulture);
 
     string Find(string relative)
     {
@@ -820,7 +834,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         {
             _package.Add(shaderId.ToString(), CatalogAsset("shader", _assets[shaderId]));
         }
-        _jobs.Add(id, new { name, stages, asset, defines, supported, inputs });
+        _jobs.Add(id, new { name, stages, asset, defines, inputs });
     }
 
     static void WriteVertices(WorldChunkGeometry.Surface surface, Stream target)

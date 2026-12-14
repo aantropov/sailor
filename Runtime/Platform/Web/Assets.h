@@ -59,6 +59,7 @@ namespace Sailor
 	struct ShaderCompiler::Source
 	{
 		static Source& Get() { return *App::GetSubmodule<ShaderCompiler>()->m_source; }
+		void LoadAssets(const YAML::Node& shaders);
 		void LoadPackage(const nlohmann::json& programs, const Memory::ObjectAllocatorPtr& allocator);
 		ShaderSetPtr GetProgram(StringHash id) const;
 

@@ -206,8 +206,12 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.True(sampler.GetProperty("repeat").GetBoolean());
         Assert.True(sampler.GetProperty("nearest").GetBoolean());
         Assert.True(File.Exists(Path.Combine(Output, sampler.GetProperty("file").GetString()!)));
-        var tint = material.GetProperty("uniforms").GetProperty("tint");
-        Assert.Equal(1f, tint[useOverride ? 0 : 1].GetSingle());
+        Assert.False(material.TryGetProperty("uniforms", out _));
+        var sourceFile = game.GetProperty("files").GetProperty("Probe.mat").GetProperty("text").GetString();
+        Assert.Equal(File.ReadAllText(Path.Combine(Content, "Probe.mat")), sourceFile);
+        var shader = (YamlMappingNode)catalog["shaders"]["Probe.shader"];
+        Assert.Equal("1", shader["defaultUniformsVec4"]["material.tint"][1].ToString());
+        Assert.DoesNotContain(shader.Children.Keys, field => field.ToString().StartsWith("glsl", StringComparison.Ordinal));
         using var jobs = JsonDocument.Parse(File.ReadAllText(Jobs));
         Assert.Equal("ImGuiUI.shader", jobs.RootElement.GetProperty("ui").GetProperty("name").GetString());
         var source = jobs.RootElement.GetProperty(material.GetProperty("program").GetString()!);
@@ -310,7 +314,7 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.Equal("true", catalog["graphics"]["cacheSkyEnvironmentMaps"].ToString());
         Assert.Equal("2", catalog["graphics"]["shadowCascadeCount"].ToString());
         Assert.False(File.Exists(Path.Combine(Output, "assets.bin")));
-        var contents = game.GetProperty("files").EnumerateObject().ToDictionary(item => item.Name, item =>
+        var contents = game.GetProperty("files").EnumerateObject().Where(item => item.Value.ValueKind == JsonValueKind.String).ToDictionary(item => item.Name, item =>
             File.ReadAllBytes(Path.Combine(Output, item.Value.GetString()!)));
         Assert.Equal(4, contents.Count);
         Assert.Equal(File.ReadAllBytes(Path.Combine(engine, "StarsColor.yaml")), contents["StarsColor.yaml"]);

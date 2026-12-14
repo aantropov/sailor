@@ -80,7 +80,6 @@ namespace Sailor::AssetRegistryInternal
 		AssetInfoPtr m_assetInfo = nullptr;
 	};
 
-	std::string AsFolderPath(const std::filesystem::path& path);
 	std::string Lowercase(std::string value);
 	std::string PathKey(const std::filesystem::path& path);
 	std::string VirtualPathKey(std::string path);

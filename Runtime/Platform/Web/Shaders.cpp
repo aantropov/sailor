@@ -101,14 +101,29 @@ namespace
 ShaderCompiler::ShaderCompiler(ShaderAssetInfoHandler*) : m_source(TUniquePtr<Source>::Make()) {}
 ShaderCompiler::~ShaderCompiler() = default;
 
+void ShaderCompiler::Source::LoadAssets(const YAML::Node& shaders)
+{
+	auto& registry = AssetRegistry::Source::Get();
+	for (const auto& entry : shaders)
+	{
+		auto asset = TSharedPtr<ShaderAsset>::Make();
+		asset->Deserialize(entry.second);
+		m_assets.Add(registry.RegisterShader(entry.first.Scalar()), std::move(asset));
+	}
+}
+
 void ShaderCompiler::Source::LoadPackage(const Json& programs, const Memory::ObjectAllocatorPtr& allocator)
 {
 	auto& driver = *static_cast<WebGPUGraphicsDriver*>(Renderer::GetDriver().GetRawPtr());
-	auto& registry = AssetRegistry::Source::Get();
+	auto* registry = App::GetSubmodule<AssetRegistry>();
 	for (const auto& [key, program] : programs.items())
 	{
 		const auto& path = program.at("asset").get_ref<const std::string&>();
-		const auto uid = registry.RegisterShader(path);
+		const auto uid = registry->GetOrLoadFile(path);
+		if (!m_assets.ContainsKey(uid))
+		{
+			throw std::runtime_error("Missing shader metadata for " + path);
+		}
 		const auto id = StringHash::Runtime(key);
 		const auto& name = program.at("name").get_ref<const std::string&>();
 		const auto load = [&](const char* code, EShaderStage kind)
@@ -120,21 +135,6 @@ void ShaderCompiler::Source::LoadPackage(const Json& programs, const Memory::Obj
 		for (const auto& item : program.at("defines"))
 		{
 			defines.Add(item.get<std::string>());
-		}
-		auto& asset = m_assets[uid];
-		if (!asset)
-		{
-			YAML::Node metadata;
-			for (const auto& keyword : program.at("supported"))
-			{
-				metadata["defines"].push_back(keyword.get<std::string>());
-			}
-			if (program.contains("depth"))
-			{
-				metadata["defines"].push_back("DEPTH_ONLY");
-			}
-			asset = TSharedPtr<ShaderAsset>::Make();
-			asset->Deserialize(metadata);
 		}
 		auto shader = ShaderSetPtr::Make(allocator, uid, defines);
 		if (program.contains("comp"))

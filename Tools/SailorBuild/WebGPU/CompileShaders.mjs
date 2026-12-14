@@ -446,7 +446,7 @@ export async function compileShaders(tools, jobs, report = console.log) {
     for (const [id, job] of Object.entries(jobs))
     {
         const layout = { name: job.name, inputs: job.inputs, slots: new Map(), varyings: new Map() };
-        const program = { name: job.name, asset: job.asset, defines: job.defines, supported: job.supported };
+        const program = { name: job.name, asset: job.asset, defines: job.defines };
         for (const stage of ["vert", "frag", "comp"])
         {
             const source = job.stages[stage];
