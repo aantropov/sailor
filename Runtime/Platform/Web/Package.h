@@ -121,12 +121,6 @@ namespace Sailor::Web
 		void Upload(Geometry& geometry, const uint8_t* bytes, size_t size);
 		void LoadClouds(const uint8_t* noise, size_t length);
 
-		struct ParticlePass
-		{
-			StringHash tag;
-			uint32_t source, shadow;
-		};
-		TMap<std::string, TVector<ParticlePass>> m_particles;
 		struct Instance
 		{
 			size_t identity = 0;

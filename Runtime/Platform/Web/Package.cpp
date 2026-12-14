@@ -11,7 +11,6 @@
 #include "Components/AnimatorComponent.h"
 #include "ECS/ReflectionsECS.h"
 #include "Engine/GameObject.h"
-#include "FrameGraph/ParticlesNode.h"
 #include "GraphicsDriver/WebGPU/WebGPUGraphicsDriver.h"
 #include "RHI/Renderer.h"
 #include "RHI/RenderTarget.h"
@@ -464,10 +463,6 @@ void Package::Load(const uint8_t* geometry, size_t length, const uint8_t* noise,
 			RequestGeometry(i);
 		}
 	}
-	for (const auto& pass : manifest.at("particles"))
-	{
-		m_particles[Text(pass, "renderer")].Add({ StringHash::Runtime(Text(pass, "tag")), pass.at("source"), pass.at("shadow") });
-	}
 	for (const auto& material : manifest.at("terrainMaterials"))
 	{
 		for (const auto slot : m_materials[material.get<size_t>()].metadata.m_textureSamplers)
@@ -533,17 +528,6 @@ void Package::BuildGraph(RHIFrameGraph& graph, const FrameGraphAsset& asset, con
 	if (!graph.Build(asset))
 	{
 		throw std::runtime_error("Cannot build camera renderer " + key);
-	}
-	for (const auto& pass : m_particles[key])
-	{
-		auto node = graph.GetGraphNode(pass.tag).DynamicCast<Framegraph::Experimental::ParticlesNode>();
-		const auto& model = m_models[pass.source];
-		if (!node || !model.topology || model.materials.IsEmpty())
-		{
-			throw std::runtime_error("Missing particle model " + pass.tag.ToString());
-		}
-		const auto& proxy = model.topology->m_proxy;
-		node->SetResources(proxy.m_meshes[0], proxy.m_overrideMaterials[0], m_materials[pass.shadow].rhi);
 	}
 }
 

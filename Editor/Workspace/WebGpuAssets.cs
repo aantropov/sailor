@@ -48,8 +48,6 @@ internal sealed partial class WebGpuAssets(string output, string content, string
     readonly Map _renderers = new();
     readonly Dictionary<string, Dictionary<string, Texture>> _graphSamplers = [];
     readonly HashSet<string> _nodes = [];
-    sealed record ParticlePass(string Renderer, string Tag, int Source, int Shadow);
-    readonly List<ParticlePass> _particles = [];
     readonly HashSet<int> _particleMaterials = [];
     readonly SortedSet<string> _particleFiles = new(StringComparer.Ordinal);
     bool _hasCamera, _sceneDepth, _surface;
@@ -264,7 +262,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         {
             name, objects = _objectCount, draws, meshes = _meshes, models = _models, materials, audio = _audio, files = _contentFiles,
             images = _images, terrainMaterials = _terrainMaterials,
-            sky = _clouds, graphSamplers = _graphSamplers, particles = _particles, sceneDepth = _sceneDepth
+            sky = _clouds, graphSamplers = _graphSamplers, sceneDepth = _sceneDepth
         };
         File.WriteAllText(Path.Combine(output, "game.json"), JsonSerializer.Serialize(manifest, JsonSerializerOptions.Web));
         report($"WebGPU prepared {_objectCount} objects, {draws.Length} draw groups, {materials.Length} materials and {_audio.Count} sound sources.");
@@ -319,7 +317,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
                     AddShader(program, Find(shader), false, defines, targets.Keys.ToArray());
                     break;
                 case "ExperimentalParticles":
-                    IncludeParticles(key, Text(pass, "tag", node), options);
+                    IncludeParticles(options);
                     break;
                 case "DebugView":
                     foreach (var define in new[] { "AO", "CASCADES", "LIGHT_TILES" })
@@ -343,7 +341,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         }
     }
 
-    void IncludeParticles(string renderer, string tag, Dictionary<string, string> options)
+    void IncludeParticles(Dictionary<string, string> options)
     {
         string file = options["particlesData"];
         string frames = Path.ChangeExtension(file, ".dat");
@@ -363,12 +361,11 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         _materialIds.TryAdd(shadow, _materialIds.Count);
         _particleMaterials.Add(_models[source].Materials[0]);
         _particleMaterials.Add(_materialIds[shadow]);
-        _particles.Add(new(renderer, tag, source, _materialIds[shadow]));
     }
 
     void IncludeRendererShaders()
     {
-        if (_particles.Count != 0)
+        if (_particleFiles.Count != 0)
         {
             AddShader("particles", Find("Experimental/MeshParticles/ComputeParticles.shader"), true, []);
         }

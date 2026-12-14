@@ -437,7 +437,15 @@ function publishAnimated(scene) {
     publish("incomplete-particles", /Invalid particle frame data/);
     writeFileSync(trace, new Float32Array([...data, ...data]));
     const site = publish("animated");
-    const { files } = JSON.parse(readFileSync(join(site, "game.json"), "utf8"));
+    const game = JSON.parse(readFileSync(join(site, "game.json"), "utf8"));
+    const { files } = game;
+    // The particle node resolves its model and materials through the asset registry.
+    assert.ok(!("particles" in game));
+    const { assets } = parse(readFileSync(join(site, "assets.yaml"), "utf8"));
+    for (const name of ["Particle.gltf", "Particle.mat", "ParticleShadow.mat"])
+    {
+        assert.ok(Object.values(assets).some(entry => entry.path === "Experimental/MeshParticles/" + name));
+    }
     assert.deepEqual(readFileSync(join(site, files["Skinned.gltf"])), readFileSync(join(content, "Skinned.gltf")));
     rmSync(graph);
     rmSync(trace);

@@ -81,13 +81,6 @@ namespace Sailor::Framegraph
 
 			static_assert(sizeof(PerInstanceData) == 112 && sizeof(ParticleData) == 80);
 
-			void SetResources(RHI::RHIMeshPtr mesh, RHI::RHIMaterialPtr material, RHI::RHIMaterialPtr shadow)
-			{
-				m_mesh = std::move(mesh);
-				m_material = std::move(material);
-				m_shadowMaterial = std::move(shadow);
-			}
-
 			SAILOR_API static StringHash GetName() { return "ExperimentalParticles"_h; }
 
 			SAILOR_API virtual void Process(RHI::RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transferCommandList, RHI::RHICommandListPtr commandList, const RHI::RHISceneViewSnapshot& sceneView) override;
