@@ -269,5 +269,20 @@ pointer lock, direct draws, depth sampling, Jolt, animation, particles,
 terrain, MSAA, tiled lighting, directional and multi-page local shadows,
 offscreen cameras, reflection probes, prefabs, delayed mesh replacement
 and mip budgets with and without hysteresis. The Node tests cover file
-requests, heap growth, decoder cleanup and chunk publication. Use the native
-sky and frame graph tests for the shared capture and cache policies.
+requests, cancellation, heap growth, startup progress and decoder cleanup.
+
+After changing shared importers, run the GPU tests from the engine root on
+a host with Vulkan or MoltenVK. These modes exercise failure and retry paths
+that the default CPU suite skips.
+
+```sh
+Binaries/VulkanSubmissionTests --gpu-texture-importer
+Binaries/VulkanSubmissionTests --gpu-material-importer
+Binaries/VulkanSubmissionTests --gpu-world-streaming
+Binaries/VulkanSubmissionTests --gpu-shadow-readiness
+```
+
+The texture and material tests intentionally fail an initial import.
+The call must report failure and retain the handle so a retry can publish
+into the same object. Pending work and successful publication have separate
+checks in the world streaming test.

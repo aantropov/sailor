@@ -28,17 +28,17 @@ namespace Sailor::AssetRegistryInternal
 
 namespace
 {
+	// A failed task can leave a valid, unpublished asset for retry. Let each
+	// factory decide whether the result replaces its handle.
 	template<class T>
-	bool FinishLoad(const Tasks::TaskPtr<T>& task, T& asset)
+	T FinishLoad(const Tasks::TaskPtr<T>& task)
 	{
 		if (!task)
 		{
-			asset = nullptr;
-			return false;
+			return {};
 		}
 		task->Wait();
-		asset = task->GetResult();
-		return asset.IsValid();
+		return task->GetResult();
 	}
 }
 
@@ -204,7 +204,7 @@ bool Material::IsReady() const
 
 bool MaterialImporter::LoadMaterial_Immediate(FileId uid, MaterialPtr& asset)
 {
-	return FinishLoad(LoadMaterial(uid, asset), asset);
+	return FinishLoad(LoadMaterial(uid, asset)).IsValid();
 }
 
 bool MaterialImporter::LoadAsset(FileId uid, ObjectPtr& out, bool bImmediate)
@@ -246,7 +246,7 @@ Tasks::TaskPtr<bool> ModelImporter::LoadDefaultMaterials(FileId uid, TVector<Mat
 
 bool AnimationImporter::LoadAnimation_Immediate(FileId uid, AnimationPtr& asset)
 {
-	return FinishLoad(LoadAnimation(uid, asset), asset);
+	return FinishLoad(LoadAnimation(uid, asset)).IsValid();
 }
 
 bool AnimationImporter::LoadAsset(FileId uid, ObjectPtr& out, bool bImmediate)
@@ -259,7 +259,8 @@ bool AnimationImporter::LoadAsset(FileId uid, ObjectPtr& out, bool bImmediate)
 
 bool ModelImporter::LoadModel_Immediate(FileId uid, ModelPtr& asset)
 {
-	return FinishLoad(LoadModel(uid, asset), asset) && asset->IsStructurallyReady();
+	asset = FinishLoad(LoadModel(uid, asset));
+	return asset && asset->IsStructurallyReady();
 }
 
 bool ModelImporter::LoadAsset(FileId uid, ObjectPtr& out, bool bImmediate)
@@ -281,7 +282,7 @@ bool Texture::IsReady() const
 
 bool TextureImporter::LoadTexture_Immediate(FileId uid, TexturePtr& asset)
 {
-	return FinishLoad(LoadTexture(uid, asset), asset);
+	return FinishLoad(LoadTexture(uid, asset)).IsValid();
 }
 
 bool TextureImporter::LoadAsset(FileId uid, ObjectPtr& out, bool bImmediate)
@@ -294,7 +295,8 @@ bool TextureImporter::LoadAsset(FileId uid, ObjectPtr& out, bool bImmediate)
 
 bool ShaderCompiler::LoadShader_Immediate(FileId uid, ShaderSetPtr& asset, const TVector<std::string>& defines)
 {
-	return FinishLoad(LoadShader(uid, asset, defines), asset);
+	asset = FinishLoad(LoadShader(uid, asset, defines));
+	return asset.IsValid();
 }
 
 bool ShaderCompiler::LoadAsset(FileId uid, ObjectPtr& out, bool bImmediate)
