@@ -851,13 +851,10 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         _jobs.Add(id, new { name, stages, asset, defines, inputs });
     }
 
-    static void WriteVertices(WorldChunkGeometry.Surface surface, Stream target, int stride)
+    static (Vector3 Tangent, Vector3 Bitangent)[] GenerateTangents(WorldChunkGeometry.Surface surface)
     {
-        // The desktop forward vertex layout requires a tangent frame. Derive it from
-        // the same indexed UVs and normals used by the glTF reader.
         var vertices = surface.Vertices;
-        var tangent = new Vector3[vertices.Length];
-        var bitangent = new Vector3[vertices.Length];
+        var frames = new (Vector3 Tangent, Vector3 Bitangent)[vertices.Length];
         var indices = surface.Indices;
         for (int i = 0; i < indices.Length; i += 3)
         {
@@ -867,18 +864,27 @@ internal sealed partial class WebGpuAssets(string output, string content, string
             var u = b.Uv - a.Uv;
             var v = c.Uv - a.Uv;
             var determinant = u.X * v.Y - u.Y * v.X;
-            if (Math.Abs(determinant) < 1e-10f)
+            if (Math.Abs(determinant) < 1e-6f)
             {
                 continue;
             }
-            var t = ((b.Position - a.Position) * v.Y - (c.Position - a.Position) * u.Y) / determinant;
-            var b2 = ((c.Position - a.Position) * u.X - (b.Position - a.Position) * v.X) / determinant;
+            var edge1 = b.Position - a.Position;
+            var edge2 = c.Position - a.Position;
+            var tangent = WorldChunkGeometry.UnitDirection((edge1 * v.Y - edge2 * u.Y) / determinant);
+            var bitangent = WorldChunkGeometry.UnitDirection((edge2 * u.X - edge1 * v.X) / determinant);
             for (int j = i; j < i + 3; ++j)
             {
-                tangent[indices[j]] += t;
-                bitangent[indices[j]] += b2;
+                frames[indices[j]].Tangent += tangent;
+                frames[indices[j]].Bitangent += bitangent;
             }
         }
+        return frames;
+    }
+
+    static void WriteVertices(WorldChunkGeometry.Surface surface, Stream target, int stride)
+    {
+        var vertices = surface.Vertices;
+        var frames = surface.Tangents ?? GenerateTangents(surface);
         var packed = GC.AllocateUninitializedArray<byte>(checked(vertices.Length * stride));
         for (int i = 0; i < vertices.Length; i++)
         {
@@ -887,16 +893,19 @@ internal sealed partial class WebGpuAssets(string output, string content, string
             {
                 n = Vector3.UnitY;
             }
-            var t = tangent[i] - n * Vector3.Dot(tangent[i], n);
-            if (t.LengthSquared() < 1e-10f)
+            // ModelGeometry::SanitizeVertexFrame and BuildForwardVertexFrame use axis × normal.
+            var (t, bitangent) = frames[i];
+            t = WorldChunkGeometry.UnitDirection(t);
+            t -= n * Vector3.Dot(t, n);
+            if (t.LengthSquared() < 1e-8f)
             {
-                t = Vector3.Cross(n, Math.Abs(n.Y) > .99f ? Vector3.UnitX : Vector3.UnitY);
+                t = Vector3.Cross(Math.Abs(n.Y) < .999f ? Vector3.UnitY : Vector3.UnitX, n);
             }
             t = Vector3.Normalize(t);
             var perpendicular = Vector3.Cross(n, t);
             var v = vertices[i];
             var vertex = new MeshVertex(v.Uv, v.Position, n, t,
-                Vector3.Dot(perpendicular, bitangent[i]) < 0 ? -perpendicular : perpendicular, v.Color);
+                Vector3.Dot(perpendicular, bitangent) < 0 ? -perpendicular : perpendicular, v.Color);
             var output = packed.AsSpan(i * stride, stride);
             if (surface.Skin is { } skin)
             {

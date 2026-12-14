@@ -14,7 +14,16 @@ internal static class WorldChunkGeometry
     [StructLayout(LayoutKind.Sequential)]
     internal readonly record struct Influences(ushort X, ushort Y, ushort Z, ushort W, Vector4 Weights);
     internal sealed record Surface(string Material, Vertex[] Vertices, uint[] Indices, Influences[]? Skin = null,
-        int MaterialIndex = 0, int MeshIndex = 0);
+        int MaterialIndex = 0, int MeshIndex = 0, (Vector3 Tangent, Vector3 Bitangent)[]? Tangents = null);
+
+    // Match Math::SafeNormalize when accumulating the glTF triangle directions.
+    internal static Vector3 UnitDirection(Vector3 direction)
+    {
+        const float epsilon = 1.1920929e-7f; // std::numeric_limits<float>::epsilon()
+        float lengthSquared = direction.LengthSquared();
+        return lengthSquared > epsilon && float.IsFinite(lengthSquared)
+            ? direction / MathF.Sqrt(lengthSquared) : Vector3.Zero;
+    }
 
     internal static JsonDocument OpenGltf(string path, out List<ReadOnlyMemory<byte>> buffers)
     {
@@ -198,6 +207,8 @@ internal static class WorldChunkGeometry
                 }
             }
             var normals = Attribute("NORMAL", 3);
+            var tangent = normals.HasValue ? Attribute("TANGENT", 4) : null;
+            var tangents = tangent.HasValue ? new (Vector3, Vector3)[positions.Count] : null;
             var uv = Attribute("TEXCOORD_0", 2);
             var color = Attribute("COLOR_0", 3, 4);
             var vertices = new Vertex[positions.Count];
@@ -224,13 +235,20 @@ internal static class WorldChunkGeometry
                     cancellationToken.ThrowIfCancellationRequested();
                 }
                 var texcoord = uv is { } u ? new Vector2(u.Value(i, 0), u.Value(i, 1)) : Vector2.Zero;
-                if (flipUv)
+                if (flipUv && uv.HasValue)
                 {
                     texcoord.Y = 1 - texcoord.Y;
                 }
+                var normal = normals?.Vector(i) ?? Vector3.Zero;
+                if (tangent is { } source && tangents != null)
+                {
+                    var t = source.Vector(i);
+                    var b = Vector3.Cross(normal, t) * source.Value(i, 3);
+                    tangents[i] = (Vector3.TransformNormal(t, matrix), Vector3.TransformNormal(b, matrix));
+                }
                 vertices[i] = new(
                     Vector3.Transform(positions.Vector(i), matrix),
-                    normals is { } n ? Vector3.TransformNormal(n.Vector(i), normalMatrix) : Vector3.Zero,
+                    Vector3.TransformNormal(normal, normalMatrix),
                     texcoord,
                     color is { } c ? new(c.Value(i, 0), c.Value(i, 1), c.Value(i, 2), c.Width == 4 ? c.Value(i, 3) : 1) : Vector4.One);
             }
@@ -241,7 +259,7 @@ internal static class WorldChunkGeometry
                     var a = indices[i];
                     var b = indices[i + 1];
                     var c = indices[i + 2];
-                    var face = Vector3.Cross(vertices[b].Position - vertices[a].Position, vertices[c].Position - vertices[a].Position);
+                    var face = UnitDirection(Vector3.Cross(vertices[b].Position - vertices[a].Position, vertices[c].Position - vertices[a].Position));
                     vertices[a] = vertices[a] with { Normal = vertices[a].Normal + face };
                     vertices[b] = vertices[b] with { Normal = vertices[b].Normal + face };
                     vertices[c] = vertices[c] with { Normal = vertices[c].Normal + face };
@@ -252,11 +270,11 @@ internal static class WorldChunkGeometry
                 var normal = vertices[i].Normal;
                 vertices[i] = vertices[i] with { Normal = normal / Math.Max(normal.Length(), 1e-20f) };
             }
-            if (ContainsInvalidVertex(vertices))
+            if (ContainsNonFinite(vertices) || (tangents != null && ContainsNonFinite(tangents)))
             {
                 throw new InvalidDataException("Nonfinite glTF vertex attribute.");
             }
-            return new(materials[material], vertices, indices, influences, material, mesh);
+            return new(materials[material], vertices, indices, influences, material, mesh, tangents);
 
             Accessor? Attribute(string key, params int[] widths)
             {
@@ -461,9 +479,9 @@ internal static class WorldChunkGeometry
     static uint[] ReadIndices(Accessor accessor) =>
         Enumerable.Range(0, accessor.Count).Select(accessor.Index).ToArray();
 
-    static bool ContainsInvalidVertex(Vertex[] vertices)
+    static bool ContainsNonFinite<T>(T[] attributes) where T : unmanaged
     {
-        foreach (float value in MemoryMarshal.Cast<Vertex, float>(vertices.AsSpan()))
+        foreach (float value in MemoryMarshal.Cast<T, float>(attributes.AsSpan()))
         {
             if (!float.IsFinite(value))
             {

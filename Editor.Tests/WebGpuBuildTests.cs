@@ -1,4 +1,5 @@
 using System.Net;
+using System.Numerics;
 using System.Text.Json;
 using SailorEditor.Workspace;
 using YamlDotNet.RepresentationModel;
@@ -195,6 +196,54 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.Equal(0, models[0].GetProperty("geometry").GetInt32());
         Assert.Equal(0, models[1].GetProperty("geometry").GetInt32());
         Assert.NotEqual(models[0].GetProperty("materials")[0].GetInt32(), models[1].GetProperty("materials")[0].GetInt32());
+    }
+
+    [Theory]
+    [InlineData(false, true, 1)]
+    [InlineData(false, false, 1)]
+    [InlineData(false, false, -2)]
+    [InlineData(true, true, 1)]
+    [InlineData(true, true, -2)]
+    public void CookMatchesNativeTangentFrames(bool authored, bool collapsed, int scale)
+    {
+        var engine = PrepareProbe();
+        const string id = "026B6356-57B0-45AD-B189-96503921533D";
+        var world = Path.Combine(Content, "Probe.world");
+        File.WriteAllText(world, File.ReadAllText(world).Replace("A1450002-0000-4000-8000-000000000002", id));
+        File.WriteAllText(Path.Combine(Content, "Frame.gltf.asset"),
+            $"assetInfoType: Sailor::ModelAssetInfo\nfileId: '{id}'\nfilename: Frame.gltf\nbFlipTexcoordY: true\nmaterials: ['29CB5BF7-2FDC-42CD-ADC4-5F47ED26BC44']\n");
+        // Horizontal roof. Only a missing frame with collapsed UVs needs the fallback axis.
+        float span = collapsed ? 0 : 1;
+        float[] data =
+        [
+            0, 0, 0,  0, 1, 0,     0, 1,         1, 0, 0, -1,
+            0, 0, 1,  0, 1, 0,     0, 1 - span,  1, 0, 0, -1,
+            1, 0, 0,  0, 1, 0,  span, 1,         1, 0, 0, -1
+        ];
+        var buffer = Convert.ToBase64String(System.Runtime.InteropServices.MemoryMarshal.AsBytes(data.AsSpan()));
+        var attributes = new Dictionary<string, int> { ["POSITION"] = 0, ["NORMAL"] = 1, ["TEXCOORD_0"] = 2 };
+        if (authored)
+        {
+            attributes["TANGENT"] = 3;
+        }
+        object Accessor(int byteOffset, string type) => new { bufferView = 0, componentType = 5126, byteOffset, count = 3, type };
+        File.WriteAllText(Path.Combine(Content, "Frame.gltf"), JsonSerializer.Serialize(new
+        {
+            asset = new { version = "2.0" },
+            nodes = new[] { new { mesh = 0, scale = new[] { scale, 1, 1 } } },
+            meshes = new[] { new { primitives = new[] { new { attributes } } } },
+            buffers = new[] { new { byteLength = 144, uri = "data:application/octet-stream;base64," + buffer } },
+            bufferViews = new[] { new { buffer = 0, byteLength = 144, byteStride = 48 } },
+            accessors = new[] { Accessor(0, "VEC3"), Accessor(12, "VEC3"), Accessor(24, "VEC2"), Accessor(32, "VEC4") }
+        }));
+
+        Export(engine);
+        var bytes = File.ReadAllBytes(Path.Combine(Output, "geometry.bin"));
+        Vector3 Direction(int offset) => new(BitConverter.ToSingle(bytes, offset),
+            BitConverter.ToSingle(bytes, offset + 4), BitConverter.ToSingle(bytes, offset + 8));
+        bool fallback = collapsed && !authored;
+        Assert.Equal(fallback ? Vector3.UnitZ : Vector3.UnitX * Math.Sign(scale), Direction(32));
+        Assert.Equal(fallback ? Vector3.UnitX : Vector3.UnitZ, Direction(44));
     }
 
     [Fact]

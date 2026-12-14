@@ -2546,6 +2546,8 @@ uniformsFloat:
 				std::isfinite(triangle.m_bitangent[i].y) &&
 				std::isfinite(triangle.m_bitangent[i].z),
 				"sanitized vertex frames must remain finite");
+			RequireVec3Near(triangle.m_tangent[i], glm::normalize(glm::vec3(1.0f, -1.0f, 0.0f)),
+				"sanitizing a valid tangent must preserve its direction");
 		}
 	}
 
