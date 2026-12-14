@@ -40,6 +40,7 @@ namespace Sailor
 		// per world update; repeated calls are coalesced by the audio command queue.
 		void Update();
 		void Flush();
+		void SetSuspended(bool bSuspended);
 
 	private:
 		class Impl;

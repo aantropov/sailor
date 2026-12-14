@@ -126,80 +126,6 @@ function bindInput(game) {
     listen(canvas, "wheel", event => { event.preventDefault(); mouse(event); }, { passive: false });
 }
 
-function prepareAudio(sources) {
-    if (!sources.length || !window.AudioContext)
-    {
-        return;
-    }
-    const context = new AudioContext();
-    run.signal.addEventListener("abort", () => context.close(), { once: true });
-    const sounds = new Map();
-    const spatial = [];
-    const resume = () => {
-        context.resume();
-        window.removeEventListener("keydown", resume);
-        canvas.removeEventListener("pointerdown", resume);
-    };
-    listen(window, "keydown", resume);
-    listen(canvas, "pointerdown", resume);
-    listen(document, "visibilitychange", () => {
-        if (document.hidden)
-        {
-            context.suspend();
-        }
-        else
-        {
-            context.resume();
-        }
-    });
-    for (const [index, clip] of sources.entries())
-    {
-        if (!sounds.has(clip.file))
-        {
-            sounds.set(clip.file, load(clip.file).then(response => response.arrayBuffer())
-                .then(data => context.decodeAudioData(data)));
-        }
-        sounds.get(clip.file).then(buffer => {
-            if (run.signal.aborted)
-            {
-                return;
-            }
-            const source = new AudioBufferSourceNode(context, { buffer, loop: clip.loop, playbackRate: clip.pitch });
-            const gain = new GainNode(context, { gain: clip.volume });
-            source.connect(gain);
-            if (clip.spatial)
-            {
-                const panner = new PannerNode(context, { refDistance: clip.minDistance, maxDistance: clip.maxDistance });
-                spatial.push({ panner, index: index * 16 });
-                gain.connect(panner).connect(context.destination);
-            }
-            else
-            {
-                gain.connect(context.destination);
-            }
-            source.start();
-        }).catch(error => console.warn("Audio playback failed", clip.file, error));
-    }
-    return ({ camera, models }) => {
-        if (!spatial.length)
-        {
-            return;
-        }
-        const listener = context.listener;
-        for (let i = 0; i < 3; i++)
-        {
-            const axis = "XYZ"[i];
-            listener["position" + axis].value = camera[12 + i];
-            listener["forward" + axis].value = -camera[8 + i];
-            listener["up" + axis].value = camera[4 + i];
-            for (const { panner, index } of spatial)
-            {
-                panner["position" + axis].value = models[index + 12 + i];
-            }
-        }
-    };
-}
-
 async function start() {
     if (!navigator.gpu)
     {
@@ -266,6 +192,7 @@ async function start() {
         throw new Error(diagnostic || "The scene does not match the build.");
     }
     const data = new TextEncoder().encode(JSON.stringify(programs));
+    run.signal.addEventListener("abort", () => game._SailorCloseAudio(), { once: true });
     const initialized = withBytes(game, data, (pointer, length) =>
         withBytes(game, geometry, (mesh, bytes) =>
             withBytes(game, clouds, (volume, size) =>
@@ -275,11 +202,15 @@ async function start() {
         throw new Error(diagnostic || "Could not initialize WebGPU.");
     }
     await files.ready();
-    const audio = prepareAudio(manifest.audio);
     const fpsCap = game._SailorFpsCap();
     const interval = fpsCap > 0 ? 1000 / fpsCap : 0;
     let previous, elapsed = 0, nextFrame = 0;
+    if (document.hidden)
+    {
+        game._SailorSetAudioSuspended(true);
+    }
     listen(document, "visibilitychange", () => {
+        game._SailorSetAudioSuspended(document.hidden);
         previous = undefined;
         nextFrame = 0;
     });
@@ -321,12 +252,12 @@ async function start() {
             {
                 throw diagnostic ? new Error(diagnostic) : chunks.error;
             }
-            const address = game._SailorTick(Math.round(elapsed), canvas.clientWidth, canvas.clientHeight, warming);
+            const rendered = game._SailorTick(Math.round(elapsed), canvas.clientWidth, canvas.clientHeight, warming);
             if (!game._SailorRunning())
             {
                 return stop();
             }
-            if (!address)
+            if (!rendered)
             {
                 throw new Error(diagnostic || "The engine stopped.");
             }
@@ -339,13 +270,6 @@ async function start() {
                 }
                 requestAnimationFrame(frame);
                 return;
-            }
-            if (audio)
-            {
-                const heap = game.HEAPU8.buffer;
-                const [camera, models] = new Uint32Array(heap, address, 2);
-                audio({ camera: new Float32Array(heap, camera, 16),
-                    models: new Float32Array(heap, models, manifest.audio.length * 16) });
             }
             if (!loading.hidden)
             {

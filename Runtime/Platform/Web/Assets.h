@@ -52,6 +52,7 @@ namespace Sailor
 		TMap<FileId, Entry> m_entries;
 		Memory::ObjectAllocatorPtr m_allocator;
 		bool m_deviceReady = false;
+		bool m_hasAudio = false;
 	};
 
 	struct ShaderCompiler::Source

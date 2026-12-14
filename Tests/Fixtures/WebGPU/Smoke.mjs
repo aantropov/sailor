@@ -909,6 +909,57 @@ async function verifyMipBudget(page, directory, address) {
     console.log("Verified delayed mip previews, direct promotion, the 2 MiB budget with and without hysteresis, and full detail on a clipped surface.");
 }
 
+// The native 440 Hz fixture runs through the actual mixer. Mute after sampling.
+function observeAudio() {
+    const connect = AudioNode.prototype.connect;
+    AudioNode.prototype.connect = function(destination, ...args) {
+        const ctx = this.context;
+        if (destination !== ctx.destination)
+        {
+            return connect.call(this, destination, ...args);
+        }
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 4096;
+        analyser.smoothingTimeConstant = 0;
+        const gain = ctx.createGain();
+        gain.gain.value = 0;
+        connect.call(analyser, gain);
+        connect.call(gain, destination);
+        const bins = new Float32Array(analyser.frequencyBinCount);
+        window.audioContext = ctx;
+        window.tone = () => {
+            analyser.getFloatFrequencyData(bins);
+            const peak = Math.max(...bins);
+            return peak < -95 ? 0 : bins.indexOf(peak) * ctx.sampleRate / analyser.fftSize;
+        };
+        return connect.call(this, analyser, ...args);
+    };
+}
+
+async function verifyAudio(page) {
+    await page.mouse.click(100, 100);
+    await page.waitForFunction(() => Math.abs(window.tone?.() - 440) < 14);
+    for (const hidden of [true, false])
+    {
+        await page.evaluate(value => {
+            Object.defineProperty(document, "hidden", { value, configurable: true });
+            document.dispatchEvent(new Event("visibilitychange"));
+            delete document.hidden;
+        }, hidden);
+        await page.waitForFunction(state => window.audioContext.state === state, hidden ? "suspended" : "running");
+    }
+    await page.waitForFunction(() => Math.abs(window.tone() - 440) < 14);
+    await page.keyboard.down("k");
+    await page.waitForFunction(() => window.tone() === 0);
+    await page.keyboard.up("k");
+    await page.keyboard.down("p");
+    await page.waitForFunction(() => Math.abs(window.tone() - 660) < 14);
+    await page.keyboard.up("p");
+    await page.keyboard.down("x");
+    await page.waitForFunction(() => window.audioContext.state === "closed");
+    console.log("The native audio fixture played 440 Hz, stopped, played 660 Hz and closed the device.");
+}
+
 async function verify(browser, directory, channel, expectedSizes) {
     const preview = spawn("dotnet", [cli, "--preview", directory], { stdio: ["ignore", "pipe", "inherit"] });
     const exit = once(preview, "exit");
@@ -917,6 +968,10 @@ async function verify(browser, directory, channel, expectedSizes) {
     {
         const errors = [];
         await page.addInitScript(observeGpu, channel ?? "physics");
+        if (channel === "audio")
+        {
+            await page.addInitScript(observeAudio);
+        }
         if (channel === 0)
         {
             await page.addInitScript(() => {
@@ -962,6 +1017,12 @@ async function verify(browser, directory, channel, expectedSizes) {
         await page.waitForFunction(() => document.querySelector("#loading").hidden || document.querySelector("progress").hidden);
         assert.deepEqual(errors, []);
         assert.ok(await page.locator("#loading").isHidden(), await page.locator("p").innerText());
+        if (channel === "audio")
+        {
+            await verifyAudio(page);
+            assert.deepEqual(errors, []);
+            return;
+        }
         if (channel === "stream")
         {
             await observeStreaming(page, directory);
@@ -1218,6 +1279,13 @@ try
     const animated = publishAnimated(scene);
     writeFileSync(scene, readFileSync(scene, "utf8").replace("Sailor::MeshRendererComponent", "Probe::Missing"));
     publish("bad-scene", /Unregistered component Probe::Missing/);
+    const audioWorld = parse(readFileSync(join(engine, "Content/Tests/Audio/AudioPlayback.world"), "utf8"));
+    const speaker = audioWorld.prefabs[1];
+    speaker.gameObjects[0].components.push(speaker.components.length);
+    speaker.components.push({ typename: "WebProbe::Sound", overrideProperties: { fileId: "NullFileId",
+        instanceId: "139A0000000000000000000000000004_139A0000000000000002" } });
+    writeFileSync(scene, stringify(audioWorld));
+    const audio = publish("audio");
     cpSync(join(engine, "Content/Tests/Physics/PhysicsFallingBodies.world"), scene);
     const fallingBodies = publish("falling-bodies");
     const browser = process.env.WEBGPU_BROWSER === "webkit" ? await webkit.launch({ headless: true }) :
@@ -1232,6 +1300,7 @@ try
         // The 256 x 128 monitor selects Medium. Only its 3D targets use the 0.75 scale.
         await verify(browser, cameraSite, 1, ["192x96", "640x360"]);
         await verify(browser, probes, 1);
+        await verify(browser, audio, "audio");
         await verify(browser, fallingBodies);
     }
     finally

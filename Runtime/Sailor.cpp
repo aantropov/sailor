@@ -3,8 +3,6 @@
 #include "Workspace/WorkspacePackage.h"
 #include "Platform/Time.h"
 #include "Editor/EditorRuntimeBridge.h"
-#include "AssetRegistry/Audio/AudioAssetInfo.h"
-#include "AssetRegistry/Audio/AudioImporter.h"
 #include "AssetRegistry/GlobalIllumination/GIProbesAssetInfo.h"
 #include "AssetRegistry/GlobalIllumination/GIProbesImporter.h"
 #include "Core/Reflection.h"
@@ -270,11 +268,9 @@ namespace
 	AssetRegistry* InitializeAssetImporters(bool bCpuOnly)
 	{
 		auto* registry = RegisterAssetModules(bCpuOnly);
-		auto* audio = App::AddSubmodule(TSubmodule<AudioAssetInfoHandler>::Make(registry));
 		auto* probes = App::AddSubmodule(TSubmodule<GIProbesAssetInfoHandler>::Make(registry));
 		if (!bCpuOnly)
 		{
-			App::AddSubmodule(TSubmodule<AudioImporter>::Make(audio));
 			App::AddSubmodule(TSubmodule<GIProbesImporter>::Make(probes));
 		}
 		return registry;

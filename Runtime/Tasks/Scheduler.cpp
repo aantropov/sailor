@@ -329,7 +329,11 @@ void Scheduler::AttachCurrentThreadAsMainThread()
 
 Scheduler::Scheduler()
 {
-
+#if defined(SAILOR_WEBGPU)
+	// Run executes every ready task on this thread, including audio commands.
+	AttachCurrentThreadAsMainThread();
+	m_audioThreadId = GetMainThreadId();
+#endif
 }
 
 Scheduler::~Scheduler()

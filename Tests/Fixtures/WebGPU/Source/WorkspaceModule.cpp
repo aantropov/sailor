@@ -5,6 +5,7 @@
 #include "AssetRegistry/Texture/TextureImporter.h"
 #include "Settings/GraphicsSettings.h"
 #include "RHI/Mesh.h"
+#include "Components/AudioSourceComponent.h"
 #include "Components/Component.h"
 #include "Components/MeshRendererComponent.h"
 #include "ECS/TransformECS.h"
@@ -18,6 +19,44 @@
 namespace WebProbe
 {
 	using namespace Sailor;
+
+	class Sound final : public Component
+	{
+		SAILOR_WORKSPACE_REFLECTABLE(Sound)
+
+	public:
+		void BeginPlay() override
+		{
+			const auto source = GetOwner()->GetComponent<AudioSourceComponent>();
+			auto* registry = App::GetSubmodule<AssetRegistry>();
+			const auto id = registry->GetOrLoadFile("Content/Tests/Audio/TestTone440Hz.wav");
+			AudioClipPtr clip;
+			if (!App::GetSubmodule<AudioImporter>()->LoadAudioClip_Immediate(id, clip) ||
+				clip != source->GetClip() || clip != registry->LoadAssetFromFile<AudioClip>(id))
+			{
+				throw std::runtime_error("Audio component and importer must share a ready clip");
+			}
+		}
+
+		void Tick(float) override
+		{
+			const auto& input = GetWorld()->GetInput();
+			auto source = GetOwner()->GetComponent<AudioSourceComponent>();
+			if (input.IsKeyPressed('K'))
+			{
+				source->Stop();
+			}
+			if (input.IsKeyPressed('P'))
+			{
+				source->SetPitch(1.5f);
+				source->Play();
+			}
+			if (input.IsKeyPressed('X'))
+			{
+				App::Stop();
+			}
+		}
+	};
 
 	class Streaming final : public Component
 	{
@@ -263,6 +302,7 @@ namespace WebProbe
 
 REFL_AUTO(type(WebProbe::Spinner, bases<Sailor::Component>))
 REFL_AUTO(type(WebProbe::Streaming, bases<Sailor::Component>))
+REFL_AUTO(type(WebProbe::Sound, bases<Sailor::Component>))
 
 extern "C" SAILOR_WORKSPACE_MODULE_EXPORT const Sailor::Workspace::WorkspaceModuleApiV1*
 SAILOR_WORKSPACE_CALL SailorGetWorkspaceModuleApiV1() noexcept
@@ -273,7 +313,7 @@ SAILOR_WORKSPACE_CALL SailorGetWorkspaceModuleApiV1() noexcept
 	{
 		sizeof(WorkspaceModuleApiV1), WorkspaceModuleApiVersion, name, sizeof(name) - 1,
 		GetWorkspaceModuleAbiTagV1(), GetWorkspaceModuleAbiTagV1Length(),
-		&RegisterWorkspaceTypesV1<TWorkspaceTypeList<WebProbe::Spinner, WebProbe::Streaming>>
+		&RegisterWorkspaceTypesV1<TWorkspaceTypeList<WebProbe::Spinner, WebProbe::Streaming, WebProbe::Sound>>
 	};
 	return &api;
 }

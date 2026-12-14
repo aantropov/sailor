@@ -82,9 +82,15 @@ A click or key press may be needed for sound.
 - Export resolves project assets before engine assets and expands linked prefabs
   with their instance overrides. Keep the imported sidecars alongside the
   source content. The exporter reads glTF and GLB meshes, material overrides,
-  textures and auto-play sounds. Instances share geometry and index LODs.
+  textures and referenced audio clips. Instances share geometry and index LODs.
   The build runs meshoptimizer on the host and stores the reduced index ranges
   with each mesh. Each camera uses the engine's screen coverage thresholds.
+- Audio sources and listeners use the same ECS, clip importer and miniaudio
+  mixer as desktop. Referenced WAV, FLAC and MP3 files are mounted by virtual
+  path before playback, including clips with auto-play disabled. Streaming
+  reads from this in-memory file system. The browser downloads the whole file
+  at startup. Only projects with clips open a Web Audio device. The player
+  suspends playback while the tab is hidden.
 - Skinned glTF and GLB models use the first skin, joint indices, weights and
   inverse bind matrices. The export includes the original animation sources
   and referenced buffers. The same C++ animation importer and controller code
@@ -135,7 +141,7 @@ vertices append four 32-bit joint indices and four weights for a total of
 second CPU vertex array. Before a graphics device exists, the model factory
 already exposes the mesh handles, material slots and bounds.
 The upload fills those same handles and the usual `Model::IsReady()` reports GPU
-readiness. Rebuild and deploy all files together for catalog version 5.
+readiness. Rebuild and deploy all files together for catalog version 6.
 
 ## World and texture streaming
 
@@ -277,7 +283,9 @@ checks cover shader variants, invalid exports, HiDPI, ImGui, dragging without
 pointer lock, direct draws, depth sampling, Jolt, animation, particles,
 terrain, MSAA, tiled lighting, directional and multi-page local shadows,
 offscreen cameras, reflection probes, prefabs, delayed mesh replacement
-and mip budgets with and without hysteresis. The Node tests cover file
+and mip budgets with and without hysteresis. A muted audio test checks the
+output frequency, suspension, stop, pitch change and device shutdown.
+The Node tests cover file
 requests, cancellation, heap growth, startup progress and decoder cleanup.
 
 After changing shared importers, run the GPU tests from the engine root on

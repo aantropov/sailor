@@ -1,6 +1,9 @@
 #include "Sailor.h"
 #include "AssetRegistry/AssetModules.h"
 #include "Platform/Web/Assets.h"
+#include "Audio/AudioSystem.h"
+#include "Components/AudioListenerComponent.h"
+#include "Components/AudioSourceComponent.h"
 #include "Engine/GameObject.h"
 #include "Components/CameraComponent.h"
 #include "Components/WorldStreamingComponent.h"
@@ -139,21 +142,11 @@ namespace
 {
 	TUniquePtr<World> world;
 	uint32_t objectCount = 0;
-	TVector<GameObjectPtr> speakers;
-	TVector<glm::mat4> speakerTransforms;
 	TVector<glm::mat4> transforms;
 	TVector<uint32_t> sources;
 	TVector<TObjectPtr<WorldStreamingComponent>> streams;
 	FrameState previous;
 	Web::Overlay overlay;
-	glm::mat4 cameraWorld{ 1.0f };
-
-	struct AudioTransforms
-	{
-		const glm::mat4* listener;
-		const glm::mat4* sources;
-	};
-	AudioTransforms audio{};
 
 #if defined(SAILOR_WORKSPACE_MODULE)
 	void RegisterProject()
@@ -266,11 +259,6 @@ namespace
 		AssetRegistry::Source::Get().LoadPackage(catalog["assets"], world->GetAllocator());
 		ShaderCompiler::Source::Get().LoadAssets(catalog["shaders"]);
 		LoadWorld(scene);
-		for (const auto& owner : catalog["audioOwners"])
-		{
-			speakers.Add(world->GetObjectByInstanceId(owner.as<InstanceId>()).DynamicCast<GameObject>());
-		}
-		speakerTransforms.Resize(speakers.Num());
 		for (const auto& record : catalog["landscapes"])
 		{
 			auto owner = world->GetObjectByInstanceId(record["owner"].as<InstanceId>()).DynamicCast<GameObject>();
@@ -292,7 +280,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE int SailorStartPackage(const char* data, size_t 
 	try
 	{
 		const auto manifest = YAML::Load(std::string(catalog, catalogLength));
-		if (manifest["version"].as<uint32_t>(0) != 5)
+		if (manifest["version"].as<uint32_t>(0) != 6)
 		{
 			throw std::runtime_error("Unsupported asset catalog version.");
 		}
@@ -339,6 +327,11 @@ extern "C" EMSCRIPTEN_KEEPALIVE bool SailorInitRenderer(const uint8_t* data, siz
 	try
 	{
 		Web::Initialize(*world, data, length, geometry, bytes, clouds, cloudBytes);
+		// Only a browser player with packaged clips needs an audio device.
+		if (AssetRegistry::Source::Get().m_hasAudio)
+		{
+			App::AddSubmodule(TSubmodule<AudioSystem>::Make());
+		}
 		return true;
 	}
 	catch (const std::exception& error)
@@ -368,7 +361,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE float SailorDisplayScale()
 	return App::GetActiveGraphicsSettings().m_resolutionFactor;
 }
 
-extern "C" EMSCRIPTEN_KEEPALIVE const AudioTransforms* SailorTick(int time, int clientWidth, int clientHeight, bool warming)
+extern "C" EMSCRIPTEN_KEEPALIVE bool SailorTick(int time, int clientWidth, int clientHeight, bool warming)
 {
 	try
 	{
@@ -380,14 +373,14 @@ extern "C" EMSCRIPTEN_KEEPALIVE const AudioTransforms* SailorTick(int time, int 
 		const auto* ui = overlay.End(window->GetRenderArea());
 		if (App::IsShutdownRequested())
 		{
-			return nullptr;
+			return false;
 		}
 		App::CollectGarbage();
 		previous = std::move(current);
 		if (warming)
 		{
 			// BeginPlay and world streaming still tick behind the loading screen.
-			return &audio;
+			return true;
 		}
 		Math::Transform cameraTransform;
 		CameraData camera;
@@ -396,23 +389,31 @@ extern "C" EMSCRIPTEN_KEEPALIVE const AudioTransforms* SailorTick(int time, int 
 			throw std::runtime_error("A game camera is required.");
 		}
 
-		cameraWorld = camera.GetInvViewMatrix();
+		const auto& cameraWorld = camera.GetInvViewMatrix();
 		sources.Clear(false);
 		transforms.Clear(false);
 		const auto& terrain = world->GetECS<LandscapeECS>()->Collect(glm::vec3(cameraWorld[3]), Web::Package::Get().GetModelCount(), sources, transforms);
 		Web::Render({ *world, previous, sources, transforms, terrain, ui });
-		for (size_t i = 0; i < speakers.Num(); ++i)
-		{
-			speakerTransforms[i] = speakers[i] ? speakers[i]->GetTransformComponent().GetCachedWorldMatrix() : glm::mat4(0.0f);
-		}
-		audio = { &cameraWorld, speakerTransforms.GetData() };
-		return &audio;
+		return true;
 	}
 	catch (const std::exception& error)
 	{
 		SAILOR_LOG_ERROR("Sailor frame failed. %s", error.what());
-		return nullptr;
+		return false;
 	}
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void SailorSetAudioSuspended(bool suspended)
+{
+	if (auto* audio = App::GetSubmodule<AudioSystem>())
+	{
+		audio->SetSuspended(suspended);
+	}
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void SailorCloseAudio()
+{
+	App::RemoveSubmodule<AudioSystem>();
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE bool SailorRunning()

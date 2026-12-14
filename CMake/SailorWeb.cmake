@@ -3,6 +3,7 @@ find_package(glm CONFIG REQUIRED)
 find_package(imgui CONFIG REQUIRED)
 find_package(magic_enum CONFIG REQUIRED)
 find_package(meshoptimizer CONFIG REQUIRED)
+find_path(MINIAUDIO_INCLUDE_DIRS "miniaudio.h" REQUIRED)
 find_package(yaml-cpp CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(Jolt CONFIG REQUIRED)
@@ -20,6 +21,8 @@ add_library(SailorWebRuntime STATIC
   Runtime/AssetRegistry/Animation/AnimationControllerImporter.cpp
   Runtime/AssetRegistry/Animation/AnimationImporter.cpp
   Runtime/AssetRegistry/Animation/AnimationPose.cpp
+  Runtime/AssetRegistry/Audio/AudioAssetInfo.cpp
+  Runtime/AssetRegistry/Audio/AudioImporter.cpp
   Runtime/AssetRegistry/FrameGraph/FrameGraphAssetInfo.cpp
   Runtime/AssetRegistry/FrameGraph/FrameGraphImporter.cpp
   Runtime/AssetRegistry/FrameGraph/FrameGraphParser.cpp
@@ -46,8 +49,11 @@ add_library(SailorWebRuntime STATIC
   Runtime/GlobalIllumination/GISettings.cpp
   Runtime/AssetRegistry/Prefab/PrefabImporter.cpp
   Runtime/AssetRegistry/Prefab/PrefabInstance.cpp
+  Runtime/Audio/AudioSystem.cpp
   Runtime/Components/Component.cpp
   Runtime/Components/AnimatorComponent.cpp
+  Runtime/Components/AudioListenerComponent.cpp
+  Runtime/Components/AudioSourceComponent.cpp
   Runtime/Components/MeshRendererComponent.cpp
   Runtime/Components/CameraComponent.cpp
   Runtime/Components/LandscapeComponent.cpp
@@ -74,6 +80,7 @@ add_library(SailorWebRuntime STATIC
   Runtime/Engine/WorldPrefabLinks.cpp
   Runtime/ECS/ECS.cpp
   Runtime/ECS/AnimationECS.cpp
+  Runtime/ECS/AudioECS.cpp
   Runtime/ECS/ReflectionsECS.cpp
   Runtime/ECS/ReflectionProbeRendering.cpp
   Runtime/ECS/LightingReflection.cpp
@@ -134,7 +141,7 @@ add_library(SailorWebRuntime STATIC
 )
 target_compile_features(SailorWebRuntime PUBLIC cxx_std_20)
 target_compile_definitions(SailorWebRuntime PUBLIC SAILOR_WEBGPU TINYGLTF_NO_STB_IMAGE_WRITE SAILOR_ENGINE_VERSION="${PROJECT_VERSION}")
-target_include_directories(SailorWebRuntime PUBLIC Runtime External "${CMAKE_BINARY_DIR}/include")
+target_include_directories(SailorWebRuntime PUBLIC Runtime External "${CMAKE_BINARY_DIR}/include" PRIVATE "${MINIAUDIO_INCLUDE_DIRS}")
 target_compile_options(SailorWebRuntime PUBLIC --use-port=emdawnwebgpu -fwasm-exceptions -include type_traits)
 target_link_libraries(SailorWebRuntime PUBLIC glm::glm imgui::imgui magic_enum::magic_enum yaml-cpp::yaml-cpp
   nlohmann_json::nlohmann_json Jolt::Jolt)

@@ -7,6 +7,7 @@
     "joltphysics",
     "magic-enum",
     "meshoptimizer",
+    "miniaudio",
     "nlohmann-json",
     "refl-cpp",
     "stb",

@@ -139,6 +139,36 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.Equal(Mounted(height), Mounted(mask));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AudioComponentsKeepTheirClipAndPlaybackSettings(bool autoPlay)
+    {
+        var engine = PrepareProbe();
+        const string path = "Tests/Audio/TestTone440Hz.wav";
+        const string id = "a1390002-0000-4000-8000-000000000002";
+        string sample = File.ReadAllText(Path.Combine(engine, "Tests/Audio/AudioPlayback.world"));
+        File.WriteAllText(Path.Combine(Content, "Probe.world"),
+            autoPlay ? sample : sample.Replace("autoPlay: true", "autoPlay: false"));
+
+        Export(engine);
+
+        var prefabs = ReadWorld()["prefabs"];
+        Assert.Equal("Sailor::AudioListenerComponent", prefabs[0]["components"][1]["typename"].ToString());
+        var source = prefabs[1]["components"][0];
+        Assert.Equal("Sailor::AudioSourceComponent", source["typename"].ToString());
+        var properties = source["overrideProperties"];
+        Assert.Equal(Guid.Parse(id), Guid.Parse(properties["clip"]["fileId"].ToString()));
+        Assert.Equal(autoPlay, bool.Parse(properties["autoPlay"].ToString()));
+        var catalog = (YamlMappingNode)ReadCatalog();
+        Assert.Equal(path, catalog["assets"][id]["path"].ToString());
+        Assert.False(catalog.Children.ContainsKey("audioOwners"));
+        using var game = JsonDocument.Parse(File.ReadAllText(Path.Combine(Output, "game.json")));
+        Assert.False(game.RootElement.TryGetProperty("audio", out _));
+        string file = game.RootElement.GetProperty("files").GetProperty(path).GetString()!;
+        Assert.Equal(File.ReadAllBytes(Path.Combine(engine, path)), File.ReadAllBytes(Path.Combine(Output, file)));
+    }
+
     [Fact]
     public void MaterialOverridesReuseTheGeometryAndAllItsLods()
     {
@@ -386,7 +416,7 @@ public sealed class WebGpuBuildTests : IDisposable
     JsonElement GraphSamplers(JsonElement game)
     {
         var catalog = (YamlMappingNode)ReadCatalog();
-        Assert.Equal("5", catalog["version"].ToString());
+        Assert.Equal("6", catalog["version"].ToString());
         Assert.False(catalog.Children.ContainsKey("renderers"));
         var assets = ((YamlMappingNode)catalog["assets"]).Children;
         var graph = assets.Single(entry => entry.Value["path"].ToString() == "DefaultRenderer.renderer");

@@ -80,6 +80,7 @@ void AssetRegistry::Source::LoadPackage(const YAML::Node& package, const Memory:
 			registry->m_fileIds[path] = id;
 		}
 		m_entries.Add(id, Entry{ handler.Value()->GetFactory(), data, {} });
+		m_hasAudio |= type == "audio";
 		if (type == "renderer")
 		{
 			ValidateRenderer(id);

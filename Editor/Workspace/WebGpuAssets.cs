@@ -46,8 +46,6 @@ internal sealed partial class WebGpuAssets(string output, string content, string
     readonly Dictionary<Guid, string> _files = [];
     readonly Dictionary<string, object> _contentFiles = new(StringComparer.Ordinal);
     static string Number<T>(T value) where T : IFormattable => value.ToString(null, CultureInfo.InvariantCulture);
-    readonly List<object> _audio = [];
-    readonly Sequence _audioOwners = new();
     Texture? _clouds;
     int _objectCount;
     readonly Dictionary<Guid, Dictionary<string, Texture>> _graphSamplers = [];
@@ -257,8 +255,8 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         Write("scene.world", new Map { { "name", name }, { "prefabs", prefabs } });
         Write("assets.yaml", new Map
         {
-            { "version", "5" }, { "assets", _package }, { "shaders", shaders },
-            { "landscapes", _landscapes }, { "audioOwners", _audioOwners },
+            { "version", "6" }, { "assets", _package }, { "shaders", shaders },
+            { "landscapes", _landscapes },
             { "graphics", new Map { { "defaultQuality", _quality }, { "presets", _presets } } }
         });
 
@@ -271,12 +269,12 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         var draws = _draws.SelectMany(model => model).ToArray();
         var manifest = new
         {
-            name, objects = _objectCount, draws, meshes = _meshes, models = _models, materials, audio = _audio, files = _contentFiles,
+            name, objects = _objectCount, draws, meshes = _meshes, models = _models, materials, files = _contentFiles,
             images = _images, terrainMaterials = _terrainMaterials,
             sky = _clouds, graphSamplers = _graphSamplers, sceneDepth = _sceneDepth
         };
         File.WriteAllText(Path.Combine(output, "game.json"), JsonSerializer.Serialize(manifest, JsonSerializerOptions.Web));
-        report($"WebGPU prepared {_objectCount} objects, {draws.Length} draw groups, {materials.Length} materials and {_audio.Count} sound sources.");
+        report($"WebGPU prepared {_objectCount} objects, {draws.Length} draw groups and {materials.Length} materials.");
     }
 
     // Keep the graph at its virtual path. Resolve each camera by the same FileId as on desktop.
@@ -534,20 +532,20 @@ internal sealed partial class WebGpuAssets(string output, string content, string
                 }
                 return true;
             case "Sailor::AudioSourceComponent":
-                if (Reference(properties, "clip") is { } clip && Bool(properties, "autoPlay"))
+                if (Reference(properties, "clip") is { } clip)
                 {
-                    _audioOwners.Add(owner);
-                    _audio.Add(new
+                    if (!_package.Children.ContainsKey(clip.ToString()))
                     {
-                        file = CopyMedia(clip, true), loop = Bool(properties, "loop"),
-                        spatial = Bool(properties, "spatial"), volume = Float(properties, "volume", 1),
-                        pitch = Float(properties, "pitch", 1), minDistance = Float(properties, "minDistance", 1),
-                        maxDistance = Float(properties, "maxDistance", 100)
-                    });
+                        var asset = Resolve(clip, "Audio");
+                        if (Path.GetExtension(asset.Path).ToLowerInvariant() is not (".wav" or ".mp3" or ".flac"))
+                        {
+                            throw new InvalidDataException("Unsupported audio clip " + ContentPath(asset.Path));
+                        }
+                        _package.Add(clip.ToString(), SourceAsset("audio", asset));
+                    }
+                    NormalizeReference(properties, "clip");
                 }
-                return false;
-            case "Sailor::AudioListenerComponent":
-                return false;
+                return true;
             default:
                 return true;
         }
@@ -965,21 +963,21 @@ internal sealed partial class WebGpuAssets(string output, string content, string
             _package.Add(id.ToString(), CatalogAsset("texture", asset));
         }
         var meta = asset.Metadata;
-        return new(CopyMedia(id, false), Text(meta, "format", "R8G8B8A8_SRGB").Contains("SRGB", StringComparison.OrdinalIgnoreCase),
+        return new(CopyImage(id), Text(meta, "format", "R8G8B8A8_SRGB").Contains("SRGB", StringComparison.OrdinalIgnoreCase),
             Bool(meta, "bShouldGenerateMips", true), Text(meta, "clamping", "Repeat") == "Repeat", Text(meta, "filtration") == "Nearest", FileId: id);
     }
 
-    string CopyMedia(Guid id, bool audio)
+    string CopyImage(Guid id)
     {
         if (_files.TryGetValue(id, out var file))
         {
             return file;
         }
-        var asset = Resolve(id, audio ? "Audio" : "Texture");
+        var asset = Resolve(id, "Texture");
         var extension = Path.GetExtension(asset.Path).ToLowerInvariant();
         ReadOnlyMemory<byte> bytes;
         int texture = Integer(asset.Metadata, "glbTextureIndex", -1);
-        if (!audio && texture >= 0)
+        if (texture >= 0)
         {
             bytes = ReadEmbeddedImage(asset.Path, texture);
             extension = bytes.Span.StartsWith(new byte[] { 0x89, 0x50, 0x4e, 0x47 }) ? ".png" :
@@ -989,10 +987,9 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         {
             bytes = File.ReadAllBytes(asset.Path);
         }
-        if (audio ? extension is not (".mp3" or ".ogg" or ".wav" or ".m4a") :
-            extension is not (".jpg" or ".jpeg" or ".png" or ".webp"))
+        if (extension is not (".jpg" or ".jpeg" or ".png" or ".webp"))
         {
-            throw new InvalidDataException("Unsupported browser media format in " + Path.GetFileName(asset.Path));
+            throw new InvalidDataException("Unsupported browser image format in " + Path.GetFileName(asset.Path));
         }
         file = id.ToString("N") + extension;
         File.WriteAllBytes(Path.Combine(output, file), bytes.Span);
