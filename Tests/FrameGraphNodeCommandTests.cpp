@@ -7368,6 +7368,93 @@ frame:
 			<< " repaired graphs, six frames each, native attachments, exact pixels and external replacement passed\n";
 	}
 
+	void TestTemporalResolve()
+	{
+		auto& driver = Renderer::GetDriver();
+		auto commands = Renderer::GetDriverCommands();
+		const glm::ivec2 extent(Side);
+		auto graph = TRefPtr<TestGraph>::Make();
+		graph->SetCameraQuality(Settings::EGraphicsQuality::High, {});
+		auto initial = driver->CreateRenderTarget(extent, 1, EFormat::R32G32B32A32_SFLOAT);
+		auto depth = driver->CreateRenderTarget(extent, 1, EFormat::R32_SFLOAT, ETextureFiltration::Nearest);
+		auto motion = driver->CreateRenderTarget(extent, 1, EFormat::R16G16B16A16_SFLOAT);
+		graph->SetRenderTarget("Main"_h, initial);
+		std::array<glm::vec4, Side * Side> pixels{};
+		for (size_t i = 0; i < pixels.size(); ++i)
+			pixels[i] = glm::vec4(glm::vec3(float((i + i / Side) % 2)), 0.25f);
+		auto checker = driver->CreateTexture(pixels.data(), sizeof(pixels), glm::ivec3(extent, 1), 1,
+			ETextureType::Texture2D, EFormat::R32G32B32A32_SFLOAT, ETextureFiltration::Nearest);
+
+		FrameGraphBuilder builder;
+		auto node = builder.CreateNode("TAA"_h);
+		Require(node.IsValid(), "the runtime must register the TAA node");
+		node->SetString("shader"_h, "Shaders/TAA.shader");
+		node->SetFloat("data.historyWeight"_h, 0.9f);
+		node->SetFloat("data.varianceGamma"_h, 1.25f);
+		node->SetRHIResource("depthSampler"_h, depth);
+		node->SetRHIResource("motionSampler"_h, motion);
+		node->SetRHIResource_Unresolved("color"_h, "TAAResult"_h);
+		node->SetRHIResource_Unresolved("historySampler"_h, "TAAHistory"_h);
+		node->SetRHIResource_Unresolved("historyDepthSampler"_h, "TAAHistoryDepth"_h);
+
+		RHISceneViewSnapshot view;
+		view.m_camera = TUniquePtr<CameraData>::Make();
+		view.m_camera->SetProjectionMatrix(glm::perspective(glm::radians(60.f), 1.f, 0.1f, 100.f));
+		view.m_camera->SetViewMatrix(glm::mat4(1.f));
+		view.m_cameraTransform.m_position = glm::vec4(0, 0, 0, 1);
+		view.m_deltaTime = 1.f / 60.f;
+		view.m_submissionContext = RHIRenderSubmissionContextPtr::Make();
+		view.m_frameBindings = driver->CreateShaderBindings();
+		view.m_rhiLightsData = driver->CreateShaderBindings();
+		auto frame = driver->AddBufferToShaderBindings(view.m_frameBindings, "frameData"_h, sizeof(UboFrameData), 0, EShaderBindingType::UniformBuffer);
+		RHITexturePtr previous;
+		for (uint32_t i = 0; i < 5; ++i)
+		{
+			view.m_currentTime += view.m_deltaTime;
+			view.m_submissionContext->BeginSubmission(4900 + i, 0);
+			view.m_submissionCompletionToken = RHISubmissionCompletionTokenPtr::Make();
+			if (i == 3) view.m_camera->ResetMotionHistory();
+			if (i == 4) graph->SetCameraQuality(Settings::EGraphicsQuality::Low, {});
+			node->SetRHIResource("colorSampler"_h, i == 0 ? RHITexturePtr(initial) : checker);
+			node->Prepare(graph, view);
+			if (i == 4)
+			{
+				node->Process(graph, {}, {}, view);
+				Require(node->GetDrawCallStats().m_numBatches == 0 && graph->GetSampler("TAAResult"_h) == checker,
+					"Low must bypass the resolve and forward the scene colour");
+				break;
+			}
+
+			auto upload = driver->CreateCommandList(false, ECommandListQueue::Graphics);
+			auto draw = driver->CreateCommandList(false, ECommandListQueue::Graphics);
+			commands->BeginCommandList(upload, true);
+			commands->BeginCommandList(draw, true);
+			commands->UpdateShaderBinding(upload, frame, &view.m_currentMotionFrame->m_frameData, sizeof(UboFrameData));
+			ClearColor(draw, initial, glm::vec4(0.5f));
+			ClearColor(draw, motion, glm::vec4(0.f));
+			ClearColor(draw, depth, glm::vec4(i < 2 ? 4.f : 8.f));
+			node->Process(graph, upload, draw, view);
+			auto result = graph->GetSampler("TAAResult"_h);
+			Require(result && result != previous && node->GetDrawCallStats().m_numBatches == 1,
+				"each TAA frame must render to the other HDR image");
+			Require(graph->GetSampler("TAAHistory"_h) == (i == 0 ? RHITexturePtr(initial) : i == 3 ? checker : previous),
+				"only a continuous camera may reuse its submitted image");
+			auto output = ReadColor(draw, result);
+			CompleteCommands(upload, draw);
+			view.m_submissionCompletionToken->Complete(true);
+			previous = result;
+			const auto* data = static_cast<const glm::vec4*>(output->GetPointer());
+			for (size_t j = 0; j < pixels.size(); ++j)
+			{
+				if (i == 0) Require(data[j] == glm::vec4(0.5f), "the initial resolve must be an exact copy");
+				if (i == 1) Require(data[j].x > 0.1f && data[j].x < 0.9f && data[j].a == 0.25f,
+					"history must contribute to RGB and preserve the current HDR metadata");
+				if (i >= 2) Require(data[j] == pixels[j], "disocclusions and camera cuts must reject stale samples");
+			}
+		}
+		std::cout << "TAA colour, depth history, alpha, camera cut and Low bypass passed\n";
+	}
+
 	void TestMotionBlurNode()
 	{
 		auto& driver = Renderer::GetDriver();
@@ -9227,6 +9314,10 @@ namespace Sailor::Tests
 		Require(fogInfo && App::GetSubmodule<ShaderCompiler>()->LoadShader_Immediate(fogInfo->GetFileId(), fogShader) && fogShader->IsReady(),
 			"the production fog shader must compile before recording");
 		ShaderSetPtr linearDepthShader;
+		ShaderSetPtr taaShader;
+		const auto taaInfo = App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr("Shaders/TAA.shader");
+		Require(taaInfo && App::GetSubmodule<ShaderCompiler>()->LoadShader_Immediate(taaInfo->GetFileId(), taaShader) && taaShader->IsReady(),
+			"the production TAA shader must compile before recording");
 		const auto linearDepthInfo = App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr("Shaders/LinearizeDepth.shader");
 		Require(linearDepthInfo && App::GetSubmodule<ShaderCompiler>()->LoadShader_Immediate(linearDepthInfo->GetFileId(), linearDepthShader) && linearDepthShader->IsReady(),
 			"the production linear-depth shader must compile before recording");
@@ -9374,6 +9465,7 @@ namespace Sailor::Tests
 					TestGraphTargetLifetime();
 					TestSceneRenderExtent();
 					TestMotionBlurNode();
+					TestTemporalResolve();
 					TestSceneMrt(mrtShader, true, false, false, true, true);
 					for (bool late : { false, true })
 						for (bool colorSurface : { true, false })

@@ -178,7 +178,9 @@ The site cannot import an arbitrary glTF from outside the exported catalog.
 The build packages `graphics.defaultQuality` and `graphics.presets` from
 `ProjectSettings.yaml`. Each camera can set `qualityPreset` to override the
 project default for its frame graph. Omitted fields inherit engine defaults
-for that quality. Cameras share the texture budget, MSAA setting and FPS cap.
+for that quality. Cameras share a texture budget and the game FPS cap.
+A preset can select single-sample targets even when the device was started
+with multisampling.
 Set **Max Resolution** in the project's graphics preset to limit the main
 camera's 3D targets. For example, `maxResolution: { width: 1920, height: 1080 }`
 fits the scaled scene inside Full HD while preserving its aspect ratio.
@@ -189,6 +191,18 @@ draws at that size.
 Omit both dimensions by leaving out `maxResolution`, or set both to zero,
 to remove the limit. Offscreen cameras use their render texture as the output
 extent when evaluating graph sizes.
+
+To cap the browser build while leaving desktop builds at native resolution,
+omit each preset's limit and add this top-level section in `ProjectSettings.yaml`.
+
+```yaml
+webGPU:
+  maxResolution: { width: 1920, height: 1080 }
+```
+
+The exporter applies the override to each declared preset in `assets.yaml`.
+It leaves the project file unchanged. Without this section the browser uses
+the same per-preset limits as the desktop player.
 
 The following three settings control texture residency and sky caching.
 
@@ -210,7 +224,8 @@ Texture promotion and eviction update bindings without redrawing static shadows.
 [Web.renderer](../../../Content/Web.renderer) is an optional camera preset.
 It uses screen-space local reflections (SSLR), strong horizon-based ambient
 occlusion (HBAO) and shadows from the selected directional light. The camera
-keeps its quality preset and cascade count. Point and spot lights still
+keeps its quality preset and cascade count until the game changes quality.
+Point and spot lights still
 contribute lighting. The graph sets `LocalShadows: false` on `ShadowPrepass`
 to skip their shadow requests. It also sets `SunShafts: false` on `Sky` to
 skip the radial light shafts pass. Both options default to enabled for
@@ -227,7 +242,21 @@ property of the game component in the startup scene. The exporter includes
 both graphs and shares matching shader permutations. On a key press save
 `GetRendererConfig()`, call `SetRendererConfig(alternate)` and restore the
 saved ID on the next press. The [browser fixture](../../../Tests/Fixtures/WebGPU/Source/WorkspaceModule.cpp)
-exercises this with T. Games choose their own input binding.
+also calls `App::SetGraphicsQuality` when handling T. Switching to
+`Settings::EGraphicsQualitySelection::Low` changes the render scale, shadow
+cascades and cloud settings together. `ProjectDefault` restores the original
+project selection. A camera with an explicit quality override keeps it.
+
+### Temporal antialiasing
+
+[DefaultRenderer.renderer](../../../Content/DefaultRenderer.renderer) resolves
+HDR scene colour through [TAA](../../../Content/Shaders/TAA.shader) before
+motion blur. For TAA alone set `msaaSamples: 1`. The Web graph skips TAA.
+Low and VeryLow also bypass it in the default graph. Visibility and LOD use
+the unjittered camera. Each view keeps two HDR images and the previous
+linear depth, about 40 MiB at 1920 × 1080. A changed render size or camera
+cut starts a new history. Call `CameraComponent::ResetMotionHistory()` for
+an explicit cut, for instance when entering a vehicle.
 
 ## From a renderer asset to the canvas
 
@@ -267,14 +296,15 @@ field, an alias or a conditional choice between two fields.
   [WebKit bug 321876](https://github.com/WebKit/WebKit/commit/6dca6330dba27ff589985db50e5e259f71a44f61)
   can mix arguments between consecutive draws in the same packet. The CPU
   selects meshes there and on adapters without the feature.
-  A project MSAA setting above 1 selects four samples.
+  A startup MSAA setting above 1 enables four samples. A camera selecting
+  a single sample renders directly into its colour and depth targets.
   The reverse-Z depth resolve keeps the nearest covered sample.
 - Lighting includes tiled culling, up to four directional cascades, PCF,
   near-cascade EVSM, contact shadows and paged point and spot shadows.
   Reflections use static panoramas or scene captures. The sky pass uses
   the star catalog, precomputed cloud noise and the camera quality preset.
 - Post-processing includes linear depth, ambient occlusion, screen-space
-  reflections, refraction, fog, motion blur, exposure, bloom and tonemapping.
+  reflections, refraction, fog, TAA, motion blur, exposure, bloom and tonemapping.
   The default game and editor graphs keep scene colour in RGBA16F. After
   tonemapping, the sRGB `EditorOutput` attachment preserves dark gradients.
   Sampling it decodes back to linear for compositing. Custom graphs retain

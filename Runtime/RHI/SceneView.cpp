@@ -838,6 +838,7 @@ void RHISceneViewSnapshot::ResetForReuse()
 	m_submissionCompletionToken.Clear();
 	m_world = nullptr;
 	m_currentTime = 0.0f;
+	m_currentMotionFrame.Clear();
 	m_previousMotionFrame.Clear();
 	m_sceneVersions.Clear();
 	m_renderMode = ESceneViewRenderMode::Lit;

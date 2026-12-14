@@ -456,6 +456,7 @@ namespace Sailor::RHI
 		RHISubmissionCompletionTokenPtr m_submissionCompletionToken{};
 		WorldPtr m_world{};
 		float m_currentTime = 0.0f;
+		TSharedPtr<const RHIMotionHistoryFrame> m_currentMotionFrame{};
 		TSharedPtr<const RHIMotionHistoryFrame> m_previousMotionFrame{};
 		TSharedPtr<const TVector<RHISceneVersionPtr>> m_sceneVersions{};
 		ESceneViewRenderMode m_renderMode = ESceneViewRenderMode::Lit;

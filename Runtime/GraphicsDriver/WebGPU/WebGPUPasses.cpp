@@ -185,7 +185,9 @@ bool WebGPUGraphicsDriver::BeginRenderPass(RHICommandListPtr cmd, const TVector<
 		depth.depthLoadOp = load;
 		depth.depthStoreOp = bStoreDepth || depthStencilResolve ? wgpu::StoreOp::Store : wgpu::StoreOp::Discard;
 		depth.depthClearValue = clearDepth;
-		if (bSupportMultisampling && (bStoreDepth || depthStencilResolve))
+		// A depth-only prepass must publish the sampled scalar view even at 1x.
+		// Colour passes that only load depth (including the resolve itself) skip it.
+		if (depthStencilResolve || (bStoreDepth && (colorAttachments.IsEmpty() || bSupportMultisampling)))
 		{
 			list.depthSource = depthStencilAttachment;
 			list.depthResolve = depthStencilResolve;
@@ -248,6 +250,8 @@ void WebGPUGraphicsDriver::ClearDepthStencil(RHICommandListPtr cmd, RHITexturePt
 {
 	const auto extent = dst->GetExtent();
 	BeginRenderPass(cmd, TVector<RHITexturePtr>{}, dst, { 0, 0, extent.x, extent.y }, {}, true, {}, depth, false, true);
+	// Both images can be cleared directly without a fullscreen depth copy.
+	List(cmd).depthSource.Clear();
 	EndRenderPass(cmd);
 	if (auto target = dst.DynamicCast<RHIRenderTarget>(); target && target->GetDepthAspect() &&
 		target->GetDepthAspect()->m_webgpu.m_image.Get() != dst->m_webgpu.m_image.Get())

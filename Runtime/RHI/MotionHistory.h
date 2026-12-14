@@ -2,6 +2,7 @@
 
 #include "RHI/Scene.h"
 #include "RHI/RenderDebugView.h"
+#include "RHI/RenderSubmission.h"
 #include <array>
 
 namespace Sailor::RHI
@@ -9,10 +10,12 @@ namespace Sailor::RHI
 	struct RHISceneViewSnapshot;
 	struct RHIVisibleSceneProxy;
 
-	// An immutable view retained by MotionBlurNode, shared by its MRT producers.
+	// One submitted pose and projection per camera, shared by all temporal passes.
 	struct RHIMotionHistoryFrame
 	{
 		UboFrameData m_frameData{};
+		RHISubmissionCompletionTokenPtr m_completion;
+		uint32_t m_sampleIndex = 0;
 		WorldPtr m_world{};
 		ObjectPtr m_cameraOwner{};
 		uint64_t m_cameraRevision = 0ull;
@@ -20,6 +23,16 @@ namespace Sailor::RHI
 		TSharedPtr<const TVector<RHISceneVersionPtr>> m_sceneVersions{};
 		TSharedPtr<const TVector<glm::mat4>> m_bones{};
 		std::array<uint64_t, 3> m_mobilityRevisions{};
+	};
+
+	class RHIMotionHistory
+	{
+	public:
+		SAILOR_API void Prepare(RHISceneViewSnapshot& snapshot, glm::ivec2 extent, float jitterScale = 0.0f);
+		void Clear() { m_cameras.Clear(); }
+
+	private:
+		TVector<TSharedPtr<const RHIMotionHistoryFrame>> m_cameras;
 	};
 
 	struct RHIObjectMotionData

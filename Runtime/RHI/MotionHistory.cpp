@@ -36,7 +36,9 @@ void Sailor::RHI::UploadMotionData(RHICommandListPtr commandList,
 			sizeof(UboFrameData), 1u, EShaderBindingType::UniformBuffer);
 	}
 	const auto previous = snapshot.m_previousMotionFrame;
-	const auto frame = previous ? previous->m_frameData : snapshot.GetFrameData(extent);
+	const auto& current = snapshot.m_currentMotionFrame;
+	const auto frame = previous ? previous->m_frameData :
+		current ? current->m_frameData : snapshot.GetFrameData(extent);
 	commands->UpdateShaderBinding(commandList,
 		bindings->GetOrAddShaderBinding("previousFrameData"_h), &frame, sizeof(frame));
 
@@ -60,6 +62,7 @@ RHIMotionHistoryFrame Sailor::RHI::CaptureMotionHistory(
 	const RHISceneViewSnapshot& snapshot, const glm::ivec2& extent)
 {
 	RHIMotionHistoryFrame result;
+	result.m_completion = snapshot.m_submissionCompletionToken;
 	result.m_world = snapshot.m_world;
 	result.m_cameraOwner = snapshot.m_camera->GetOwner();
 	result.m_cameraRevision = snapshot.m_camera->GetMotionHistoryRevision();
@@ -70,6 +73,45 @@ RHIMotionHistoryFrame Sailor::RHI::CaptureMotionHistory(
 		result.m_mobilityRevisions[static_cast<size_t>(mobility)] = snapshot.GetMobilityRevision(mobility);
 	result.m_frameData = snapshot.GetFrameData(extent);
 	return result;
+}
+
+void RHIMotionHistory::Prepare(RHISceneViewSnapshot& snapshot, glm::ivec2 extent, float jitterScale)
+{
+	// Graph order determines the first consumer. A later motion blur shares TAA's frame.
+	if (snapshot.m_currentMotionFrame && snapshot.m_currentMotionFrame->m_completion == snapshot.m_submissionCompletionToken)
+	{
+		return;
+	}
+	const auto index = snapshot.m_cameraIndex;
+	if (m_cameras.Num() <= index) m_cameras.Resize(index + 1u);
+	auto& last = m_cameras[index];
+	auto current = TSharedPtr<RHIMotionHistoryFrame>::Make(CaptureMotionHistory(snapshot, extent));
+	snapshot.m_previousMotionFrame.Clear();
+	if (last && last->m_completion && last->m_completion->IsSuccessful() && IsMotionHistoryContinuous(*last, *current))
+	{
+		snapshot.m_previousMotionFrame = last;
+		current->m_sampleIndex = last->m_sampleIndex + 1u;
+	}
+
+	if (jitterScale > 0.0f && snapshot.m_deltaTime > 0.0f)
+	{
+		// Eight centred subpixel samples. Only the raster projection moves.
+		// Visibility, LOD selection and shadow fitting keep the camera's stable matrix.
+		static constexpr glm::vec2 pattern[] = {
+			{ 1, -3 }, { -3, 3 }, { 5, -7 }, { -5, -1 }, { 3, 5 }, { -1, -5 }, { 7, 1 }, { -7, 7 }
+		};
+		const auto sample = pattern[current->m_sampleIndex % std::size(pattern)] / glm::vec2(16, 18);
+		const auto offset = sample * jitterScale * glm::vec2(2, -2) / glm::vec2(extent);
+		auto& frame = current->m_frameData;
+		for (uint32_t i = 0; i < 4; ++i)
+		{
+			frame.m_projection[i].x += offset.x * frame.m_projection[i].w;
+			frame.m_projection[i].y += offset.y * frame.m_projection[i].w;
+		}
+		frame.m_invProjection = glm::inverse(frame.m_projection);
+	}
+	snapshot.m_currentMotionFrame = current;
+	last = snapshot.m_currentMotionFrame;
 }
 
 RHIObjectMotionData Sailor::RHI::MakeObjectMotionData(
@@ -95,6 +137,9 @@ bool Sailor::RHI::IsMotionHistoryContinuous(
 		previous.m_renderMode != current.m_renderMode ||
 		a.m_viewportSize != b.m_viewportSize ||
 		a.m_cameraZNearZFar != b.m_cameraZNearZFar ||
+		a.m_projection[2].w != b.m_projection[2].w ||
+		std::abs(a.m_projection[0].x - b.m_projection[0].x) > 0.2f * std::abs(a.m_projection[0].x) ||
+		std::abs(a.m_projection[1].y - b.m_projection[1].y) > 0.2f * std::abs(a.m_projection[1].y) ||
 		!std::isfinite(elapsed) || elapsed <= 0.0f || elapsed > 0.25f)
 	{
 		return false;

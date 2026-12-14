@@ -2305,6 +2305,10 @@ void main() { result.value = params.value; }
 		RequireSpirvStorageBufferArrayStride(skinnedMotion, 0u, 2u, sizeof(glm::mat4));
 		RequireSpirvStorageBufferArrayStride(skinnedMotion, 2u, 0u, sizeof(Framegraph::RenderSceneNode::PerInstanceData));
 		compileRuntimeFragment("Shaders/Standard_glTF.shader", { "MOTIONS", "ALPHA_CUTOUT", "TRANSMISSION", "CLEAR_COAT", "SHEEN" });
+		compileRuntimeVertex("Shaders/TAA.shader", {});
+		const ReflectedShader taa(compileRuntimeFragment("Shaders/TAA.shader", {}));
+		for (uint32_t binding = 1u; binding <= 5u; ++binding)
+			RequireSpirvCombinedImageSamplerBinding(taa, 1u, binding);
 		const ReflectedShader motionBlur(compileRuntimeFragment("Shaders/MotionBlur.shader", {}));
 		RequireSpirvCombinedImageSamplerBinding(motionBlur, 1u, 3u);
 		compileRuntimeFragment("Shaders/MotionBlur.shader", { "DEBUG_MOTIONS" });

@@ -74,13 +74,19 @@ internal sealed partial class WebGpuAssets(string output, string content, string
                 var path = WorkspacePathPolicy.ResolveOwnedPath(workspace, "ProjectSettings.yaml", "Graphics profile");
                 if (File.Exists(path))
                 {
-                    var graphics = Mapping(Read(path), "graphics");
+                    var settings = Read(path);
+                    var graphics = Mapping(settings, "graphics");
+                    var webLimit = Get(Mapping(settings, "webGPU"), "maxResolution");
                     exporter._quality = Text(graphics, "defaultQuality", "High");
                     exporter._presets = Mapping(graphics, "presets");
                     // Camera presets share a single device and texture budget.
                     exporter.ReadTextureBudget(Mapping(exporter._presets, exporter._quality));
                     foreach (Map profile in exporter._presets.Children.Values)
                     {
+                        if (webLimit != null)
+                        {
+                            profile.Children["maxResolution"] = webLimit;
+                        }
                         exporter._cloudsDithering |= Bool(profile, "cloudsDithering");
                         exporter._contactShadows |= Float(Mapping(profile, "contactShadows"), "strength", 0) > 0;
                     }
@@ -323,6 +329,12 @@ internal sealed partial class WebGpuAssets(string output, string content, string
                     break;
                 case "PostProcess":
                 case "MotionBlur":
+                case "TAA":
+                    if (node == "TAA")
+                    {
+                        // The temporal node publishes its camera's HDR result and two history samplers.
+                        resources.UnionWith(["TAAResult", "TAAHistory", "TAAHistoryDepth"]);
+                    }
                     string shader = options.GetValueOrDefault("shader", node == "MotionBlur" ? "Shaders/MotionBlur.shader" : "");
                     string[] defines = Defines(options);
                     foreach (var target in targets.Values)
@@ -690,7 +702,7 @@ internal sealed partial class WebGpuAssets(string output, string content, string
         string[] skin = skinned ? ["SKINNING"] : [];
         var keywords = Items(data, "defines").Select(define => define.ToString())
             .Where(d => d is not ("SKINNING" or "MOTIONS" or "SSLR_SURFACE")).Concat(skin).ToList();
-        if (_nodes.Contains("MotionBlur") && supported.Contains("MOTIONS"))
+        if ((_nodes.Contains("MotionBlur") || _nodes.Contains("TAA")) && supported.Contains("MOTIONS"))
         {
             keywords.Add("MOTIONS");
         }

@@ -400,6 +400,13 @@ renderTargets:
 
 	void TestMotionMrtFrameGraphContract()
 	{
+		const auto web = YAML::Load(ReadText(std::filesystem::path(SAILOR_TEST_SOURCE_DIR) / "Content/Web.renderer"));
+		for (const auto& pass : web["frame"])
+		{
+			Require(pass["name"].as<std::string>() != "TAA" && GetFrameGraphSetting(pass, "shader") != "Shaders/TAA.shader",
+				"the lightweight Web graph must never resolve temporal history");
+		}
+
 		for (const char* rendererPath : { "DefaultRenderer.renderer", "EditorCamera.renderer" })
 		{
 			const auto scalar = [rendererPath](const YAML::Node& node, const char* key)
@@ -429,7 +436,8 @@ renderTargets:
 					if (const auto value = entry[key]; value && value.IsScalar()) return value.as<std::string>();
 				return std::string{};
 			};
-			bool cleared = false, consumed = false;
+			const bool temporal = std::string_view(rendererPath) == "DefaultRenderer.renderer";
+			bool cleared = false, resolved = false, consumed = false;
 			uint32_t producers = 0u;
 			for (const auto& pass : renderer["frame"])
 			{
@@ -443,10 +451,21 @@ renderTargets:
 						"each ordinary scene pass must produce colour and motion together after clearing and before blur");
 					++producers;
 				}
+				if (name == "TAA")
+				{
+					Require(temporal && !resolved && !consumed && producers == 3u &&
+						GetFrameGraphSetting(pass, "shader") == "Shaders/TAA.shader" &&
+						resource(pass, "colorSampler") == "Main" && resource(pass, "color") == "TAAResult" &&
+						resource(pass, "depthSampler") == "LinearDepth" && resource(pass, "motionSampler") == "MotionVectors" &&
+						resource(pass, "historySampler") == "TAAHistory" && resource(pass, "historyDepthSampler") == "TAAHistoryDepth",
+						"TAA must resolve the complete HDR scene against its own previous colour and depth");
+					resolved = true;
+				}
 				if (GetFrameGraphSetting(pass, "shader") == "Shaders/MotionBlur.shader")
 				{
-					Require(name == "MotionBlur" && !consumed && producers == 3u && resource(pass, "motionSampler") == "MotionVectors",
-						"the motion blur node must own temporal preparation and consume all three MRT scene queues");
+					Require(name == "MotionBlur" && !consumed && producers == 3u && resolved == temporal &&
+						resource(pass, "motionSampler") == "MotionVectors" && resource(pass, "colorSampler") == (temporal ? "TAAResult" : "Main"),
+						"motion blur must consume resolved colour and motion from all three scene queues");
 					consumed = true;
 				}
 			}

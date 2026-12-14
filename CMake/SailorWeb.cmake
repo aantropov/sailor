@@ -202,6 +202,7 @@ add_executable(SailorWeb
   Runtime/FrameGraph/LightCullingNode.cpp
   Runtime/FrameGraph/LinearizeDepthNode.cpp
   Runtime/FrameGraph/MotionBlurNode.cpp
+  Runtime/FrameGraph/TAANode.cpp
   Runtime/FrameGraph/ParticlesNode.cpp
   Runtime/FrameGraph/PostProcessNode.cpp
   Runtime/FrameGraph/RenderImGuiNode.cpp

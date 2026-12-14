@@ -4,6 +4,7 @@ defines:
 includes:
 - Shaders/Constants.glsl
 - Shaders/Math.glsl
+- Shaders/Temporal.glsl
 
 glslCommon: |
   #version 460
@@ -25,30 +26,6 @@ glslVertex: |
   }
     
 glslFragment: |
-  layout(set = 0, binding = 0) uniform FrameData
-  {
-      mat4 view;
-      mat4 projection;
-      mat4 invProjection;
-      vec4 cameraPosition;
-      ivec2 viewportSize;
-      vec2 cameraZNearZFar;
-      float currentTime;
-      float deltaTime;      
-  } frame;
-  
-  layout(set = 0, binding = 1) uniform PreviousFrameData
-  {
-      mat4 view;
-      mat4 projection;
-      mat4 invProjection;
-      vec4 cameraPosition;
-      ivec2 viewportSize;
-      vec2 cameraZNearZFar;
-      float currentTime;
-      float deltaTime;
-  } previousFrame;
-  
   layout(set=1, binding=0) uniform PostProcessDataUBO
   {
     float intensity;    
@@ -87,7 +64,7 @@ glslFragment: |
   {
     vec4 source = textureLod(colorSampler, fragTexcoord, 0.0);
     vec4 motion = textureLod(motionSampler, fragTexcoord, 0.0);
-    vec2 velocity = motion.xy + CameraVelocity(fragTexcoord) * (1.0 - clamp(motion.a, 0.0, 1.0));
+    vec2 velocity = RemoveProjectionJitter(motion.xy + CameraVelocity(fragTexcoord) * (1.0 - clamp(motion.a, 0.0, 1.0)));
     if(frame.deltaTime <= 0.0 || any(isnan(velocity)) || any(isinf(velocity))) velocity = vec2(0.0);
   #ifdef DEBUG_MOTIONS
     outColor = vec4(vec2(0.5) + velocity * 10.0, motion.a, 1.0);

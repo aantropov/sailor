@@ -634,7 +634,8 @@ void RHIFrameGraph::FillFrameData(RHI::RHICommandListPtr transferCmdList, RHI::R
 {
 	SAILOR_PROFILE_FUNCTION();
 
-	const auto frameData = snapshot.GetFrameData(GetSceneRenderExtent());
+	const auto frameData = snapshot.m_currentMotionFrame ?
+		snapshot.m_currentMotionFrame->m_frameData : snapshot.GetFrameData(GetSceneRenderExtent());
 
 	if (!snapshot.m_frameBindings)
 	{

@@ -455,7 +455,7 @@ function publishAnimated(scene) {
     const graph = join(content, "DefaultRenderer.renderer");
     const pipeline = parse(readFileSync(join(engine, "Content/DefaultRenderer.renderer"), "utf8"));
     const { frame } = pipeline;
-    frame.splice(frame.findIndex(p => p.name === "MotionBlur"), 0, {
+    frame.splice(frame.findIndex(p => p.name === "TAA"), 0, {
         name: "ExperimentalParticles",
         renderTargets: [{ color: "Main" }, { depthStencil: "DepthBuffer" }],
         string: [{ particlesData: "Trace.yaml" }, { particleModel: "Experimental/MeshParticles/Particle.gltf" },
@@ -479,7 +479,7 @@ function publishAnimated(scene) {
     assert.ok(web.frame.find(p => p.name === "Sky").string.some(o => String(o.SunShafts) === "false"));
     const effects = web.frame.filter(p => p.name === "PostProcess").map(p => p.tag);
     assert.deepEqual(effects, ["HBAO", "HBAOVertical", "HBAOHorizontal", "SSLR", "SSLRReconstruct", "SSLRComposite", "Tonemapping"]);
-    assert.equal(web.frame.some(p => ["MotionBlur", "EyeAdaptation", "Bloom", "AtmosphericFog"].includes(p.name)), false);
+    assert.equal(web.frame.some(p => ["TAA", "MotionBlur", "EyeAdaptation", "Bloom", "AtmosphericFog"].includes(p.name)), false);
     const source = game.meshes.findIndex(mesh => mesh.fileId === model.toLowerCase());
     const draw = game.draws.find(draw => draw.source === source);
     assert.equal(draw.vertexStride, 104);
@@ -707,6 +707,20 @@ function observeGpu(channel) {
     observe(GPURenderPassEncoder, "drawIndexedIndirect", () => window.usedIndirect = true);
     if (channel === "animation")
     {
+        window.taaSamples = new Set();
+        const histories = new WeakMap();
+        observe(GPUDevice, "createBindGroup", (device, group, descriptor) => {
+            window.testDevice = device;
+            histories.set(group, descriptor.entries.map(entry => views.get(entry.resource)?.label));
+        });
+        observe(GPURenderPassEncoder, "setBindGroup", (pass, _, index, group) => {
+            if (index !== 1 || !pass.label.endsWith("/TAA.shader")) return;
+            const labels = histories.get(group);
+            if (labels.includes("TAA Previous Depth"))
+            {
+                window.taaSamples.add(labels.find(name => name?.startsWith("TAA Color")));
+            }
+        });
         // The temporary Web graph owns its fullscreen quad, even while the upload is pending.
         let quad;
         observe(GPURenderPassEncoder, "setVertexBuffer", (pass, _, slot, buffer) => {
@@ -786,6 +800,7 @@ function observeGpu(channel) {
             window.samples.depth = views.get(descriptor.depthStencilAttachment.view)?.sampleCount;
         }
         const color = views.get(descriptor.colorAttachments[0]?.view);
+        if (channel === "animation" && label === "LinearizeDepth") window.linearDepth = color;
         if (color?.label === "EditorOutput") window.outputFormat = color.format;
         if (label.startsWith("RenderScene QueueTag:Opaque"))
         {
@@ -814,6 +829,7 @@ function observeGpu(channel) {
         {
             window.observer = data[48];
             window.viewport = Array.from(words.subarray(52, 54));
+            window.projectionOffset = [data[24], data[25]];
         }
         if (channel === "probes" && buffer.label === "reflectionProbes" && offset === 0)
         {
@@ -1136,7 +1152,28 @@ async function verify(browser, directory, channel, expectedSizes) {
             assert.deepEqual(await page.evaluate(() => [window.atlasPages, window.lastPage]), [2, 1]);
             // High requests 2x, which WebGPU rounds to 4x. Low must disable MSAA for both depth and color.
             const profile = () => page.evaluate(() => [window.samples.depth, window.samples.opaque, ...window.sceneSize]);
+            // A draw can still look plausible if the sampled depth view only contains the clear value.
+            const depthHasGeometry = () => page.evaluate(async () => {
+                const device = window.testDevice, texture = window.linearDepth;
+                const { width, height } = texture;
+                const stride = Math.ceil(width / 64) * 64;
+                const buffer = device.createBuffer({ size: height * stride * 4,
+                    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+                const encoder = device.createCommandEncoder();
+                encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow: stride * 4 }, { width, height });
+                device.queue.submit([encoder.finish()]);
+                await buffer.mapAsync(GPUMapMode.READ);
+                const values = new Float32Array(buffer.getMappedRange());
+                const geometry = values.some((depth, i) => i % stride < width &&
+                    Number.isFinite(depth) && depth > 0 && Math.abs(depth - values[0]) > 0.01);
+                buffer.destroy();
+                return geometry && width === window.sceneSize[0] && height === window.sceneSize[1];
+            });
             const high = await profile();
+            assert.equal(await depthHasGeometry(), true, "MSAA scene depth was lost before linearization");
+            await page.waitForFunction(() => window.taaSamples.size === 2);
+            assert.deepEqual(await page.evaluate(() => [...window.taaSamples].sort()), ["TAA Color A", "TAA Color B"]);
+            assert.equal(await page.evaluate(() => window.projectionOffset.some(v => v !== 0)), true);
             await page.evaluate(() => window.pipelines.clear());
             await page.keyboard.down("t");
             await page.waitForFunction(() => window.pipelines.has("SSLR.shader COMPOSITE") &&
@@ -1144,16 +1181,19 @@ async function verify(browser, directory, channel, expectedSizes) {
             // A busy device may skip a browser callback. Observe a rendered frame with the key released.
             await page.keyboard.up("t");
             assert.deepEqual(await profile(), [1, 1, high[2] / 2, high[3] / 2]);
+            assert.equal(await depthHasGeometry(), true, "Single-sample depth was lost before linearization");
+            assert.equal(await page.evaluate(() => window.projectionOffset.every(v => v === 0)), true);
             await page.evaluate(() => window.pipelines.clear());
             await page.waitForFunction(() => window.pipelines.has("SSLR.shader COMPOSITE"));
             assert.equal(await page.evaluate(() => window.pipelines.has("HBAO.shader") &&
-                !window.pipelines.has("SunShafts.shader") && window.shadowSlots.every(s => s === 0x7fffffff)), true);
+                !window.pipelines.has("TAA.shader") && !window.pipelines.has("SunShafts.shader") && window.shadowSlots.every(s => s === 0x7fffffff)), true);
             await page.evaluate(() => window.pipelines.clear());
             await page.keyboard.down("t");
             await page.waitForFunction(() => window.shadowSlots[1] === 5 && window.pipelines.has("Particle.shader"));
             await page.keyboard.up("t");
             await page.waitForFunction(() => window.quadReleased);
             assert.deepEqual(await profile(), high);
+            assert.equal(await page.evaluate(() => window.pipelines.has("TAA.shader")), true);
             assert.equal(await page.evaluate(() => window.shadowSlots.filter(s => s !== 0x7fffffff).length), 4);
             assert.deepEqual(errors, []);
             console.log(browser.browserType().name(), "Skinning, terrain, MSAA depth, light culling, four cascades, EVSM, two local shadow pages and live renderer and quality switching.");
@@ -1239,12 +1279,13 @@ async function verify(browser, directory, channel, expectedSizes) {
         if (channel === 2)
         {
             const order = () => page.evaluate(() => window.passes.filter(name =>
-                /AtmosphericFog|MotionBlur|DepthOfField|Tonemapping/.test(name)));
+                /AtmosphericFog|TAA[.]shader|MotionBlur|DepthOfField|Tonemapping/.test(name)));
             const fog = "AtmosphericFog";
+            const taa = "PostProcess:Shaders/TAA.shader";
             const motion = "PostProcess:Shaders/MotionBlur.shader";
             const film = ["PostProcess:Shaders/DepthOfField.shader", "PostProcess:Shaders/DepthOfField.shader",
                 "PostProcess:Shaders/Tonemapping.shader"];
-            assert.deepEqual(await order(), [fog, motion, ...film]);
+            assert.deepEqual(await order(), [fog, taa, motion, ...film]);
             // Move the same fog node past motion blur and its blit. Neither
             // the compiled shaders nor the runtime change between these runs.
             const game = JSON.parse(readFileSync(join(directory, "game.json"), "utf8"));
@@ -1258,7 +1299,7 @@ async function verify(browser, directory, channel, expectedSizes) {
             await page.reload();
             await page.waitForFunction(() => window.framesUploaded > 1 || document.querySelector("progress").hidden);
             assert.deepEqual(errors, []);
-            assert.deepEqual(await order(), [motion, fog, ...film]);
+            assert.deepEqual(await order(), [taa, motion, fog, ...film]);
         }
         assert.deepEqual(errors, []);
         console.log(browser.browserType().name(), "left/right RGB", left, right, "background RGB", corner);
@@ -1317,11 +1358,14 @@ try
     cpSync(join(fixture, "workspace.sailor"), join(workspace, "workspace.sailor"));
     const original = readFileSync(source, "utf8");
     const settings = join(workspace, "ProjectSettings.yaml");
-    const preset = { msaaSamples: 1, resolutionFactor: 1, maxResolution: { width: 960, height: 540 } };
-    writeFileSync(settings, stringify({ graphics: { defaultQuality: "High", presets: { High: preset } } }));
+    const preset = { msaaSamples: 1, resolutionFactor: 1 };
+    const webGPU = { maxResolution: { width: 960, height: 540 } };
+    const desktop = stringify({ graphics: { defaultQuality: "High", presets: { High: preset } }, webGPU });
+    writeFileSync(settings, desktop);
     const red = publish("red");
     const catalog = parse(readFileSync(join(red, "assets.yaml"), "utf8"));
-    assert.deepEqual(catalog.graphics.presets.High.maxResolution, preset.maxResolution);
+    assert.deepEqual(catalog.graphics.presets.High.maxResolution, webGPU.maxResolution);
+    assert.equal(readFileSync(settings, "utf8"), desktop);
     rmSync(settings);
     // Displace the box away from the camera and mask it with a texture.
     // The front face must be 2.75 m away in both the depth and color passes.
@@ -1339,7 +1383,7 @@ try
     frame[opaque].renderTargets.push({ sceneDepth: "Contact" });
     frame.splice(opaque, 0, { name: "PostProcess", string: [{ shader: "Shaders/Blit.shader" }],
         renderTargets: [{ color: "Contact" }, { colorSampler: "LinearDepth" }] });
-    frame.splice(frame.findIndex(pass => pass.name === "MotionBlur"), 0,
+    frame.splice(frame.findIndex(pass => pass.name === "TAA"), 0,
         { name: "AtmosphericFog", vec4: [{ fog: [0.001, 0.05, 30, 100] }],
             renderTargets: [{ color: "Main" }, { depthSampler: "DepthBuffer" }] });
     const film = frame.findIndex(pass => pass.tag === "Tonemapping");

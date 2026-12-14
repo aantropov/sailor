@@ -403,6 +403,8 @@ public sealed class WebGpuBuildTests : IDisposable
                   cloudsDithering: true
                   cacheSkyEnvironmentMaps: true
                   shadowCascadeCount: 2
+            webGPU:
+              maxResolution: { width: 1920, height: 1080 }
             """);
         var directory = Directory.CreateDirectory(Path.Combine(Content, "StreamingAssets")).FullName;
         File.WriteAllText(Path.Combine(directory, "таблица.txt"), "sample");
@@ -420,6 +422,11 @@ public sealed class WebGpuBuildTests : IDisposable
         var catalog = ReadCatalog();
         Assert.Equal("Low", catalog["graphics"]["defaultQuality"].ToString());
         var presets = catalog["graphics"]["presets"];
+        foreach (var quality in new[] { "High", "Low" })
+        {
+            Assert.Equal("1920", presets[quality]["maxResolution"]["width"].ToString());
+            Assert.Equal("1080", presets[quality]["maxResolution"]["height"].ToString());
+        }
         Assert.Equal("256", presets["High"]["textureStreamingBudgetMiB"].ToString());
         Assert.Equal("90", presets["Low"]["textureStreamingBudgetMiB"].ToString());
         Assert.Equal("12", presets["Low"]["textureStreamingHysteresisMiB"].ToString());
