@@ -346,7 +346,11 @@ Tasks::TaskPtr<ModelPtr> ModelImporter::CreateModelTask(ModelPtr pModel, ModelAs
 								lodMesh->m_bounds = pMesh->m_bounds;
 								lodMesh->m_materialIndex = pMesh->m_materialIndex;
 								lodMesh->m_bakedVolumeScale = pMesh->m_bakedVolumeScale;
-								if (lodGeometry.m_indices.IsEmpty())
+								if (lodGeometry.m_bHidden)
+								{
+									lodMesh->m_indexCount = 0;
+								}
+								else if (lodGeometry.m_indices.IsEmpty())
 								{
 									const auto& previous = pMesh->m_lods.IsEmpty() ? pMesh : *pMesh->m_lods.Last();
 									lodMesh->m_indexCount = previous->m_indexCount;

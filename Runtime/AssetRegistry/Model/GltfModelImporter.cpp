@@ -131,6 +131,95 @@ static void GenerateNormals(ModelImporter::MeshContext& meshContext,
 	}
 }
 
+// MSFT_lod mesh nodes share the base draw's material, transform and skeleton.
+// A material omitted by a coarse mesh contributes no draw at that level.
+static bool CollectMeshLods(const tinygltf::Model& model,
+	const TVector<GltfImporterUtils::SceneNode>& nodes,
+	const TVector<size_t>& offsets, const TVector<size_t>& counts,
+	TVector<ModelImporter::MeshContext>& meshes)
+{
+	TVector<uint8_t> visible(model.meshes.size());
+	TVector<uint8_t> alternatives(model.meshes.size());
+	for (const auto& node : nodes)
+	{
+		if (node.m_meshIndex >= 0)
+		{
+			visible[node.m_meshIndex] = 1;
+		}
+	}
+
+	for (const auto& node : nodes)
+	{
+		if (node.m_sourceNodeIndex < 0 || node.m_meshIndex < 0)
+		{
+			continue;
+		}
+		const auto& base = model.nodes[node.m_sourceNodeIndex];
+		const auto extension = base.extensions.find("MSFT_lod");
+		if (extension == base.extensions.end())
+		{
+			continue;
+		}
+		const auto& value = extension->second;
+		if (!value.IsObject() || !value.Has("ids") || !value.Get("ids").IsArray())
+		{
+			return false;
+		}
+
+		const auto& ids = value.Get("ids");
+		const size_t first = offsets[base.mesh];
+		const size_t end = first + counts[base.mesh];
+		if (first == end || !meshes[first].lods.IsEmpty() || ids.ArrayLen() == 0 || ids.ArrayLen() > 16)
+		{
+			return false;
+		}
+
+		for (size_t level = 0; level < ids.ArrayLen(); ++level)
+		{
+			const auto& id = ids.Get(static_cast<int>(level));
+			if (!id.IsInt() || static_cast<size_t>(id.Get<int>()) >= model.nodes.size())
+			{
+				return false;
+			}
+			const auto& lod = model.nodes[id.Get<int>()];
+			const size_t source = static_cast<size_t>(lod.mesh);
+			if (source >= model.meshes.size() || visible[source] || alternatives[source] ||
+				!lod.children.empty() || lod.skin != base.skin || lod.matrix != base.matrix ||
+				lod.translation != base.translation || lod.rotation != base.rotation || lod.scale != base.scale ||
+				counts[source] == 0)
+			{
+				return false;
+			}
+			alternatives[source] = 1;
+			for (size_t i = first; i < end; ++i)
+			{
+				meshes[i].lods.AddDefault(1);
+				meshes[i].lods[level].m_bHidden = true;
+			}
+			for (size_t i = offsets[source]; i < offsets[source] + counts[source]; ++i)
+			{
+				auto& part = meshes[i];
+				size_t target = first;
+				while (target < end && meshes[target].materialIndex != part.materialIndex)
+				{
+					++target;
+				}
+				if (target == end || !part.HasGeometry())
+				{
+					return false;
+				}
+				auto& data = meshes[target].lods[level];
+				data.m_bHidden = false;
+				data.m_vertices = std::move(part.outVertices);
+				data.m_indices = std::move(part.outIndices);
+				meshes[target].bounds.Extend(part.bounds);
+			}
+		}
+	}
+	meshes.RemoveAll([&](const auto& part) { return alternatives[part.sourceMeshIndex] != 0; });
+	return true;
+}
+
 bool ModelImporter::ImportGeometry(const std::string& assetFilepath, float unitScale, bool bShouldBatchByMaterial,
 	bool bFlipTexcoordY, Model& model, TVector<MeshContext>& outParsedMeshes)
 {
@@ -551,6 +640,14 @@ bool ModelImporter::ImportGeometry(const std::string& assetFilepath, float unitS
 				ModelGeometry::SanitizeVertexFrame(vertex);
 			}
 		}
+	}
+
+	if (bShouldBatchByMaterial && HasGltfExtension(gltfModel, "MSFT_lod") &&
+		!CollectMeshLods(gltfModel, sceneNodes, meshContextOffsets, meshContextCounts, outParsedMeshes))
+	{
+		SAILOR_LOG_ERROR("Incompatible glTF mesh LOD chain: %s", assetFilepath.c_str());
+		outParsedMeshes.Clear();
+		return false;
 	}
 
 	TVector<Model::SourceMesh> sources(gltfModel.meshes.size());

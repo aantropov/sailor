@@ -1,6 +1,7 @@
 using System.Net;
 using System.Numerics;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using SailorEditor.Workspace;
 using YamlDotNet.RepresentationModel;
 
@@ -168,6 +169,70 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.False(game.RootElement.TryGetProperty("audio", out _));
         string file = game.RootElement.GetProperty("files").GetProperty(path).GetString()!;
         Assert.Equal(File.ReadAllBytes(Path.Combine(engine, path)), File.ReadAllBytes(Path.Combine(Output, file)));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ColliderRetainsCpuDataWithoutAddingRenderBindings(bool shared)
+    {
+        string engine = PrepareProbe();
+        var scene = Path.Combine(Content, "Probe.world");
+        string world = File.ReadAllText(scene);
+        var id = Guid.Parse("A1450002-0000-4000-8000-000000000002");
+        if (!shared)
+        {
+            id = Guid.NewGuid();
+            string source = Path.Combine(engine, "Models", "PhysicsBox", "PhysicsBox.gltf");
+            File.Copy(source, Path.Combine(Content, "Surface.gltf"));
+            File.WriteAllText(Path.Combine(Content, "Surface.gltf.asset"),
+                $"assetInfoType: Sailor::ModelAssetInfo\nfileId: '{id}'\nfilename: Surface.gltf\nmaterials: []\n");
+        }
+        File.WriteAllText(scene, world.Replace("components: [0, 1]", "components: [0, 1, 2]") +
+            "\n  - typename: Sailor::ConvexCollisionComponent\n    overrideProperties:\n" +
+            "      instanceId: 08B3586B7C354E01932CD63D2955BF77_382D847023214C53910F\n" +
+            $"      collisionMesh: '{id}'\n      convex: false\n");
+        Export(engine);
+        using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(Output, "game.json")));
+        Assert.Equal(shared ? 1 : 2, manifest.RootElement.GetProperty("meshes").GetArrayLength());
+        Assert.Single(manifest.RootElement.GetProperty("models").EnumerateArray());
+        Assert.Equal("true", ReadCatalog()["assets"][id.ToString()]["metadata"]["bShouldKeepCpuBuffers"].ToString());
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(1)]
+    [InlineData(9)]
+    public void AuthoredLodsHaveOneRenderBindingAndRequireASeparateMesh(int alternative)
+    {
+        var engine = PrepareProbe();
+        var id = Guid.NewGuid();
+        var scene = Path.Combine(Content, "Probe.world");
+        File.WriteAllText(scene, File.ReadAllText(scene).Replace("A1450002-0000-4000-8000-000000000002", id.ToString()));
+        string box = Path.Combine(engine, "Models", "PhysicsBox", "PhysicsBox.gltf");
+        var model = JsonNode.Parse(File.ReadAllText(box))!;
+        model["extensionsUsed"] = new JsonArray("MSFT_lod");
+        model["meshes"]!.AsArray().Add(model["meshes"]![0]!.DeepClone());
+        model["nodes"]!.AsArray().Add(new JsonObject { ["mesh"] = 1 });
+        model["nodes"]![1]!["extensions"] = new JsonObject
+        {
+            ["MSFT_lod"] = new JsonObject { ["ids"] = new JsonArray(alternative) }
+        };
+        var path = Path.Combine(Content, "Levels.gltf");
+        File.WriteAllText(path, model.ToJsonString());
+        File.WriteAllText(path + ".asset",
+            $"assetInfoType: Sailor::ModelAssetInfo\nfileId: '{id}'\nfilename: Levels.gltf\nmaterials: ['29CB5BF7-2FDC-42CD-ADC4-5F47ED26BC44']\n");
+        if (alternative != 2)
+        {
+            Assert.Throws<InvalidDataException>(() => Export(engine));
+            return;
+        }
+        Export(engine);
+        using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(Output, "game.json")));
+        var mesh = Assert.Single(manifest.RootElement.GetProperty("meshes").EnumerateArray());
+        Assert.Single(mesh.GetProperty("parts").EnumerateArray());
+        using var packed = WorldChunkGeometry.OpenGltf(Assert.Single(Directory.GetFiles(Output, "*.glb")), out _);
+        Assert.Equal(2, packed.RootElement.GetProperty("meshes").GetArrayLength());
     }
 
     [Fact]

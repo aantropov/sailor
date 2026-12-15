@@ -546,6 +546,10 @@ void ShadowPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView
 		{
 			const auto& shadowMesh = source->m_meshes[shadowMeshIndex];
 			const auto& mesh = sceneView.ResolveMesh(proxy, shadowMeshIndex);
+			if (mesh && mesh->m_indexCount == 0u)
+			{
+				continue;
+			}
 			if (!mesh)
 			{
 				if (shadowMesh.m_renderQueueTag == RenderQueue::Opaque ||
@@ -734,6 +738,10 @@ void ShadowPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView
 					}
 					const auto& mesh = shadowLod ? shadowLod :
 						sceneView.ResolveInstancedMesh(proxy, groupIndex, instanceIndex, meshIndex);
+					if (mesh && mesh->m_indexCount == 0u)
+					{
+						continue;
+					}
 					if (!mesh)
 					{
 						payloadComplete[payloadIndex] = false;

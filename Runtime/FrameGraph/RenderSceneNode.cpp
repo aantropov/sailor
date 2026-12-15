@@ -823,6 +823,10 @@ void RenderSceneNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 				continue;
 			}
 			const auto& mesh = sceneView.ResolveMesh(proxy, i);
+			if (mesh && mesh->m_indexCount == 0u)
+			{
+				continue;
+			}
 			RHIBatch batch;
 			if (!TryPrepareBatch(material, mesh, preparedMaterials, batch))
 			{
@@ -937,6 +941,10 @@ void RenderSceneNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 					}
 					const auto& mesh = sceneView.ResolveInstancedMesh(
 						proxy, groupIndex, instanceIndex, meshIndex);
+					if (mesh && mesh->m_indexCount == 0u)
+					{
+						continue;
+					}
 					if (!mesh)
 					{
 						resources.m_bPacketComplete = false;

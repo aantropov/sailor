@@ -43,9 +43,12 @@ namespace Sailor
 		EAnimationPlayMode m_playMode = EAnimationPlayMode::Repeat;
 		bool m_bForward = true;
 		float m_currentFrame = 0.0f;
+		// Optional interval in seconds between pose evaluations. Playback advances every tick.
+		float m_poseInterval = 0.0f;
 
 	protected:
 
+		float m_nextPose = 0.0f;
 		TVector<Math::Transform> m_sampledSkeleton;
 		TVector<int32_t> m_poseParents;
 		const Model* m_poseModel = nullptr;

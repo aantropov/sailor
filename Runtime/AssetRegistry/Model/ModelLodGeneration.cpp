@@ -214,7 +214,8 @@ void Sailor::ModelLodGeneration::Generate(TVector<ModelImporter::MeshContext>& m
 
 void Sailor::ModelLodGeneration::Prepare(const ModelAssetInfo& assetInfo, TVector<ModelImporter::MeshContext>& meshes)
 {
-	if (!assetInfo.ShouldGenerateLods() || meshes.IsEmpty())
+	if (!assetInfo.ShouldGenerateLods() || meshes.IsEmpty() ||
+		std::any_of(meshes.begin(), meshes.end(), [](const auto& mesh) { return !mesh.lods.IsEmpty(); }))
 	{
 		return;
 	}

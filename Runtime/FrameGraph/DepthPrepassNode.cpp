@@ -577,6 +577,10 @@ void DepthPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 			}
 
 			const auto& mesh = sceneView.ResolveMesh(proxy, i);
+			if (mesh && mesh->m_indexCount == 0u)
+			{
+				continue;
+			}
 			if (!mesh)
 			{
 				resources.m_bPacketComplete = false;
@@ -747,6 +751,10 @@ void DepthPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 					}
 					const auto& mesh = sceneView.ResolveInstancedMesh(
 						proxy, groupIndex, instanceIndex, meshIndex);
+					if (mesh && mesh->m_indexCount == 0u)
+					{
+						continue;
+					}
 					if (!mesh)
 					{
 						resources.m_bPacketComplete = false;

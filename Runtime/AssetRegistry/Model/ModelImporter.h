@@ -222,9 +222,10 @@ namespace Sailor
 		{
 			struct LodGeometry
 			{
-				// Empty geometry reuses the preceding level's draw range.
+				// Empty generated geometry reuses the previous range. Authored LODs may omit a material.
 				TVector<RHI::VertexP3N3T3B3UV2C4I4W4> m_vertices;
 				TVector<uint32_t> m_indices;
+				bool m_bHidden = false;
 			};
 
 			TMap<RHI::VertexP3N3T3B3UV2C4I4W4, uint32_t> uniqueVertices;
@@ -255,7 +256,7 @@ namespace Sailor
 		SAILOR_API bool LoadModel_Immediate(FileId uid, ModelPtr& outModel);
 		SAILOR_API Tasks::TaskPtr<ModelPtr> CreateTransientModel(FileId uid,
 			const Memory::ObjectAllocatorPtr& allocator, ModelPtr& outModel);
-		static bool ImportGeometry(const std::string& path, float unitScale, bool batchByMaterial, bool flipTexcoordY,
+		SAILOR_API static bool ImportGeometry(const std::string& path, float unitScale, bool batchByMaterial, bool flipTexcoordY,
 			Model& model, TVector<MeshContext>& meshes);
 		SAILOR_API static void GenerateLods(TVector<MeshContext>& meshes, uint32_t numLods, float reductionFactor);
 		SAILOR_API static std::string GetLodCacheFilename(const FileId& fileId, uint32_t lodLevel);

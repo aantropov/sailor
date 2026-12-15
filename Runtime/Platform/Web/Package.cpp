@@ -256,14 +256,18 @@ void Package::Geometry::Upload()
 		base->m_vertexDescription = part.skinned ? driver->GetOrAddVertexDescription<VertexP3N3T3B3UV2C4I4W4>() :
 			driver->GetOrAddVertexDescription<VertexP3N3T3B3UV2C4>();
 		const auto stride = base->m_vertexDescription->GetVertexStride();
-		base->m_vertexOffset = (bytes.Num() + stride - 1) / stride;
-		size_t offset = base->m_vertexOffset * stride;
-		bytes.Resize(offset + stride * data.outVertices.Num());
-		for (const auto& vertex : data.outVertices)
+		const auto vertices = [&](RHIMeshPtr& mesh, const auto& source)
 		{
-			std::memcpy(bytes.GetData() + offset, &vertex, stride);
-			offset += stride;
-		}
+			mesh->m_vertexOffset = (bytes.Num() + stride - 1) / stride;
+			size_t offset = mesh->m_vertexOffset * stride;
+			bytes.Resize(offset + stride * source.Num());
+			for (const auto& vertex : source)
+			{
+				std::memcpy(bytes.GetData() + offset, &vertex, stride);
+				offset += stride;
+			}
+		};
+		vertices(base, data.outVertices);
 		const auto append = [&](RHIMeshPtr& mesh, const TVector<uint32_t>& indices)
 		{
 			mesh->m_firstIndex = bytes.Num() / sizeof(uint32_t);
@@ -272,22 +276,36 @@ void Package::Geometry::Upload()
 		};
 		append(base, data.outIndices);
 		auto previous = base;
-		for (uint32_t level = 1; level <= levels; ++level)
+		const size_t count = data.lods.IsEmpty() ? levels : data.lods.Num();
+		for (size_t level = 0; level < count; ++level)
 		{
-			const auto indices = ModelLodGeneration::Simplify(data, std::pow(factor, static_cast<float>(level)));
 			auto lod = RHIMeshPtr::Make();
 			lod->m_vertexOffset = base->m_vertexOffset;
 			lod->m_vertexDescription = base->m_vertexDescription;
 			lod->m_materialIndex = base->m_materialIndex;
 			lod->m_bounds = base->m_bounds;
-			if (!indices.IsEmpty() && indices.Num() < previous->m_indexCount)
+			if (!data.lods.IsEmpty())
 			{
-				append(lod, indices);
+				const auto& authored = data.lods[level];
+				lod->m_indexCount = 0;
+				if (!authored.m_bHidden)
+				{
+					vertices(lod, authored.m_vertices);
+					append(lod, authored.m_indices);
+				}
 			}
 			else
 			{
-				lod->m_firstIndex = previous->m_firstIndex;
-				lod->m_indexCount = previous->m_indexCount;
+				const auto indices = ModelLodGeneration::Simplify(data, std::pow(factor, static_cast<float>(level + 1)));
+				if (!indices.IsEmpty() && indices.Num() < previous->m_indexCount)
+				{
+					append(lod, indices);
+				}
+				else
+				{
+					lod->m_firstIndex = previous->m_firstIndex;
+					lod->m_indexCount = previous->m_indexCount;
+				}
 			}
 			previous = lod;
 			base->m_lods.Add(std::move(lod));

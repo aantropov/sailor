@@ -34,12 +34,7 @@ internal sealed partial class WebGpuAssets
             }
         }
         // Mesh selection and material overrides share a single request and upload per FileId.
-        if (!_geometryIds.TryGetValue(id, out int buffer))
-        {
-            buffer = _meshes.Count;
-            _geometryIds.Add(id, buffer);
-            _meshes.Add(ExportModel(id, asset, onDemand));
-        }
+        int buffer = IncludeGeometry(id, asset, onDemand);
         var bindings = _meshes[buffer].Parts.Select(draw =>
         {
             if (mesh != -1 && draw.MeshIndex != mesh)
@@ -64,6 +59,17 @@ internal sealed partial class WebGpuAssets
         return source;
     }
 
+    int IncludeGeometry(Guid id, Asset asset, bool onDemand)
+    {
+        if (!_geometryIds.TryGetValue(id, out int index))
+        {
+            index = _meshes.Count;
+            _geometryIds.Add(id, index);
+            _meshes.Add(ExportModel(id, asset, onDemand));
+        }
+        return index;
+    }
+
     Mesh ExportModel(Guid id, Asset asset, bool onDemand)
     {
         token.ThrowIfCancellationRequested();
@@ -76,6 +82,7 @@ internal sealed partial class WebGpuAssets
         var file = WriteModelFile(id, asset.Path, root, buffers);
         var parts = new List<Part>();
         bool batch = Bool(asset.Metadata, "bShouldBatchByMaterial", true);
+        var lodMeshes = batch ? LodMeshes(root, asset.Path) : [];
         int index = 0;
         foreach (var mesh in root.GetProperty("meshes").EnumerateArray())
         {
@@ -94,7 +101,7 @@ internal sealed partial class WebGpuAssets
                 {
                     throw new InvalidDataException($"Incomplete skin in {asset.Path}.");
                 }
-                if (!batch || seen.Add(material))
+                if (!lodMeshes.Contains(index) && (!batch || seen.Add(material)))
                 {
                     parts.Add(new(index, batch ? Math.Max(material, 0) : parts.Count, skinned));
                 }
@@ -126,6 +133,73 @@ internal sealed partial class WebGpuAssets
             }
         }
         return new(id, file, parts.ToArray());
+    }
+
+    // Only chains reachable from the selected scene replace render meshes in the native importer.
+    static HashSet<int> LodMeshes(JsonElement root, string path)
+    {
+        bool UsesLods(string property) => root.TryGetProperty(property, out var names) &&
+            names.EnumerateArray().Any(name => name.GetString() == "MSFT_lod");
+        if (!UsesLods("extensionsUsed") && !UsesLods("extensionsRequired"))
+        {
+            return [];
+        }
+
+        var nodes = root.GetProperty("nodes");
+        int scene = root.TryGetProperty("scene", out var selected) ? selected.GetInt32() : 0;
+        if (!root.TryGetProperty("scenes", out var scenes) || (uint)scene >= scenes.GetArrayLength())
+        {
+            throw new InvalidDataException($"A mesh LOD chain requires an explicit scene in {path}.");
+        }
+        var pending = new Stack<int>(scenes[scene].GetProperty("nodes").EnumerateArray().Select(i => i.GetInt32()));
+        var visited = new HashSet<int>();
+        var visible = new HashSet<int>();
+        var alternatives = new HashSet<int>();
+        while (pending.TryPop(out int index))
+        {
+            if ((uint)index >= nodes.GetArrayLength() || !visited.Add(index))
+            {
+                throw new InvalidDataException($"Invalid scene hierarchy in {path}.");
+            }
+            var node = nodes[index];
+            if (node.TryGetProperty("children", out var children))
+            {
+                foreach (var child in children.EnumerateArray())
+                {
+                    pending.Push(child.GetInt32());
+                }
+            }
+            if (!node.TryGetProperty("mesh", out var mesh))
+            {
+                continue;
+            }
+            visible.Add(mesh.GetInt32());
+            if (!node.TryGetProperty("extensions", out var extensions) ||
+                !extensions.TryGetProperty("MSFT_lod", out var lod))
+            {
+                continue;
+            }
+            if (!lod.TryGetProperty("ids", out var ids) || ids.ValueKind != JsonValueKind.Array ||
+                ids.GetArrayLength() is < 1 or > 16)
+            {
+                throw new InvalidDataException($"Invalid mesh LOD chain in {path}.");
+            }
+            foreach (var nodeId in ids.EnumerateArray())
+            {
+                if (nodeId.ValueKind != JsonValueKind.Number || !nodeId.TryGetInt32(out int id) ||
+                    (uint)id >= nodes.GetArrayLength() || !nodes[id].TryGetProperty("mesh", out var source) ||
+                    (uint)source.GetInt32() >= root.GetProperty("meshes").GetArrayLength() ||
+                    !alternatives.Add(source.GetInt32()))
+                {
+                    throw new InvalidDataException($"Invalid or shared mesh LOD in {path}.");
+                }
+            }
+        }
+        if (alternatives.Overlaps(visible))
+        {
+            throw new InvalidDataException($"A mesh LOD is also visible in the scene in {path}.");
+        }
+        return alternatives;
     }
 
     // GLBs pass through unchanged. For JSON glTF, combine its buffers without converting
