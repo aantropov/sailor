@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Numerics;
 using System.Text.Json;
@@ -11,7 +12,7 @@ public sealed class WebGpuBuildTests : IDisposable
 {
     readonly string root = Directory.CreateTempSubdirectory("sailor-webgpu-").FullName;
     string Content => Path.Combine(root, "Content");
-    string Jobs => Path.Combine(root, "jobs.json");
+    string Jobs => Path.Combine(Output, "shader-sources.json");
     string Output => Path.Combine(root, "website");
 
     public void Dispose() => Directory.Delete(root, recursive: true);
@@ -101,25 +102,76 @@ public sealed class WebGpuBuildTests : IDisposable
             models += $"\n- model: {model}\n  overrideMaterials: [{secondMaterial}]";
         }
         string requests = $"name: Shader probe\nobjects: 2\ncamera: true\nrenderers: [NullFileId]\nmodels:\n{models}\n{extra}";
-        GameAssets.ExportHttp(Content, engine, "Probe.world", Output, Jobs, _ => { }, token,
-            () => File.WriteAllTextAsync(Path.Combine(Output, "requests.yaml"), requests, token), workspace)
-            .GetAwaiter().GetResult();
+        token.ThrowIfCancellationRequested();
+        string input = Path.Combine(root, "requests.yaml");
+        File.WriteAllText(input, requests);
+        File.Copy(Path.Combine(Content, "Probe.world"), Path.Combine(Output, "scene.world"), true);
+        RunWriter(Content, engine, Output, input, Path.Combine(workspace ?? root, "ProjectSettings.yaml"));
     }
 
-    [Fact]
-    public void ExporterCanReadEveryEngineShader()
+    static string? FindWriter()
     {
-        var files = Directory.GetFiles(Path.Combine(PrepareProbe(), "Shaders"), "*.shader");
-        Assert.NotEmpty(files);
-        foreach (var file in files)
+        if (Environment.GetEnvironmentVariable("SAILOR_ASSET_PACKAGE_FIXTURE") is { Length: > 0 } path)
         {
-            var shader = GameAssets.ReadShader(file);
-            Assert.True(shader.Children.ContainsKey("glslCompute") ||
-                shader.Children.ContainsKey("glslVertex") && shader.Children.ContainsKey("glslFragment"), file);
+            return path;
+        }
+        var name = OperatingSystem.IsWindows() ? "AssetPackageFixture.exe" : "AssetPackageFixture";
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
+        {
+            foreach (var config in new[] { "", "Release", "Debug" })
+            {
+                var file = Path.Combine(dir.FullName, "Binaries", config, name);
+                if (File.Exists(file))
+                {
+                    return file;
+                }
+            }
+        }
+        return null;
+    }
+
+    sealed class PackageFactAttribute : FactAttribute
+    {
+        public PackageFactAttribute()
+        {
+            if (FindWriter() == null)
+            {
+                Skip = "Build the AssetPackageFixture CMake target to test the engine package writer.";
+            }
         }
     }
 
-    [Fact]
+    sealed class PackageTheoryAttribute : TheoryAttribute
+    {
+        public PackageTheoryAttribute()
+        {
+            if (FindWriter() == null)
+            {
+                Skip = "Build the AssetPackageFixture CMake target to test the engine package writer.";
+            }
+        }
+    }
+
+    static void RunWriter(params string[] arguments)
+    {
+        var start = new ProcessStartInfo(FindWriter()!) { UseShellExecute = false, RedirectStandardError = true };
+        foreach (var arg in arguments)
+        {
+            start.ArgumentList.Add(arg);
+        }
+        using var process = Process.Start(start)!;
+        var diagnostic = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        if (process.ExitCode != 0)
+        {
+            throw new InvalidDataException($"AssetPackageFixture exited with {process.ExitCode}. {diagnostic}");
+        }
+    }
+
+    [PackageFact]
+    public void ExporterCanReadEveryEngineShader() => RunWriter(Path.Combine(PrepareProbe(), "Shaders"));
+
+    [PackageFact]
     public void LandscapeMapsUseTextureMetadataAndMountTheSourceByFileId()
     {
         var engine = PrepareProbe();
@@ -156,7 +208,7 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.Equal(Mounted(height), Mounted(mask));
     }
 
-    [Theory]
+    [PackageTheory]
     [InlineData(false)]
     [InlineData(true)]
     public void AudioComponentsKeepTheirClipAndPlaybackSettings(bool autoPlay)
@@ -186,7 +238,7 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.Equal(File.ReadAllBytes(Path.Combine(engine, path)), File.ReadAllBytes(Path.Combine(Output, file)));
     }
 
-    [Theory]
+    [PackageTheory]
     [InlineData(true)]
     [InlineData(false)]
     public void ColliderRetainsCpuDataWithoutAddingRenderBindings(bool shared)
@@ -220,7 +272,7 @@ public sealed class WebGpuBuildTests : IDisposable
         }
     }
 
-    [Theory]
+    [PackageTheory]
     [InlineData(2)]
     [InlineData(1)]
     [InlineData(9)]
@@ -256,7 +308,7 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.Equal(2, packed.RootElement.GetProperty("meshes").GetArrayLength());
     }
 
-    [Fact]
+    [PackageFact]
     public void MaterialOverridesReuseTheGeometryAndAllItsLods()
     {
         var engine = PrepareProbe();
@@ -288,7 +340,7 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.NotEqual(models[0].GetProperty("materials")[0].GetInt32(), models[1].GetProperty("materials")[0].GetInt32());
     }
 
-    [Theory]
+    [PackageTheory]
     [InlineData(false, true, 1)]
     [InlineData(false, false, 1)]
     [InlineData(false, false, -2)]
@@ -338,7 +390,7 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.Equal(Convert.FromBase64String(buffer), Assert.Single(binary).ToArray());
     }
 
-    [Fact]
+    [PackageFact]
     public void ModelSourcesAreIndividualGlbsAndKeepTheirOriginalGeometry()
     {
         var engine = PrepareProbe();
@@ -363,7 +415,7 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.Equal(surface.Indices, result.Indices);
     }
 
-    [Theory]
+    [PackageTheory]
     [InlineData(true)]
     [InlineData(false)]
     public void CookPreservesObjectIndicesAndCompilesTheReferencedProjectShader(bool useOverride)
@@ -436,7 +488,7 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.Equal(Path.GetFileName(texture), texture);
     }
 
-    [Theory]
+    [PackageTheory]
     [InlineData(0, 1)]
     [InlineData(32, 5)]
     [InlineData(512, 5)]
@@ -467,7 +519,7 @@ public sealed class WebGpuBuildTests : IDisposable
         }
     }
 
-    [Fact]
+    [PackageFact]
     public void RejectsHysteresisAtTheTextureBudget()
     {
         var engine = PrepareProbe();
@@ -481,7 +533,7 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.Contains("textureStreamingHysteresisMiB", error.Message);
     }
 
-    [Fact]
+    [PackageFact]
     public void ExportUsesTheActiveProfileAndPacksOnlyGameData()
     {
         var engine = PrepareProbe();
@@ -535,7 +587,7 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.Equal("sample"u8.ToArray(), contents["StreamingAssets/таблица.txt"]);
     }
 
-    [Fact]
+    [PackageFact]
     public void ChangingStreamingFilesLeavesTheWorldAndAssetReferencesIntact()
     {
         var engine = PrepareProbe();
@@ -595,7 +647,7 @@ public sealed class WebGpuBuildTests : IDisposable
         return world.Documents.Single().RootNode;
     }
 
-    [Fact]
+    [PackageFact]
     public void LinkedInstancesKeepTheirSourceAndOverridesInThePublishedWorld()
     {
         var engine = PrepareProbe();
@@ -621,7 +673,7 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.Equal("prefab", ReadCatalog()["assets"][asset.ToLowerInvariant()]["type"].ToString());
     }
 
-    [Fact]
+    [PackageFact]
     public void CameraGraphResolvesDepthInputsAndRepeatedTargetWritesInExecutionOrder()
     {
         var engine = PrepareProbe();
@@ -664,7 +716,7 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.False(jobs.RootElement.TryGetProperty("ui", out _));
     }
 
-    [Fact]
+    [PackageFact]
     public void FilmUsesItsDeclaredSamplersAndPostProcessingEvenWithACustomTag()
     {
         var engine = PrepareProbe();
@@ -712,7 +764,7 @@ public sealed class WebGpuBuildTests : IDisposable
                 .Single(name => name!.StartsWith("Tonemapping.shader", StringComparison.Ordinal)));
     }
 
-    [Fact]
+    [PackageFact]
     public void InvalidTextureReferencesDoNotSilentlyBecomeWhite()
     {
         var engine = PrepareProbe();
@@ -723,7 +775,7 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.False(File.Exists(Jobs));
     }
 
-    [Fact]
+    [PackageFact]
     public void MissingShaderVariantsDoNotSilentlyUseADifferentMaterial()
     {
         var engine = PrepareProbe();

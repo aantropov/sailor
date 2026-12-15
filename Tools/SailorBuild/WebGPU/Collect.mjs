@@ -1,46 +1,33 @@
-import { readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { posix, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { copyFileSync, existsSync, readFileSync, realpathSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const output = process.argv[2];
-const read = name => readFileSync(join(output, name));
-const { mounts, worlds, content } = JSON.parse(read("inputs.json"));
-const { default: createSailor } = await import(pathToFileURL(join(output, "SailorWeb.mjs")));
-const game = await createSailor();
-if (!game._SailorCollectAssets)
-{
-    throw new Error("Rebuild the WebAssembly runtime for asset collection.");
-}
-
-const fs = game.FS;
+const [build, project, engine, output, settings] = process.argv.slice(2);
+const { default: createBuilder } = await import(pathToFileURL(join(build, "SailorAssetBuilder.mjs")));
+const builder = await createBuilder();
+const fs = builder.FS;
 fs.mkdirTree("/Content");
 fs.mkdirTree("/Cache");
-game.mountPrefab = path => {
-    const name = posix.relative("/Content", path);
-    if (!Object.hasOwn(mounts, name))
-    {
-        throw new Error("Unknown prefab " + name);
-    }
-    fs.mkdirTree(posix.dirname(path));
-    fs.writeFile(path, readFileSync(mounts[name]));
-};
-fs.writeFile("/scene.world", read("scene.world"));
-fs.writeFile("/prefabs.yaml", read("prefabs.yaml"));
-game.readSource = key => {
-    let source = Object.hasOwn(worlds, key) ? worlds[key] : null;
-    if (!source)
-    {
-        source = realpathSync(resolve(content, key));
-        const path = relative(content, source);
-        if (!path || isAbsolute(path) || path === ".." || path.startsWith(".." + sep))
-        {
-            throw new Error("Invalid resource path " + key);
-        }
-    }
-    fs.writeFile("/source", readFileSync(source));
-};
-if (!game._SailorCollectAssets())
+for (const [path, directory] of [["/Project", project], ["/Engine", engine], ["/Output", output]])
 {
-    throw new Error("The engine could not collect the scene dependencies.");
+    fs.mkdirTree(path);
+    fs.mount(builder.NODEFS, { root: realpathSync(directory) }, path);
 }
-writeFileSync(join(output, "requests.yaml"), fs.readFile("/requests.yaml"));
+if (existsSync(settings))
+{
+    fs.writeFile("/settings.yaml", readFileSync(settings));
+}
+builder.hash = (ptr, length, result) => {
+    const bytes = builder.HEAPU8.subarray(ptr, ptr + length);
+    const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 32);
+    builder.HEAPU8.set(Buffer.from(hash), result);
+};
+if (!builder._SailorPrepareAssets())
+{
+    throw new Error("The engine could not prepare the game assets.");
+}
+if (JSON.parse(readFileSync(join(output, "game.json"))).sky)
+{
+    copyFileSync(join(build, "Clouds.bin"), join(output, "Clouds.bin"));
+}

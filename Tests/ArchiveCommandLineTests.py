@@ -72,6 +72,23 @@ class ArchiveCommandLineTests(unittest.TestCase):
             self.assertEqual(Path(description["engineContent"]).resolve(), (root / "Content").resolve())
             self.assertNotEqual(self.run_engine("--describe-workspace").returncode, 0)
 
+    def test_game_asset_preparation_checks_the_selected_world_without_rewriting_it(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="sailor-prepare-world-") as temporary:
+            root = Path(temporary)
+            content = root / "Content"
+            content.mkdir()
+            scene = content / "Startup.world"
+            source = b"name: Startup\nprefabs: []\n"
+            scene.write_bytes(source)
+            args = ("--prepare-game-assets", "--workspace", root, "--world", scene.name)
+            prepared = self.run_engine(*args)
+            self.assertEqual(prepared.returncode, 0, prepared.stdout + prepared.stderr)
+            self.assertEqual(scene.read_bytes(), source)
+            scene.write_text("name: Broken\nprefabs: invalid\n", encoding="utf-8")
+            failed = self.run_engine(*args)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn(scene.name, failed.stdout + failed.stderr)
+
     def test_game_assets_are_prepared_without_starting_renderer(self) -> None:
         with tempfile.TemporaryDirectory(prefix="sailor-prepare-") as temporary:
             root = Path(temporary)

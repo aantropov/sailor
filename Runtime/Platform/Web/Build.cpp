@@ -1,38 +1,28 @@
 #include "AssetRegistry/World/WorldPrefabImporter.h"
-#include "AssetRegistry/World/WorldDependencies.h"
+#include "AssetRegistry/Packaging/AssetPackage.h"
 #include "Platform/Web/Assets.h"
 #include "Engine/World.h"
 #include <emscripten.h>
-#include <fstream>
 
 using namespace Sailor;
+using namespace Sailor::Packaging;
 
-namespace
+std::string Sailor::Packaging::ContentName(std::string_view data)
 {
-	// Only the build host provides this reader. Lookups use indexed asset IDs or
-	// project-relative manifest paths, never a path taken directly from the scene.
-	std::string ReadSource(const std::string& key)
-	{
-		EM_ASM({ Module.readSource(UTF8ToString($0)); }, key.c_str());
-		std::string text;
-		if (!AssetRegistry::ReadTextFile("/source", text))
-		{
-			throw std::runtime_error("Cannot read " + key);
-		}
-		return text;
-	}
+	std::string name(32, '0');
+	EM_ASM({ Module.hash($0, $1, $2); }, data.data(), data.size(), name.data());
+	return name;
 }
 
-// Inspect the same reflected data that the player will instantiate. Only asset
-// requests leave the engine; the world and prefab documents remain untouched.
-extern "C" EMSCRIPTEN_KEEPALIVE bool SailorCollectAssets()
+extern "C" EMSCRIPTEN_KEEPALIVE bool SailorPrepareAssets()
 {
 	try
 	{
 		App::Initialize();
+		AssetPackage package("/Project", "/Engine", "/Output");
 		const auto allocator = Memory::ObjectAllocatorPtr::Make(Memory::EAllocationPolicy::SharedMemory_MultiThreaded);
-		AssetRegistry::Source::Get().LoadPackage(YAML::LoadFile("/prefabs.yaml"), allocator);
-		const auto scene = YAML::LoadFile("/scene.world");
+		AssetRegistry::Source::Get().LoadPackage(package.Prefabs(), allocator);
+		const auto scene = Load("/Output/scene.world");
 		TSet<FileId> mounted;
 		for (const auto& record : scene["prefabs"])
 		{
@@ -42,7 +32,10 @@ extern "C" EMSCRIPTEN_KEEPALIVE bool SailorCollectAssets()
 				const auto* info = App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr<PrefabAssetInfoPtr>(id);
 				if (info)
 				{
-					EM_ASM({ Module.mountPrefab(UTF8ToString($0)); }, info->GetAssetFilepath().c_str());
+					const auto& prefab = package.Get(Id(record["fileId"]), "Prefab");
+					const Path path = info->GetAssetFilepath();
+					std::filesystem::create_directories(path.parent_path());
+					Write(path, Read(prefab.path));
 				}
 			}
 		}
@@ -52,14 +45,16 @@ extern "C" EMSCRIPTEN_KEEPALIVE bool SailorCollectAssets()
 		{
 			throw std::runtime_error(level.GetLoadDiagnostic());
 		}
-		std::ofstream output("/requests.yaml");
-		CollectWorldDependencies(level, ReadSource, output);
-		output.close();
-		return output.good();
+		auto dependencies = CollectWorldDependencies(level, {
+			[](const std::string& name) { return Read(Resolve("/Project", name)); },
+			[&](const FileId& id) { return Read(package.Get(Id(Node(id.ToString())), "WorldPrefab").path); }
+		});
+		package.Publish(dependencies, std::filesystem::exists("/settings.yaml") ? Load("/settings.yaml") : Node{});
+		return true;
 	}
 	catch (const std::exception& error)
 	{
-		SAILOR_LOG_ERROR("Asset collection failed. %s", error.what());
+		SAILOR_LOG_ERROR("Asset preparation failed. %s", error.what());
 		return false;
 	}
 }

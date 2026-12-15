@@ -1,13 +1,27 @@
 #pragma once
-#include "Core/Defines.h"
-#include <string>
-#include <iosfwd>
+#include "AssetRegistry/FileId.h"
+#include <functional>
 
 namespace Sailor
 {
 	class WorldPrefab;
+	class AssetRegistry;
 
-	// Inspect asset use without creating a world or running any gameplay code.
-	SAILOR_API void CollectWorldDependencies(const WorldPrefab& level,
-		std::string (*readSource)(const std::string&), std::ostream& output);
+	bool ValidateWorldAssets(AssetRegistry& registry, const std::string& name, std::string& diagnostic);
+
+	// Keep independent chunks separate so large worlds do not merge every
+	// chunk's YAML storage into the startup document.
+	struct WorldDependencies
+	{
+		YAML::Node startup;
+		TVector<YAML::Node> chunks;
+		TSet<FileId> required;
+	};
+
+	struct ReadAssetSource
+	{
+		std::function<std::string(const std::string&)> manifest;
+		std::function<std::string(const FileId&)> world;
+	};
+	SAILOR_API WorldDependencies CollectWorldDependencies(const WorldPrefab& level, const ReadAssetSource& readSource);
 }

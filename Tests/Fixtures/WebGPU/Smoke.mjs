@@ -38,7 +38,11 @@ function publish(name, expectedError) {
     const log = result.stdout + result.stderr;
     assert.equal(result.status, expectedError ? 1 : 0, log.slice(-2000));
     assert.ok(!readdirSync(root).some(name => name.startsWith(".sailor-build-")));
-    assert.ok(!existsSync(join(output, "shader-sources.json")));
+    for (const artifact of ["SailorAssetBuilder.mjs", "SailorAssetBuilder.wasm", "shader-sources.json",
+        "inputs.json", "prefabs.yaml", "requests.yaml"])
+    {
+        assert.ok(!existsSync(join(output, artifact)), "Build-only artifact in site " + artifact);
+    }
     if (expectedError)
     {
         assert.match(log, expectedError);

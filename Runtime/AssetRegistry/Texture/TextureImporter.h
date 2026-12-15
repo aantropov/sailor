@@ -56,6 +56,7 @@ namespace Sailor
 		}
 
 		using ByteCode = TVector<uint8_t>;
+		SAILOR_API static bool ReadEmbeddedImage(const std::string& path, int32_t index, ByteCode& bytes, std::string& diagnostic);
 
 		struct CpuDecodeRequest
 		{

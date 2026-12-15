@@ -18,29 +18,41 @@ namespace
 {
 	struct Dependencies
 	{
-		std::string (*readSource)(const std::string&);
-		YAML::Emitter& output;
-		YAML::Node result;
+		const ReadAssetSource& readSource;
+		WorldDependencies dependencies;
+		YAML::Node& result = dependencies.startup;
 		TSet<FileId> worlds;
 		TSet<std::string> manifests;
 		uint32_t objects = 0;
+
+		const std::string& Require(const FileId& id)
+		{
+			if (id)
+			{
+				dependencies.required.Insert(id);
+			}
+			return id.ToString();
+		}
 
 		void Add(const char* kind, const FileId& id)
 		{
 			if (id)
 			{
-				result[kind].push_back(id.ToString());
+				result[kind].push_back(Require(id));
 			}
 		}
 
 		YAML::Node Model(const YAML::Node& properties)
 		{
 			YAML::Node request;
-			request["model"] = FileId::FromReference(properties["model"]).ToString();
+			request["model"] = Require(FileId::FromReference(properties["model"]));
 			request["meshIndex"] = properties["meshIndex"].as<int>(-1);
 			if (properties["overrideMaterials"])
 			{
-				request["overrideMaterials"] = properties["overrideMaterials"];
+				for (const auto& slot : properties["overrideMaterials"])
+				{
+					request["overrideMaterials"].push_back(Require(FileId::FromReference(slot)));
+				}
 			}
 			return request;
 		}
@@ -52,12 +64,12 @@ namespace
 				return;
 			}
 			const auto id = rep.m_world.ToString();
-			const auto scene = YAML::Load(readSource(id));
+			const auto scene = YAML::Load(readSource.world(rep.m_world));
 			YAML::Node chunk;
 			chunk["id"] = id;
 			for (const auto& material : rep.m_materials)
 			{
-				chunk["materials"].push_back(material.ToString());
+				chunk["materials"].push_back(Require(material));
 			}
 			for (const auto& prefab : scene["prefabs"])
 			{
@@ -87,15 +99,15 @@ namespace
 			{
 				throw std::runtime_error("Empty chunk " + id);
 			}
-			output << chunk;
+			dependencies.chunks.Add(std::move(chunk));
 		}
 
 		void Landscape(const YAML::Node& props, const InstanceId& owner)
 		{
 			YAML::Node terrain;
 			terrain["owner"] = owner.ToString();
-			terrain["material"] = FileId::FromReference(props["material"]).ToString();
-			terrain["vegetation"] = FileId::FromReference(props["vegetation"]).ToString();
+			terrain["material"] = Require(FileId::FromReference(props["material"]));
+			terrain["vegetation"] = Require(FileId::FromReference(props["vegetation"]));
 			Add("cpuTextures", FileId::FromReference(props["heightmapTexture"]));
 			for (const auto& mask : props["materialMasks"])
 			{
@@ -103,14 +115,14 @@ namespace
 			}
 			for (const auto& layer : props["layerTextures"])
 			{
-				terrain["layers"].push_back(FileId::FromReference(layer).ToString());
+				terrain["layers"].push_back(Require(FileId::FromReference(layer)));
 			}
 			for (const auto& profile : props["vegetationProfiles"])
 			{
 				YAML::Node binding;
-				binding["model"] = FileId::FromReference(profile["modelFileId"]).ToString();
+				binding["model"] = Require(FileId::FromReference(profile["modelFileId"]));
 				binding["meshIndex"] = profile["meshIndex"].as<int>(-1);
-				binding["material"] = FileId::FromReference(profile["materialFileId"]).ToString();
+				binding["material"] = Require(FileId::FromReference(profile["materialFileId"]));
 				terrain["bindings"].push_back(binding);
 			}
 			result["landscapes"].push_back(terrain);
@@ -128,7 +140,7 @@ namespace
 					result["camera"] = true;
 				}
 				Add("targets", target);
-				result["renderers"].push_back(FileId::FromReference(p["rendererConfig"]).ToString());
+				result["renderers"].push_back(Require(FileId::FromReference(p["rendererConfig"])));
 			}
 			else if (type == ReflectionProbeComponent::GetStaticTypeInfo().Name())
 			{
@@ -146,7 +158,7 @@ namespace
 				{
 					WorldStreaming::Manifest manifest;
 					std::string error;
-					if (!WorldStreaming::ParseManifest(readSource(path), manifest, error))
+					if (!WorldStreaming::ParseManifest(readSource.manifest(path), manifest, error))
 					{
 						throw std::runtime_error(path + ": " + error);
 					}
@@ -200,9 +212,6 @@ namespace
 
 		void Collect(const WorldPrefab& level)
 		{
-			// Emit chunk requests as we visit them. A large streamed world can
-			// reference thousands of independent YAML documents.
-			output << YAML::BeginMap << YAML::Key << "chunks" << YAML::Value << YAML::BeginSeq;
 			result["name"] = level.GetName();
 			for (const auto& prefab : level.GetGameObjects())
 			{
@@ -219,24 +228,13 @@ namespace
 				}
 			}
 			result["objects"] = objects;
-			output << YAML::EndSeq;
-			for (const auto& entry : result)
-			{
-				output << YAML::Key << entry.first << YAML::Value << entry.second;
-			}
-			output << YAML::EndMap;
 		}
 	};
 }
 
-void Sailor::CollectWorldDependencies(const WorldPrefab& level,
-	std::string (*readSource)(const std::string&), std::ostream& output)
+WorldDependencies Sailor::CollectWorldDependencies(const WorldPrefab& level, const ReadAssetSource& readSource)
 {
-	YAML::Emitter emitter(output);
-	Dependencies dependencies{ readSource, emitter };
-	dependencies.Collect(level);
-	if (!emitter.good())
-	{
-		throw std::runtime_error(emitter.GetLastError());
-	}
+	Dependencies collector{ readSource };
+	collector.Collect(level);
+	return std::move(collector.dependencies);
 }

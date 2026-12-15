@@ -50,7 +50,6 @@ add_library(SailorWebRuntime STATIC
   Runtime/AssetRegistry/Prefab/PrefabAssetInfo.cpp
   Runtime/AssetRegistry/World/WorldPrefabAssetInfo.cpp
   Runtime/AssetRegistry/World/WorldPrefabImporter.cpp
-  Runtime/AssetRegistry/World/WorldDependencies.cpp
   Runtime/GlobalIllumination/GISettings.cpp
   Runtime/AssetRegistry/Prefab/PrefabImporter.cpp
   Runtime/AssetRegistry/Prefab/PrefabInstance.cpp
@@ -171,14 +170,13 @@ add_custom_command(OUTPUT Clouds.bin
 add_custom_target(SailorCloudVolumes DEPENDS Clouds.bin)
 
 # Node factories register at static initialization, so link their objects directly.
-add_executable(SailorWeb
+add_library(SailorWebObjects OBJECT
   Runtime/GraphicsDriver/WebGPU/WebGPUBindings.cpp
   Runtime/GraphicsDriver/WebGPU/WebGPUGraphicsDriver.cpp
   Runtime/GraphicsDriver/WebGPU/WebGPUPasses.cpp
   Runtime/GraphicsDriver/WebGPU/WebGPUPipelines.cpp
   Runtime/GraphicsDriver/WebGPU/WebGPUTextures.cpp
   Runtime/Platform/Web/App.cpp
-  Runtime/Platform/Web/Build.cpp
   Runtime/Platform/Web/Render.cpp
   Runtime/Platform/Web/Package.cpp
   Runtime/Platform/Web/Stream.cpp
@@ -212,17 +210,34 @@ add_executable(SailorWeb
   Runtime/FrameGraph/ShadowPrepassNode.cpp
   Runtime/FrameGraph/SkyNode.cpp
 )
-target_precompile_headers(SailorWeb PRIVATE <Sailor.h> <RHI/Shader.h> <RHI/Material.h> <AssetRegistry/Shader/ShaderCompiler.h>)
-add_dependencies(SailorWeb SailorCloudVolumes)
+target_precompile_headers(SailorWebObjects PRIVATE <Sailor.h> <RHI/Shader.h> <RHI/Material.h> <AssetRegistry/Shader/ShaderCompiler.h>)
 if(SAILOR_WEB_SOURCE)
   file(GLOB_RECURSE workspace_sources CONFIGURE_DEPENDS "${SAILOR_WEB_SOURCE}/*.cpp")
   if(NOT workspace_sources)
     message(FATAL_ERROR "Workspace source contains no C++ files.")
   endif()
-  target_sources(SailorWeb PRIVATE ${workspace_sources})
-  target_compile_definitions(SailorWeb PRIVATE SAILOR_WORKSPACE_MODULE SAILOR_WORKSPACE_MODULE_EXPORTS)
-  target_include_directories(SailorWeb PRIVATE "${SAILOR_WEB_SOURCE}")
+  target_sources(SailorWebObjects PRIVATE ${workspace_sources})
+  target_compile_definitions(SailorWebObjects PRIVATE SAILOR_WORKSPACE_MODULE SAILOR_WORKSPACE_MODULE_EXPORTS)
+  target_include_directories(SailorWebObjects PRIVATE "${SAILOR_WEB_SOURCE}")
 endif()
+target_link_libraries(SailorWebObjects PRIVATE SailorWebRuntime)
+# The Node host uses the same engine objects as the player. Keep build tools
+# and host filesystem access out of the published WebAssembly module.
+add_executable(SailorAssetBuilder
+  Runtime/Platform/Web/Build.cpp
+  Runtime/AssetRegistry/World/WorldDependencies.cpp
+  Runtime/AssetRegistry/Packaging/AssetPackage.cpp
+  Runtime/AssetRegistry/Packaging/ModelPackage.cpp
+  Runtime/AssetRegistry/Packaging/TexturePackage.cpp
+  Runtime/AssetRegistry/Packaging/ShaderPackage.cpp)
+target_link_libraries(SailorAssetBuilder PRIVATE SailorWebObjects SailorWebRuntime)
+target_link_options(SailorAssetBuilder PRIVATE --use-port=emdawnwebgpu --no-entry -fwasm-exceptions -sMODULARIZE -sEXPORT_ES6
+  -sENVIRONMENT=node -sALLOW_MEMORY_GROWTH -sSTACK_SIZE=2097152 -sINITIAL_MEMORY=67108864
+  -lnodefs.js "-sEXPORTED_FUNCTIONS=_malloc,_free" "-sEXPORTED_RUNTIME_METHODS=HEAPU8,FS,NODEFS")
+set_target_properties(SailorAssetBuilder PROPERTIES SUFFIX ".mjs")
+
+add_executable(SailorWeb $<TARGET_OBJECTS:SailorWebObjects>)
+add_dependencies(SailorWeb SailorCloudVolumes SailorAssetBuilder)
 target_link_libraries(SailorWeb PRIVATE SailorWebRuntime)
 target_link_options(SailorWeb PRIVATE --use-port=emdawnwebgpu --no-entry -fwasm-exceptions -sMODULARIZE -sEXPORT_ES6
   -sENVIRONMENT=web,node -sALLOW_MEMORY_GROWTH -sSTACK_SIZE=2097152 -sINITIAL_MEMORY=67108864

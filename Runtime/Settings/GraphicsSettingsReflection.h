@@ -80,3 +80,8 @@ namespace YAML
 		static bool decode(const Node& node, Sailor::Settings::GraphicsQualityProfile& profile);
 	};
 }
+
+namespace Sailor::Settings
+{
+	SAILOR_SHARED_API void ValidateTextureBudget(uint32_t budgetMiB, uint32_t hysteresisMiB);
+}

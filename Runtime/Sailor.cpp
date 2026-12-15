@@ -1,5 +1,6 @@
 #include "Sailor.h"
 #include "AssetRegistry/AssetModules.h"
+#include "AssetRegistry/World/WorldDependencies.h"
 #include "Workspace/WorkspacePackage.h"
 #include "Platform/Time.h"
 #include "Editor/EditorRuntimeBridge.h"
@@ -372,6 +373,7 @@ bool App::IsEngineMainThreadReady()
 AppArgs ParseCommandLineArgs(const char** args, int32_t num)
 {
 	AppArgs params{};
+	bool hasWorld = false;
 
 	for (int32_t i = 1; i < num; i++)
 	{
@@ -413,6 +415,7 @@ AppArgs ParseCommandLineArgs(const char** args, int32_t num)
 		else if (arg == "--world")
 		{
 			params.m_world = Utils::GetArgValue(args, i, num);
+			hasWorld = true;
 		}
 		else if (arg == "--new-world")
 		{
@@ -433,6 +436,10 @@ AppArgs ParseCommandLineArgs(const char** args, int32_t num)
 		}
 	}
 
+	if (params.m_bPrepareGameAssets && !hasWorld)
+	{
+		params.m_world.clear();
+	}
 	return params;
 }
 
@@ -535,7 +542,24 @@ EAppInitializationResult App::Initialize(const char** commandLineArgs, int32_t n
 		std::string diagnostic;
 		const bool bScanned = assetRegistry->ValidateContentForPackaging(diagnostic) && assetRegistry->ScanContentFolder();
 		WaitForAssetTasks();
-		const bool bPrepared = assetRegistry->CompleteScanProcessing() && assetRegistry->ValidateContentForPackaging(diagnostic);
+		bool bPrepared = assetRegistry->CompleteScanProcessing() && assetRegistry->ValidateContentForPackaging(diagnostic);
+		if (bScanned && bPrepared && !params.m_world.empty())
+		{
+			// Load reflected game types without starting the renderer or instantiating the scene.
+			s_pInstance->m_pWorkspaceModuleManager = TUniquePtr<Workspace::WorkspaceModuleManager>::Make();
+			const auto& module = s_pInstance->m_pWorkspaceModuleManager->Load(
+				s_pInstance->m_workspaceContext, GetBuildConfig());
+			if (module.IsFailure())
+			{
+				diagnostic = module.m_message;
+				bPrepared = false;
+			}
+			else
+			{
+				AddSubmodule(TSubmodule<PrefabImporter>::Make(GetSubmodule<PrefabAssetInfoHandler>()));
+				bPrepared = ValidateWorldAssets(*assetRegistry, params.m_world, diagnostic);
+			}
+		}
 		if (!diagnostic.empty())
 		{
 			SAILOR_LOG_ERROR("%s", diagnostic.c_str());

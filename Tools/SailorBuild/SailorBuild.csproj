@@ -6,14 +6,10 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="SkiaSharp" Version="2.88.7" />
-    <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="2.88.7" Condition="$([MSBuild]::IsOSPlatform('Linux'))" />
     <PackageReference Include="YamlDotNet" Version="15.1.1" />
     <Compile Include="../../Editor/Workspace/WebGpu*.cs" Link="%(Filename)%(Extension)" />
-    <Compile Include="../../Editor/Workspace/GameAssets/*.cs" Link="%(Filename)%(Extension)" />
     <Compile Include="../../Editor/Workspace/WorkspaceManifest.cs" Link="WorkspaceManifest.cs" />
     <Compile Include="../../Editor/Workspace/WorkspaceYamlVersionProbe.cs" Link="WorkspaceYamlVersionProbe.cs" />
-    <Compile Include="../../Editor/Workspace/WorldChunkGeometry.cs" Link="WorldChunkGeometry.cs" />
     <Compile Include="../../Editor/Workspace/GameBuildSettings.cs" Link="GameBuildSettings.cs" />
     <Compile Include="../../Editor/Workspace/GameBuildService.cs" Link="GameBuildService.cs" />
     <Compile Include="../../Editor/Workspace/GameBuildEnvironment.cs" Link="GameBuildEnvironment.cs" />

@@ -136,7 +136,7 @@ static void GenerateNormals(ModelImporter::MeshContext& meshContext,
 static bool CollectMeshLods(const tinygltf::Model& model,
 	const TVector<GltfImporterUtils::SceneNode>& nodes,
 	const TVector<size_t>& offsets, const TVector<size_t>& counts,
-	TVector<ModelImporter::MeshContext>& meshes)
+	TVector<ModelImporter::MeshContext>& meshes, bool layoutOnly = false)
 {
 	TVector<uint8_t> visible(model.meshes.size());
 	TVector<uint8_t> alternatives(model.meshes.size());
@@ -204,9 +204,13 @@ static bool CollectMeshLods(const tinygltf::Model& model,
 				{
 					++target;
 				}
-				if (target == end || !part.HasGeometry())
+				if (target == end || (!layoutOnly && !part.HasGeometry()))
 				{
 					return false;
+				}
+				if (layoutOnly)
+				{
+					continue;
 				}
 				auto& data = meshes[target].lods[level];
 				data.m_bHidden = false;
@@ -222,6 +226,17 @@ static bool CollectMeshLods(const tinygltf::Model& model,
 
 bool ModelImporter::ImportGeometry(const std::string& assetFilepath, float unitScale, bool bShouldBatchByMaterial,
 	bool bFlipTexcoordY, Model& model, TVector<MeshContext>& outParsedMeshes)
+{
+	return ReadGeometry(assetFilepath, unitScale, bShouldBatchByMaterial, bFlipTexcoordY, &model, outParsedMeshes);
+}
+
+bool ModelImporter::ReadMeshLayout(const std::string& path, bool batchByMaterial, TVector<MeshContext>& meshes)
+{
+	return ReadGeometry(path, 1.0f, batchByMaterial, false, nullptr, meshes);
+}
+
+bool ModelImporter::ReadGeometry(const std::string& assetFilepath, float unitScale, bool bShouldBatchByMaterial,
+	bool bFlipTexcoordY, Model* destination, TVector<MeshContext>& outParsedMeshes)
 {
 	outParsedMeshes.Clear();
 	if (!std::isfinite(unitScale))
@@ -250,6 +265,20 @@ bool ModelImporter::ImportGeometry(const std::string& assetFilepath, float unitS
 	}
 
 	TVector<glm::mat4> parsedInverseBind;
+	if (!destination)
+	{
+		for (const auto& skin : gltfModel.skins)
+		{
+			const auto index = skin.inverseBindMatrices;
+			if (skin.joints.empty() || skin.joints.size() > UINT16_MAX ||
+				(index >= 0 && (size_t(index) >= gltfModel.accessors.size() ||
+					gltfModel.accessors[index].count != skin.joints.size())))
+			{
+				SAILOR_LOG_ERROR("Invalid inverse bind matrices in %s", assetFilepath.c_str());
+				return false;
+			}
+		}
+	}
 	if (!GltfImporterUtils::ReadInverseBind(gltfModel, parsedInverseBind))
 	{
 		SAILOR_LOG_ERROR("Cannot import inverse bind matrices: %s", assetFilepath.c_str());
@@ -287,6 +316,14 @@ bool ModelImporter::ImportGeometry(const std::string& assetFilepath, float unitS
 		meshContextOffsets[meshIndex] = outParsedMeshes.Num();
 		for (size_t primitiveIndex = 0; primitiveIndex < mesh.primitives.size(); ++primitiveIndex)
 		{
+			const auto& primitive = mesh.primitives[primitiveIndex];
+			const bool skinned = primitive.attributes.contains("JOINTS_0");
+			if (!destination && (skinned != primitive.attributes.contains("WEIGHTS_0") ||
+				(skinned && gltfModel.skins.empty()) || !primitive.targets.empty() ||
+				(primitive.mode != -1 && primitive.mode != TINYGLTF_MODE_TRIANGLES)))
+			{
+				return false;
+			}
 			const int32_t materialIndex =
 				mesh.primitives[primitiveIndex].material >= 0 &&
 						static_cast<size_t>(mesh.primitives[primitiveIndex].material) < gltfModel.materials.size()
@@ -300,6 +337,7 @@ bool ModelImporter::ImportGeometry(const std::string& assetFilepath, float unitS
 				{
 					if (outParsedMeshes[contextIndex].materialIndex == materialIndex)
 					{
+						outParsedMeshes[contextIndex].skinned |= skinned;
 						bHasContext = true;
 						break;
 					}
@@ -315,6 +353,7 @@ bool ModelImporter::ImportGeometry(const std::string& assetFilepath, float unitS
 
 				MeshContext context{};
 				context.materialIndex = materialIndex;
+				context.skinned = skinned;
 				context.materialSlot = bShouldBatchByMaterial
 										   ? (materialIndex >= 0 ? static_cast<uint32_t>(materialIndex) : 0u)
 										   : static_cast<uint32_t>(outParsedMeshes.Num());
@@ -325,6 +364,15 @@ bool ModelImporter::ImportGeometry(const std::string& assetFilepath, float unitS
 
 		meshContextCounts[meshIndex] = outParsedMeshes.Num() - meshContextOffsets[meshIndex];
 	}
+
+	// Packaging needs exactly the same slots and authored LOD mapping as
+	// rendering. Stop before allocating vertices, normals or tangent frames.
+	if (!destination)
+	{
+		return !bShouldBatchByMaterial || !HasGltfExtension(gltfModel, "MSFT_lod") ||
+			CollectMeshLods(gltfModel, sceneNodes, meshContextOffsets, meshContextCounts, outParsedMeshes, true);
+	}
+	auto& model = *destination;
 
 	for (size_t meshIndex = 0; meshIndex < gltfModel.meshes.size(); ++meshIndex)
 	{

@@ -234,6 +234,7 @@ namespace Sailor
 			TVector<LodGeometry> lods;
 			Math::AABB bounds{};
 			int32_t materialIndex = -1;
+			bool skinned = false;
 			uint32_t materialSlot = (std::numeric_limits<uint32_t>::max)();
 			glm::vec3 bakedVolumeScale{1.0f};
 			int32_t sourceMeshIndex = -1;
@@ -256,6 +257,7 @@ namespace Sailor
 		SAILOR_API bool LoadModel_Immediate(FileId uid, ModelPtr& outModel);
 		SAILOR_API Tasks::TaskPtr<ModelPtr> CreateTransientModel(FileId uid,
 			const Memory::ObjectAllocatorPtr& allocator, ModelPtr& outModel);
+		SAILOR_API static bool ReadMeshLayout(const std::string& path, bool batchByMaterial, TVector<MeshContext>& meshes);
 		SAILOR_API static bool ImportGeometry(const std::string& path, float unitScale, bool batchByMaterial, bool flipTexcoordY,
 			Model& model, TVector<MeshContext>& meshes);
 		SAILOR_API static void GenerateLods(TVector<MeshContext>& meshes, uint32_t numLods, float reductionFactor);
@@ -264,6 +266,10 @@ namespace Sailor
 		SAILOR_API Tasks::TaskPtr<bool> LoadDefaultMaterials(FileId uid, TVector<MaterialPtr>& outMaterials);
 
 		SAILOR_API virtual void CollectGarbage() override;
+
+	private:
+		static bool ReadGeometry(const std::string& path, float unitScale, bool batchByMaterial, bool flipTexcoordY,
+			Model* destination, TVector<MeshContext>& meshes);
 
 	  protected:
 

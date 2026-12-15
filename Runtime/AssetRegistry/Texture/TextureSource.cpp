@@ -405,6 +405,21 @@ bool TextureImporter::DecodeTextureCpu(FileId uid, ByteCode& decodedData, int32_
 	return false;
 }
 
+bool TextureImporter::ReadEmbeddedImage(const std::string& path, int32_t index, ByteCode& bytes, std::string& diagnostic)
+{
+	const std::string ext = Utils::GetFileExtension(path.c_str());
+	if (ext == "glb" ? ExtractTextureFromGLB(path, index, bytes) :
+		ext == "gltf" && ExtractTextureFromGltf(path, index, bytes, diagnostic))
+	{
+		return true;
+	}
+	if (diagnostic.empty())
+	{
+		diagnostic = "Cannot extract embedded image from " + path;
+	}
+	return false;
+}
+
 bool TextureImporter::ImportTexture(const CpuDecodeRequest& request, ByteCode& decodedData,
 	int32_t& width, int32_t& height, uint32_t& mipLevels)
 {
@@ -418,33 +433,8 @@ bool TextureImporter::ImportTexture(const CpuDecodeRequest& request, ByteCode& d
 
 	if (request.m_glbTextureIndex != -1)
 	{
-		const bool bIsGlb = ext == "glb";
-		const bool bIsGltf = ext == "gltf";
-
-		if (!bIsGlb && !bIsGltf)
-		{
-			return false;
-		}
-
 		std::string extractionDiagnostic;
-		const bool bExtracted = bIsGlb ?
-			ExtractTextureFromGLB(
-				request.m_filepath.c_str(),
-				request.m_glbTextureIndex,
-				rawBuffer) :
-			ExtractTextureFromGltf(
-				request.m_filepath,
-				request.m_glbTextureIndex,
-				rawBuffer,
-				extractionDiagnostic);
-		if (!bExtracted && extractionDiagnostic.empty())
-		{
-			extractionDiagnostic = bIsGlb ?
-				"GLB extraction failed" :
-				"glTF extraction failed";
-		}
-
-		if (!bExtracted)
+		if (!ReadEmbeddedImage(request.m_filepath, request.m_glbTextureIndex, rawBuffer, extractionDiagnostic))
 		{
 			SAILOR_LOG_ERROR(
 				"Cannot extract texture %d from model source '%s' for asset %s: %s",

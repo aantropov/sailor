@@ -79,12 +79,24 @@ A click or key press may be needed for sound.
   independently of render resolution. The WebGPU overlay supports the default
   font atlas and built-in widgets. Custom GPU textures and draw callbacks are
   unsupported.
-- Desktop builds stage the content folders and run the native asset registry.
-  The HTTP build runs the engine under Node.js. The engine inspects the startup
-  world, linked sources and overrides to request resources, including CPU data
-  for collisions and terrain. This step runs without creating gameplay objects.
-  The packager uses these requests to write a virtual file table and downloadable
-  resources. Keep the imported sidecars alongside the source content.
+- The editor and CLI select a startup world and invoke the engine. Both
+  targets use [CollectWorldDependencies](../../../Runtime/AssetRegistry/World/WorldDependencies.cpp)
+  to inspect reflected scene data, linked prefabs, overrides and static
+  chunks. This step creates no gameplay objects. The build preserves the
+  original world and prefab documents. The player resolves linked instances
+  when loading the world.
+- Desktop builds run the native asset registry on a private content copy.
+  With a startup world, `--prepare-game-assets --world` also loads the game
+  module and validates the required FileIds before packaging the folders or
+  archives.
+- The HTTP build runs `SailorAssetBuilder` under Node.js. CMake links this
+  tool and the player against the same engine and game objects. The
+  [C++ writer](../../../Runtime/AssetRegistry/Packaging) uses the model
+  importer for mesh and LOD slots, the engine's texture decoder and mip
+  filter, and the frame graph, material and shader asset readers. Node.js
+  mounts the content directories, hashes payloads and runs the shader tools.
+  The builder and its host filesystem stay outside the published site.
+  Keep the imported sidecars alongside the source content.
   Instances share geometry and index LODs.
   For authored mesh LODs, declare `MSFT_lod` and select a glTF scene.
   Reference the lower-detail nodes from the base node only. A lower-detail
@@ -356,10 +368,14 @@ Builds stage into a temporary directory and publish only after validation.
 The project log is in `Cache/BuildLogs`. The default build tree is
 `Cache/GameBuild/WebGPU/<configuration>/<project-key>` under the engine.
 Use `--engine-build-dir` for a dedicated alternate tree. After a successful
-build, `--no-build-runtime` reuses the matching binary for content or shader
+build, `--no-build-runtime` reuses the matching player and builder for content or shader
 iterations. Rebuild normally after changing C++ or the platform toolchain.
 
 ## Run the browser tests
+
+Build the native `AssetPackageFixture` CMake target before running
+`dotnet test Editor.Tests` to exercise the C++ package writer. The tests
+look in `Binaries` or use `SAILOR_ASSET_PACKAGE_FIXTURE` for a custom output path.
 
 The smoke test uses Playwright on the test host. The example installs the
 test dependencies outside the checkout.

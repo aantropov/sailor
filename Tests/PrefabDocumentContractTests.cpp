@@ -16,7 +16,6 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
-#include <sstream>
 #include <utility>
 
 using namespace Sailor;
@@ -268,11 +267,10 @@ namespace
 		WorldPrefabDocumentFixture document;
 		document.AddPrefab(DeserializePrefab(world, MakeComponentPrefabNode(components)));
 		const auto before = YAML::Dump(document.Serialize());
-		std::ostringstream output;
-		CollectWorldDependencies(document, [](const std::string&) -> std::string {
-			throw std::runtime_error("Unexpected external dependency");
-		}, output);
-		const auto requests = YAML::Load(output.str());
+		const auto dependencies = CollectWorldDependencies(document, {});
+		Require(dependencies.required.Contains(model) && dependencies.required.Contains(collision) &&
+			dependencies.required.Contains(height), "native and HTTP packages must use the same required assets");
+		const auto& requests = dependencies.startup;
 		Require(requests["models"][0]["model"].as<FileId>() == model &&
 			requests["models"][0]["meshIndex"].as<int>() == 2 &&
 			requests["cpuModels"][0].as<FileId>() == collision &&

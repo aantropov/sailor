@@ -185,6 +185,10 @@ public sealed class GameBuildServiceTests : IDisposable
             Configuration = configuration, StartupScene = scene
         });
         Assert.True(result.Succeeded, result.Error);
+        var preparation = Assert.Single(runner.Invocations.Where(call =>
+            call.Arguments.Contains("--prepare-game-assets") && call.Arguments.Contains("--world")));
+        Assert.Equal(scene, preparation.Arguments[2]);
+        Assert.Equal(preparation.WorkingDirectory, preparation.Arguments[^1]);
         var invocation = Assert.IsType<WorkspaceProcessInvocation>(result.RunInvocation);
         Assert.Equal(Path.Combine(result.OutputDirectory, "bin", executable), invocation.FileName);
         Assert.Equal(result.OutputDirectory, invocation.WorkingDirectory);

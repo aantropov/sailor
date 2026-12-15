@@ -292,14 +292,17 @@ public sealed class GameBuildService(IWorkspaceProcessRunner runner)
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
                 await RunTarget(executable, ["--copy-assets", root.Source, target], workspace);
             }
-            if (!description.Legacy)
+            if (!description.Legacy && !description.EngineMode)
             {
                 await RunTarget(executable, ["--prepare-game-assets", "--workspace", Path.Combine(staging, "Engine")], staging);
             }
-            if (description.Legacy || !description.EngineMode)
+            var prepare = new List<string> { "--prepare-game-assets" };
+            if (startupScene.Length > 0)
             {
-                await RunTarget(executable, ["--prepare-game-assets", "--workspace", staging], staging);
+                prepare.AddRange(["--world", startupScene]);
             }
+            prepare.AddRange(["--workspace", staging]);
+            await RunTarget(executable, prepare, staging);
             foreach (var cache in new[] { Path.Combine(staging, "Cache"), Path.Combine(staging, "Engine", "Cache") })
             {
                 if (Directory.Exists(cache))
