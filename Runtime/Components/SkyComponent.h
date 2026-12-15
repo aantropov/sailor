@@ -189,7 +189,7 @@ REFL_AUTO(
 	func(GetSunShaftsDistance, property("sunShaftsDistance"), Range(1.0, 100.0)),
 	func(SetSunShaftsDistance, property("sunShaftsDistance")),
 
-	func(GetSunShaftsIntensity, property("sunShaftsIntensity"), Range(0.001, 1.0)),
+	func(GetSunShaftsIntensity, property("sunShaftsIntensity"), Range(0.0, 1.0)),
 	func(SetSunShaftsIntensity, property("sunShaftsIntensity")),
 
 	func(GetDirectionalLight, property("m_directionalLight")),

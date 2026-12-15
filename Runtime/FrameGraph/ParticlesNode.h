@@ -68,7 +68,7 @@ namespace Sailor::Framegraph
 				vec4 colorOld;
 				uint32_t materialInstance = 0;
 				uint32_t bIsCulled = 0;
-				size_t padding;
+				uint32_t padding[2]{};
 
 				bool operator==(const PerInstanceData& rhs) const { return this->materialInstance == rhs.materialInstance && this->model == rhs.model; }
 
@@ -79,6 +79,8 @@ namespace Sailor::Framegraph
 				}
 			};
 
+			static_assert(sizeof(PerInstanceData) == 112 && sizeof(ParticleData) == 80);
+
 			SAILOR_API static StringHash GetName() { return "ExperimentalParticles"_h; }
 
 			SAILOR_API virtual void Process(RHI::RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transferCommandList, RHI::RHICommandListPtr commandList, const RHI::RHISceneViewSnapshot& sceneView) override;
@@ -88,7 +90,7 @@ namespace Sailor::Framegraph
 
 			SAILOR_API bool InitializeBuffers(const TVector<PerInstanceData>& instances);
 
-			ParticleInfo m_particlesHeader;
+			ParticleInfo m_particlesHeader{};
 			TVector<ParticleData> m_particlesDataBinary;
 
 			RHI::RHIShaderBindingSetPtr m_perInstanceData;

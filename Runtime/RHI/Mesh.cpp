@@ -3,11 +3,9 @@
 #include "Buffer.h"
 #include "VertexDescription.h"
 #include "Fence.h"
-#include "GraphicsDriver/Vulkan/VulkanApi.h"
 
 using namespace Sailor;
 using namespace Sailor::RHI;
-using namespace Sailor::GraphicsDriver::Vulkan;
 
 bool RHIMesh::IsReady() const
 {

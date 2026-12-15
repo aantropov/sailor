@@ -496,6 +496,28 @@ namespace
 		Require(Position(fixture.Tick()) == 2, "removing the model must restore identity inverse-bind matrices");
 	}
 
+	void TestPoseIntervalKeepsPlaybackTime()
+	{
+		Fixture fixture;
+		fixture.m_animator->SetAnimation(fixture.Clip(0, 8));
+		fixture.m_animator->SetPlayMode(EAnimationPlayMode::Once);
+		fixture.m_animator->Play();
+		auto& data = fixture.m_animator->GetData();
+		data.m_poseInterval = .25f;
+		const auto initial = fixture.Tick();
+		Require(fixture.Tick(.125f)->m_cpuBoneMatrices == initial->m_cpuBoneMatrices,
+			"the previous pose must be retained between sample times");
+		Require(Position(fixture.Tick(.125f)) == 2, "playback must include the skipped time");
+		data.m_poseInterval = 0.f;
+		Require(Position(fixture.Tick(.125f)) == 3, "a close view must return to full cadence immediately");
+		data.m_poseInterval = 2.f;
+		fixture.Tick(.125f);
+		Require(Position(fixture.Tick(1.f)) == 8, "clamped playback must publish its last frame");
+		fixture.m_animator->SetAnimation(fixture.Clip(11, 12));
+		fixture.m_animator->Play();
+		Require(Position(fixture.Tick()) == 11, "the new clip must not inherit a stale pose");
+	}
+
 	void TestSingleFrameAndClampedPoseReuse()
 	{
 		Fixture fixture;
@@ -651,6 +673,7 @@ int main(int argc, char** argv)
 		{ "FallbackEditsAfterControllerFailure", TestFallbackEditsAfterControllerFailure },
 		{ "FallbackEditWhileControllerLoads", TestFallbackEditWhileControllerLoads },
 		{ "ModelReplacementReskinsPausedPose", TestModelReplacementReskinsPausedPose },
+		{ "PoseIntervalKeepsPlaybackTime", TestPoseIntervalKeepsPlaybackTime },
 		{ "SingleFrameAndClampedPoseReuse", TestSingleFrameAndClampedPoseReuse },
 		{ "PausedPoseEdits", TestPausedPoseEdits },
 		{ "PausedBlendPoseEdits", TestPausedBlendPoseEdits }

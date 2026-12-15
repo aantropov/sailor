@@ -11,6 +11,7 @@ public sealed record WorkspaceProcessInvocation(
     string WorkingDirectory)
 {
     public Encoding? OutputEncoding { get; init; }
+    public IReadOnlyDictionary<string, string>? EnvironmentVariables { get; init; }
 }
 
 public sealed record WorkspaceProcessResult(
@@ -50,6 +51,13 @@ public sealed class WorkspaceProcessRunner : IWorkspaceProcessRunner
         foreach (var argument in invocation.Arguments)
         {
             startInfo.ArgumentList.Add(argument);
+        }
+        if (invocation.EnvironmentVariables is not null)
+        {
+            foreach (var (key, value) in invocation.EnvironmentVariables)
+            {
+                startInfo.Environment[key] = value;
+            }
         }
 
         using var process = new Process { StartInfo = startInfo };

@@ -131,41 +131,114 @@ static void GenerateNormals(ModelImporter::MeshContext& meshContext,
 	}
 }
 
-bool ModelImporter::ImportModel(ModelAssetInfoPtr assetInfo,
-	TVector<MeshContext>& outParsedMeshes,
-	Math::AABB& outBoundsAabb,
-	Math::Sphere& outBoundsSphere,
-	TVector<glm::mat4>& outInverseBind)
+// MSFT_lod mesh nodes share the base draw's material, transform and skeleton.
+// A material omitted by a coarse mesh contributes no draw at that level.
+static bool CollectMeshLods(const tinygltf::Model& model,
+	const TVector<GltfImporterUtils::SceneNode>& nodes,
+	const TVector<size_t>& offsets, const TVector<size_t>& counts,
+	TVector<ModelImporter::MeshContext>& meshes, bool layoutOnly = false)
 {
-	return assetInfo && ImportModel(assetInfo->GetAssetFilepath(),
-							assetInfo->GetUnitScale(),
-							assetInfo->ShouldBatchByMaterial(),
-							assetInfo->ShouldFlipTexcoordY(),
-							outParsedMeshes,
-							outBoundsAabb,
-							outBoundsSphere,
-							outInverseBind);
-}
-
-bool ModelImporter::ImportModel(const std::string& assetFilepath,
-	float unitScale,
-	bool bShouldBatchByMaterial,
-	bool bFlipTexcoordY,
-	TVector<MeshContext>& outParsedMeshes,
-	Math::AABB& outBoundsAabb,
-	Math::Sphere& outBoundsSphere,
-	TVector<glm::mat4>& outInverseBind,
-	tinygltf::Model* outGltfModel)
-{
-	outParsedMeshes.Clear();
-	outBoundsAabb = Math::AABB();
-	outBoundsSphere = Math::Sphere();
-	outInverseBind.Clear();
-	if (outGltfModel != nullptr)
+	TVector<uint8_t> visible(model.meshes.size());
+	TVector<uint8_t> alternatives(model.meshes.size());
+	for (const auto& node : nodes)
 	{
-		*outGltfModel = tinygltf::Model();
+		if (node.m_meshIndex >= 0)
+		{
+			visible[node.m_meshIndex] = 1;
+		}
 	}
 
+	for (const auto& node : nodes)
+	{
+		if (node.m_sourceNodeIndex < 0 || node.m_meshIndex < 0)
+		{
+			continue;
+		}
+		const auto& base = model.nodes[node.m_sourceNodeIndex];
+		const auto extension = base.extensions.find("MSFT_lod");
+		if (extension == base.extensions.end())
+		{
+			continue;
+		}
+		const auto& value = extension->second;
+		if (!value.IsObject() || !value.Has("ids") || !value.Get("ids").IsArray())
+		{
+			return false;
+		}
+
+		const auto& ids = value.Get("ids");
+		const size_t first = offsets[base.mesh];
+		const size_t end = first + counts[base.mesh];
+		if (first == end || !meshes[first].lods.IsEmpty() || ids.ArrayLen() == 0 || ids.ArrayLen() > 16)
+		{
+			return false;
+		}
+
+		for (size_t level = 0; level < ids.ArrayLen(); ++level)
+		{
+			const auto& id = ids.Get(static_cast<int>(level));
+			if (!id.IsInt() || static_cast<size_t>(id.Get<int>()) >= model.nodes.size())
+			{
+				return false;
+			}
+			const auto& lod = model.nodes[id.Get<int>()];
+			const size_t source = static_cast<size_t>(lod.mesh);
+			if (source >= model.meshes.size() || visible[source] || alternatives[source] ||
+				!lod.children.empty() || lod.skin != base.skin || lod.matrix != base.matrix ||
+				lod.translation != base.translation || lod.rotation != base.rotation || lod.scale != base.scale ||
+				counts[source] == 0)
+			{
+				return false;
+			}
+			alternatives[source] = 1;
+			for (size_t i = first; i < end; ++i)
+			{
+				meshes[i].lods.AddDefault(1);
+				meshes[i].lods[level].m_bHidden = true;
+			}
+			for (size_t i = offsets[source]; i < offsets[source] + counts[source]; ++i)
+			{
+				auto& part = meshes[i];
+				size_t target = first;
+				while (target < end && meshes[target].materialIndex != part.materialIndex)
+				{
+					++target;
+				}
+				if (target == end || (!layoutOnly && !part.HasGeometry()))
+				{
+					return false;
+				}
+				if (layoutOnly)
+				{
+					continue;
+				}
+				auto& data = meshes[target].lods[level];
+				data.m_bHidden = false;
+				data.m_vertices = std::move(part.outVertices);
+				data.m_indices = std::move(part.outIndices);
+				meshes[target].bounds.Extend(part.bounds);
+			}
+		}
+	}
+	meshes.RemoveAll([&](const auto& part) { return alternatives[part.sourceMeshIndex] != 0; });
+	return true;
+}
+
+bool ModelImporter::ImportGeometry(const std::string& assetFilepath, float unitScale, bool bShouldBatchByMaterial,
+	bool bFlipTexcoordY, Model& model, TVector<MeshContext>& outParsedMeshes)
+{
+	return ReadGeometry(assetFilepath, unitScale, bShouldBatchByMaterial, bFlipTexcoordY, &model, outParsedMeshes);
+}
+
+bool ModelImporter::ReadMeshLayout(const std::string& path, bool batchByMaterial, TVector<MeshContext>& meshes)
+{
+	return ReadGeometry(path, 1.0f, batchByMaterial, false, nullptr, meshes);
+}
+
+bool ModelImporter::ReadGeometry(const std::string& assetFilepath, float unitScale, bool bShouldBatchByMaterial,
+	bool bFlipTexcoordY, Model* destination, TVector<MeshContext>& outParsedMeshes)
+{
+	outParsedMeshes.Clear();
 	if (!std::isfinite(unitScale))
 	{
 		return false;
@@ -192,42 +265,24 @@ bool ModelImporter::ImportModel(const std::string& assetFilepath,
 	}
 
 	TVector<glm::mat4> parsedInverseBind;
-	if (!gltfModel.skins.empty())
+	if (!destination)
 	{
-		const auto& gltfSkin = gltfModel.skins[0];
-		const size_t numBones = gltfSkin.joints.size();
-		parsedInverseBind.Resize(numBones);
-		for (size_t i = 0; i < numBones; ++i)
+		for (const auto& skin : gltfModel.skins)
 		{
-			parsedInverseBind[i] = glm::mat4(1.0f);
-		}
-
-		GltfAccessorView inverseBindView;
-		if (gltfSkin.inverseBindMatrices >= 0)
-		{
-			if (!TryGetAccessorView(
-					gltfModel, gltfSkin.inverseBindMatrices, TINYGLTF_TYPE_MAT4, numBones, inverseBindView) ||
-				!IsFloatAccessor(*inverseBindView.m_accessor))
+			const auto index = skin.inverseBindMatrices;
+			if (skin.joints.empty() || skin.joints.size() > UINT16_MAX ||
+				(index >= 0 && (size_t(index) >= gltfModel.accessors.size() ||
+					gltfModel.accessors[index].count != skin.joints.size())))
 			{
-				SAILOR_LOG_ERROR("Cannot import invalid inverse-bind accessor: %s", assetFilepath.c_str());
+				SAILOR_LOG_ERROR("Invalid inverse bind matrices in %s", assetFilepath.c_str());
 				return false;
 			}
-
-			for (size_t i = 0; i < numBones; ++i)
-			{
-				for (size_t component = 0; component < 16; ++component)
-				{
-					parsedInverseBind[i][static_cast<int32_t>(component / 4)][static_cast<int32_t>(component % 4)] =
-						ReadAccessorFloat(inverseBindView, i, component);
-				}
-
-				if (!Math::AllFinite(parsedInverseBind[i]))
-				{
-					SAILOR_LOG_ERROR("Cannot import non-finite inverse-bind matrix: %s", assetFilepath.c_str());
-					return false;
-				}
-			}
 		}
+	}
+	if (!GltfImporterUtils::ReadInverseBind(gltfModel, parsedInverseBind))
+	{
+		SAILOR_LOG_ERROR("Cannot import inverse bind matrices: %s", assetFilepath.c_str());
+		return false;
 	}
 
 	if (gltfModel.materials.size() == std::numeric_limits<size_t>::max())
@@ -261,6 +316,14 @@ bool ModelImporter::ImportModel(const std::string& assetFilepath,
 		meshContextOffsets[meshIndex] = outParsedMeshes.Num();
 		for (size_t primitiveIndex = 0; primitiveIndex < mesh.primitives.size(); ++primitiveIndex)
 		{
+			const auto& primitive = mesh.primitives[primitiveIndex];
+			const bool skinned = primitive.attributes.contains("JOINTS_0");
+			if (!destination && (skinned != primitive.attributes.contains("WEIGHTS_0") ||
+				(skinned && gltfModel.skins.empty()) || !primitive.targets.empty() ||
+				(primitive.mode != -1 && primitive.mode != TINYGLTF_MODE_TRIANGLES)))
+			{
+				return false;
+			}
 			const int32_t materialIndex =
 				mesh.primitives[primitiveIndex].material >= 0 &&
 						static_cast<size_t>(mesh.primitives[primitiveIndex].material) < gltfModel.materials.size()
@@ -274,6 +337,7 @@ bool ModelImporter::ImportModel(const std::string& assetFilepath,
 				{
 					if (outParsedMeshes[contextIndex].materialIndex == materialIndex)
 					{
+						outParsedMeshes[contextIndex].skinned |= skinned;
 						bHasContext = true;
 						break;
 					}
@@ -289,6 +353,7 @@ bool ModelImporter::ImportModel(const std::string& assetFilepath,
 
 				MeshContext context{};
 				context.materialIndex = materialIndex;
+				context.skinned = skinned;
 				context.materialSlot = bShouldBatchByMaterial
 										   ? (materialIndex >= 0 ? static_cast<uint32_t>(materialIndex) : 0u)
 										   : static_cast<uint32_t>(outParsedMeshes.Num());
@@ -299,6 +364,15 @@ bool ModelImporter::ImportModel(const std::string& assetFilepath,
 
 		meshContextCounts[meshIndex] = outParsedMeshes.Num() - meshContextOffsets[meshIndex];
 	}
+
+	// Packaging needs exactly the same slots and authored LOD mapping as
+	// rendering. Stop before allocating vertices, normals or tangent frames.
+	if (!destination)
+	{
+		return !bShouldBatchByMaterial || !HasGltfExtension(gltfModel, "MSFT_lod") ||
+			CollectMeshLods(gltfModel, sceneNodes, meshContextOffsets, meshContextCounts, outParsedMeshes, true);
+	}
+	auto& model = *destination;
 
 	for (size_t meshIndex = 0; meshIndex < gltfModel.meshes.size(); ++meshIndex)
 	{
@@ -508,11 +582,18 @@ bool ModelImporter::ImportModel(const std::string& assetFilepath,
 				vertex.m_boneWeights = glm::vec4(0.0f);
 				if (bHasWeights)
 				{
-					for (size_t component = 0; component < 4; ++component)
+					for (int32_t component = 0; component < 4; ++component)
 					{
-						vertex.m_boneWeights[static_cast<int32_t>(component)] =
-							ReadAccessorFloat(weightsView, i, component);
+						vertex.m_boneWeights[component] = ReadAccessorFloat(weightsView, i, component);
 					}
+					const float sum = glm::dot(vertex.m_boneWeights, glm::vec4(1.0f));
+					if (!std::isfinite(sum) || sum <= 0.0f || glm::any(glm::lessThan(vertex.m_boneWeights, glm::vec4(0))) ||
+						glm::any(glm::greaterThanEqual(glm::uvec4(vertex.m_boneIds), glm::uvec4(parsedInverseBind.Num()))))
+					{
+						SAILOR_LOG_ERROR("Invalid glTF skin weights or joint index: %s", assetFilepath.c_str());
+						return false;
+					}
+					vertex.m_boneWeights /= sum;
 				}
 
 				if (!Math::AllFinite(vertex.m_position) || !Math::AllFinite(vertex.m_normal) ||
@@ -561,8 +642,8 @@ bool ModelImporter::ImportModel(const std::string& assetFilepath,
 				return false;
 			}
 
-			const size_t existingVertices = pMeshContext != nullptr ? pMeshContext->outVertices.Num() : 0;
-			const size_t existingIndices = pMeshContext != nullptr ? pMeshContext->outIndices.Num() : 0;
+			const size_t existingVertices = pMeshContext->outVertices.Num();
+			const size_t existingIndices = pMeshContext->outIndices.Num();
 			const size_t maxMeshElements = std::numeric_limits<uint32_t>::max();
 			if (vertexCount > maxMeshElements - existingVertices ||
 				localIndices.Num() > maxMeshElements - existingIndices)
@@ -571,20 +652,23 @@ bool ModelImporter::ImportModel(const std::string& assetFilepath,
 				continue;
 			}
 
-			const uint32_t startIndex = static_cast<uint32_t>(pMeshContext->outVertices.Num());
-			const uint32_t indicesStart = static_cast<uint32_t>(pMeshContext->outIndices.Num());
-			for (const auto& vertex : localVertices)
-			{
-				pMeshContext->outVertices.Add(vertex);
-				pMeshContext->bounds.Extend(vertex.m_position);
-			}
-
-			for (uint32_t index : localIndices)
-			{
-				pMeshContext->outIndices.Add(startIndex + index);
-			}
-
+			const uint32_t startIndex = static_cast<uint32_t>(existingVertices);
+			const uint32_t indicesStart = static_cast<uint32_t>(existingIndices);
 			const uint32_t indexCount = static_cast<uint32_t>(localIndices.Num());
+			if (existingVertices == 0)
+			{
+				pMeshContext->outVertices = std::move(localVertices);
+				pMeshContext->outIndices = std::move(localIndices);
+			}
+			else
+			{
+				pMeshContext->outVertices.AddRange(localVertices);
+				for (uint32_t index : localIndices)
+				{
+					pMeshContext->outIndices.Add(startIndex + index);
+				}
+			}
+
 			if (!bHasNormals)
 			{
 				GenerateNormals(
@@ -599,29 +683,47 @@ bool ModelImporter::ImportModel(const std::string& assetFilepath,
 
 			for (size_t i = 0; i < vertexCount; ++i)
 			{
-				ModelGeometry::SanitizeVertexFrame(pMeshContext->outVertices[startIndex + i]);
+				auto& vertex = pMeshContext->outVertices[startIndex + i];
+				pMeshContext->bounds.Extend(vertex.m_position);
+				ModelGeometry::SanitizeVertexFrame(vertex);
 			}
 		}
 	}
 
-	TVector<Math::AABB> sourceMeshBounds(gltfModel.meshes.size());
-	for (const MeshContext& meshContext : outParsedMeshes)
+	if (bShouldBatchByMaterial && HasGltfExtension(gltfModel, "MSFT_lod") &&
+		!CollectMeshLods(gltfModel, sceneNodes, meshContextOffsets, meshContextCounts, outParsedMeshes))
 	{
-		if (meshContext.HasGeometry() && meshContext.sourceMeshIndex >= 0 &&
-			static_cast<size_t>(meshContext.sourceMeshIndex) < sourceMeshBounds.Num())
+		SAILOR_LOG_ERROR("Incompatible glTF mesh LOD chain: %s", assetFilepath.c_str());
+		outParsedMeshes.Clear();
+		return false;
+	}
+
+	TVector<Model::SourceMesh> sources(gltfModel.meshes.size());
+	for (size_t i = 0; i < sources.Num(); ++i)
+	{
+		const auto& name = gltfModel.meshes[i].name;
+		sources[i].m_name = name.empty() ? "Mesh_" + std::to_string(i) : name;
+	}
+	uint32_t renderIndex = 0;
+	for (const auto& mesh : outParsedMeshes)
+	{
+		if (mesh.HasGeometry())
 		{
-			sourceMeshBounds[static_cast<size_t>(meshContext.sourceMeshIndex)].Extend(meshContext.bounds);
+			auto& source = sources[mesh.sourceMeshIndex];
+			source.m_renderMeshIndices.Add(renderIndex++);
+			source.m_bounds.Extend(mesh.bounds);
 		}
 	}
 
+	Math::AABB bounds;
 	for (const GltfImporterUtils::SceneNode& node : sceneNodes)
 	{
-		if (node.m_meshIndex < 0 || static_cast<size_t>(node.m_meshIndex) >= sourceMeshBounds.Num())
+		if (node.m_meshIndex < 0 || static_cast<size_t>(node.m_meshIndex) >= sources.Num())
 		{
 			continue;
 		}
 
-		Math::AABB instanceBounds = sourceMeshBounds[static_cast<size_t>(node.m_meshIndex)];
+		Math::AABB instanceBounds = sources[node.m_meshIndex].m_bounds;
 		if (!instanceBounds.IsValid())
 		{
 			continue;
@@ -630,34 +732,69 @@ bool ModelImporter::ImportModel(const std::string& assetFilepath,
 		{
 			instanceBounds.Apply(node.m_worldMatrix);
 		}
-		outBoundsAabb.Extend(instanceBounds);
+		bounds.Extend(instanceBounds);
 	}
 
-	bool bImported = outParsedMeshes.Num() > 0 && outBoundsAabb.IsValid();
-	if (bImported)
-	{
-		outBoundsSphere.m_center = 0.5f * outBoundsAabb.m_min + 0.5f * outBoundsAabb.m_max;
-		outBoundsSphere.m_radius = glm::distance(outBoundsAabb.m_max, outBoundsSphere.m_center);
-		bImported = Math::AllFinite(outBoundsSphere.m_center) && std::isfinite(outBoundsSphere.m_radius);
-	}
-
-	if (!bImported)
+	if (!bounds.IsValid())
 	{
 		outParsedMeshes.Clear();
-		outBoundsAabb = Math::AABB();
-		outBoundsSphere = Math::Sphere();
-		outInverseBind.Clear();
+		return false;
 	}
-
-	if (outGltfModel != nullptr && bImported)
+	const auto center = 0.5f * bounds.m_min + 0.5f * bounds.m_max;
+	const auto radius = glm::distance(bounds.m_max, center);
+	if (!Math::AllFinite(center) || !std::isfinite(radius))
 	{
-		*outGltfModel = std::move(gltfModel);
+		outParsedMeshes.Clear();
+		return false;
 	}
 
-	if (bImported)
+	model.m_boundsAabb = bounds;
+	model.m_boundsSphere.m_center = center;
+	model.m_boundsSphere.m_radius = radius;
+	model.m_inverseBind = std::move(parsedInverseBind);
+	model.m_sourceMeshes = std::move(sources);
+	PopulateModelSceneHierarchy(model, sceneNodes);
+	return true;
+}
+
+void ModelImporter::PopulateModelSceneHierarchy(Model& model, TVector<GltfImporterUtils::SceneNode>& sourceNodes)
+{
+	model.m_nodes.Clear();
+	model.m_renderInstances.Clear();
+	model.m_bSupportsEditableHierarchy = true;
+	model.m_nodes.Reserve(sourceNodes.Num());
+	for (auto& sourceNode : sourceNodes)
 	{
-		outInverseBind = std::move(parsedInverseBind);
+		Model::Node node{};
+		node.m_name = std::move(sourceNode.m_name);
+		node.m_sourceNodeIndex = sourceNode.m_sourceNodeIndex;
+		node.m_parentIndex = sourceNode.m_parentIndex;
+		node.m_meshIndex = sourceNode.m_meshIndex;
+		node.m_skinIndex = sourceNode.m_skinIndex;
+		node.m_localTransform = sourceNode.m_localTransform;
+		node.m_localMatrix = sourceNode.m_localMatrix;
+		node.m_worldMatrix = sourceNode.m_worldMatrix;
+		node.m_bTransformDecomposable = sourceNode.m_bTransformDecomposable;
+		model.m_bSupportsEditableHierarchy &= node.m_bTransformDecomposable && node.m_skinIndex < 0;
+		model.m_nodes.Add(std::move(node));
 	}
 
-	return bImported;
+	for (size_t nodeIndex = 0; nodeIndex < model.m_nodes.Num(); ++nodeIndex)
+	{
+		const Model::Node& node = model.m_nodes[nodeIndex];
+		if (!model.IsSourceMeshIndexValid(node.m_meshIndex))
+		{
+			continue;
+		}
+
+		const Model::SourceMesh& sourceMesh = model.m_sourceMeshes[static_cast<size_t>(node.m_meshIndex)];
+		for (uint32_t renderMeshIndex : sourceMesh.m_renderMeshIndices)
+		{
+			Model::RenderInstance instance{};
+			instance.m_renderMeshIndex = renderMeshIndex;
+			instance.m_nodeIndex = static_cast<int32_t>(nodeIndex);
+			instance.m_modelMatrix = node.m_skinIndex >= 0 ? glm::mat4(1.0f) : node.m_worldMatrix;
+			model.m_renderInstances.Add(std::move(instance));
+		}
+	}
 }

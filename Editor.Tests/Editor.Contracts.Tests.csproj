@@ -16,6 +16,8 @@
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
+    <PackageReference Include="SkiaSharp" Version="2.88.7" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="2.88.7" Condition="$([MSBuild]::IsOSPlatform('Linux'))" />
     <PackageReference Include="YamlDotNet" Version="15.1.1" />
   </ItemGroup>
 
@@ -91,8 +93,10 @@
     <Compile Include="WorkspaceBuildServiceTests.cs" />
     <Compile Include="WorldChunkPreparationTests.cs" />
     <Compile Include="../Editor/Workspace/WorldChunkGeometry.cs" Link="Workspace/WorldChunkGeometry.cs" />
+    <Compile Include="../Editor/Workspace/WebGpu*.cs" Link="Workspace/%(Filename)%(Extension)" />
     <Compile Include="../Editor/Workspace/WorldChunkPreparationService.cs" Link="Workspace/WorldChunkPreparationService.cs" />
     <Compile Include="GameBuildServiceTests.cs" />
+    <Compile Include="WebGpuBuildTests.cs" />
     <Compile Include="GameBuildNativeTests.cs" />
     <Compile Include="WorkspaceCacheServiceTests.cs" />
     <Compile Include="McpYamlUtilitiesTests.cs" />

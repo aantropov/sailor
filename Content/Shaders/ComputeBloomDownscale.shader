@@ -31,9 +31,7 @@ glslCompute: |
 
   float get_metering_scale()
   {
-      float averageLuminance = texture(
-        u_average_luminance,
-        vec2(0.5f)).x;
+      float averageLuminance = texelFetch(u_average_luminance, ivec2(0), 0).x;
       if (isnan(averageLuminance) ||
           isinf(averageLuminance) ||
           averageLuminance <= 0.0f)

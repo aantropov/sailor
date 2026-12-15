@@ -1,5 +1,4 @@
 #include "ModelImporter.h"
-#include "GltfImporterUtils.h"
 
 #include "AssetRegistry/AssetRegistry.h"
 #include "AssetRegistry/Animation/AnimationAssetInfo.h"
@@ -16,7 +15,6 @@
 #include <string>
 #include <utility>
 
-#include <tiny_gltf.h>
 
 using namespace Sailor;
 
@@ -25,13 +23,14 @@ ModelImporter::ModelImporter(ModelAssetInfoHandler* infoHandler, Tasks::Schedule
 	m_assetRegistry(assetRegistry)
 {
 	SAILOR_PROFILE_FUNCTION();
+	m_source = TUniquePtr<Source>::Make(*this, *infoHandler);
 	m_allocator = ObjectAllocatorPtr::Make(EAllocationPolicy::SharedMemory_MultiThreaded);
-	infoHandler->Subscribe(this);
 }
 
 ModelImporter::~ModelImporter()
 {
-	for (auto& model : m_loadedModels)
+	m_source->Unsubscribe();
+	for (auto& model : m_source->m_loadedModels)
 	{
 		model.m_second.DestroyObject(m_allocator);
 	}
@@ -147,64 +146,22 @@ bool ModelImporter::UpdateGeneratedAssets(ModelAssetInfoPtr assetInfo, bool bWas
 	return bSucceeded;
 }
 
-void ModelImporter::PopulateModelSceneHierarchy(Model& model, TVector<GltfImporterUtils::SceneNode>& sourceNodes)
-{
-	model.m_nodes.Clear();
-	model.m_renderInstances.Clear();
-	model.m_bSupportsEditableHierarchy = true;
-	model.m_nodes.Reserve(sourceNodes.Num());
-	for (auto& sourceNode : sourceNodes)
-	{
-		Model::Node node{};
-		node.m_name = std::move(sourceNode.m_name);
-		node.m_sourceNodeIndex = sourceNode.m_sourceNodeIndex;
-		node.m_parentIndex = sourceNode.m_parentIndex;
-		node.m_meshIndex = sourceNode.m_meshIndex;
-		node.m_skinIndex = sourceNode.m_skinIndex;
-		node.m_localTransform = sourceNode.m_localTransform;
-		node.m_localMatrix = sourceNode.m_localMatrix;
-		node.m_worldMatrix = sourceNode.m_worldMatrix;
-		node.m_bTransformDecomposable = sourceNode.m_bTransformDecomposable;
-		model.m_bSupportsEditableHierarchy &= node.m_bTransformDecomposable && node.m_skinIndex < 0;
-		model.m_nodes.Add(std::move(node));
-	}
-
-	for (size_t nodeIndex = 0; nodeIndex < model.m_nodes.Num(); ++nodeIndex)
-	{
-		const Model::Node& node = model.m_nodes[nodeIndex];
-		if (!model.IsSourceMeshIndexValid(node.m_meshIndex))
-		{
-			continue;
-		}
-
-		const Model::SourceMesh& sourceMesh = model.m_sourceMeshes[static_cast<size_t>(node.m_meshIndex)];
-		for (uint32_t renderMeshIndex : sourceMesh.m_renderMeshIndices)
-		{
-			Model::RenderInstance instance{};
-			instance.m_renderMeshIndex = renderMeshIndex;
-			instance.m_nodeIndex = static_cast<int32_t>(nodeIndex);
-			instance.m_modelMatrix = node.m_skinIndex >= 0 ? glm::mat4(1.0f) : node.m_worldMatrix;
-			model.m_renderInstances.Add(std::move(instance));
-		}
-	}
-}
-
 Tasks::TaskPtr<ModelPtr> ModelImporter::LoadModel(FileId uid, ModelPtr& outModel)
 {
 	SAILOR_PROFILE_FUNCTION();
 	ModelAssetInfoPtr pAssetInfo = m_assetRegistry->GetAssetInfoPtr<ModelAssetInfoPtr>(uid);
 
 	// Check promises first
-	auto& promise = m_promises.At_Lock(uid, nullptr);
-	auto& loadedModel = m_loadedModels.At_Lock(uid, ModelPtr());
+	auto& promise = m_source->m_promises.At_Lock(uid, nullptr);
+	auto& loadedModel = m_source->m_loadedModels.At_Lock(uid, ModelPtr());
 
 	if (promise && !promise->IsFinished())
 	{
 		// Loading tasks may still be writing the model, including its CPU meshes.
 		outModel = loadedModel;
 		auto result = promise;
-		m_loadedModels.Unlock(uid);
-		m_promises.Unlock(uid);
+		m_source->m_loadedModels.Unlock(uid);
+		m_source->m_promises.Unlock(uid);
 		return result;
 	}
 	if (promise && !promise->GetResult())
@@ -227,8 +184,8 @@ Tasks::TaskPtr<ModelPtr> ModelImporter::LoadModel(FileId uid, ModelPtr& outModel
 			outModel = loadedModel;
 			auto res = promise ? promise : Tasks::TaskPtr<ModelPtr>::Make(outModel);
 
-			m_loadedModels.Unlock(uid);
-			m_promises.Unlock(uid);
+			m_source->m_loadedModels.Unlock(uid);
+			m_source->m_promises.Unlock(uid);
 
 			return res;
 		}
@@ -247,15 +204,15 @@ Tasks::TaskPtr<ModelPtr> ModelImporter::LoadModel(FileId uid, ModelPtr& outModel
 		promise->Run();
 		auto result = promise;
 
-		m_loadedModels.Unlock(uid);
-		m_promises.Unlock(uid);
+		m_source->m_loadedModels.Unlock(uid);
+		m_source->m_promises.Unlock(uid);
 
 		return result;
 	}
 
 	outModel = nullptr;
-	m_loadedModels.Unlock(uid);
-	m_promises.Unlock(uid);
+	m_source->m_loadedModels.Unlock(uid);
+	m_source->m_promises.Unlock(uid);
 
 	return Tasks::TaskPtr<ModelPtr>();
 }
@@ -306,16 +263,8 @@ Tasks::TaskPtr<ModelPtr> ModelImporter::CreateModelTask(ModelPtr pModel, ModelAs
 		]() mutable
 		{
 			TSharedPtr<Data> pData = TSharedPtr<Data>::Make();
-			tinygltf::Model gltfModel;
-			pData->m_bIsImported = ImportModel(sourcePath,
-				unitScale,
-				batchByMaterial,
-				flipTexcoordY,
-				pData->m_parsedMeshes,
-				pModel->m_boundsAabb,
-				pModel->m_boundsSphere,
-				pModel->m_inverseBind,
-				&gltfModel);
+			pData->m_bIsImported = ImportGeometry(sourcePath, unitScale, batchByMaterial, flipTexcoordY,
+				*pModel, pData->m_parsedMeshes);
 			if (!pData->m_bIsImported)
 			{
 				return pData;
@@ -325,47 +274,21 @@ Tasks::TaskPtr<ModelPtr> ModelImporter::CreateModelTask(ModelPtr pModel, ModelAs
 			{
 				ModelLodGeneration::Prepare(*pAssetInfo, pData->m_parsedMeshes);
 			}
-			TVector<GltfImporterUtils::SceneNode> sceneNodes;
-			pData->m_bIsImported = GltfImporterUtils::CollectSceneNodes(
-				gltfModel, unitScale, sceneNodes);
-			if (!pData->m_bIsImported)
-			{
-				return pData;
-			}
-
 #if defined(SAILOR_MODEL_IMPORT_TEST_HOOKS)
 			if (m_beforeCpuPreparationForTests)
 			{
 				m_beforeCpuPreparationForTests();
 			}
 #endif
-			pModel->m_sourceMeshes.Resize(gltfModel.meshes.size());
-			for (size_t meshIndex = 0; meshIndex < gltfModel.meshes.size(); ++meshIndex)
-			{
-				const auto& name = gltfModel.meshes[meshIndex].name;
-				pModel->m_sourceMeshes[meshIndex].m_name = name.empty() ? "Mesh_" + std::to_string(meshIndex) : name;
-			}
 			if (bKeepCpuBuffers || bGenerateBLAS)
 			{
 				pModel->m_cpuMeshes.Reserve(pData->m_parsedMeshes.Num());
-			}
-
-			uint32_t renderMeshIndex = 0;
-			for (const auto& mesh : pData->m_parsedMeshes)
-			{
-				if (!mesh.HasGeometry())
+				for (const auto& mesh : pData->m_parsedMeshes)
 				{
-					continue;
-				}
-				if (mesh.sourceMeshIndex >= 0 && static_cast<size_t>(mesh.sourceMeshIndex) < pModel->m_sourceMeshes.Num())
-				{
-					auto& sourceMesh = pModel->m_sourceMeshes[static_cast<size_t>(mesh.sourceMeshIndex)];
-					sourceMesh.m_renderMeshIndices.Add(renderMeshIndex);
-					sourceMesh.m_bounds.Extend(mesh.bounds);
-				}
-				++renderMeshIndex;
-				if (bKeepCpuBuffers || bGenerateBLAS)
-				{
+					if (!mesh.HasGeometry())
+					{
+						continue;
+					}
 					Model::MeshCpuData cpuMesh{};
 					cpuMesh.m_vertices = mesh.outVertices;
 					cpuMesh.m_indices = mesh.outIndices;
@@ -374,7 +297,6 @@ Tasks::TaskPtr<ModelPtr> ModelImporter::CreateModelTask(ModelPtr pModel, ModelAs
 					pModel->m_cpuMeshes.Add(std::move(cpuMesh));
 				}
 			}
-			PopulateModelSceneHierarchy(*pModel, sceneNodes);
 			pModel->ProceedCpuMeshes(bGenerateBLAS, bKeepCpuBuffers);
 			return pData;
 		});
@@ -424,7 +346,11 @@ Tasks::TaskPtr<ModelPtr> ModelImporter::CreateModelTask(ModelPtr pModel, ModelAs
 								lodMesh->m_bounds = pMesh->m_bounds;
 								lodMesh->m_materialIndex = pMesh->m_materialIndex;
 								lodMesh->m_bakedVolumeScale = pMesh->m_bakedVolumeScale;
-								if (lodGeometry.m_indices.IsEmpty())
+								if (lodGeometry.m_bHidden)
+								{
+									lodMesh->m_indexCount = 0;
+								}
+								else if (lodGeometry.m_indices.IsEmpty())
 								{
 									const auto& previous = pMesh->m_lods.IsEmpty() ? pMesh : *pMesh->m_lods.Last();
 									lodMesh->m_indexCount = previous->m_indexCount;
@@ -468,95 +394,25 @@ Tasks::TaskPtr<ModelPtr> ModelImporter::CreateModelTask(ModelPtr pModel, ModelAs
 			->ToTaskWithResult();
 }
 
-bool ModelImporter::LoadModel_Immediate(FileId uid, ModelPtr& outModel)
-{
-	SAILOR_PROFILE_FUNCTION();
-
-	auto task = LoadModel(uid, outModel);
-	if (!task)
-	{
-		outModel = nullptr;
-		return false;
-	}
-
-	task->Wait();
-	outModel = task->GetResult();
-	return outModel && outModel->IsStructurallyReady();
-}
-
-Tasks::TaskPtr<bool> ModelImporter::LoadDefaultMaterials(FileId uid, TVector<MaterialPtr>& outMaterials)
-{
-	outMaterials.Clear();
-
-	if (ModelAssetInfoPtr modelInfo = m_assetRegistry->GetAssetInfoPtr<ModelAssetInfoPtr>(uid))
-	{
-		Tasks::TaskPtr<bool> loadingFinished =
-			Tasks::CreateTask<bool>("Load Default Materials"_h, []() { return true; });
-		const TVector<FileId>& defaultMaterials = modelInfo->GetDefaultMaterials();
-		outMaterials.Resize(defaultMaterials.Num());
-
-		for (size_t materialIndex = 0; materialIndex < defaultMaterials.Num(); ++materialIndex)
-		{
-			MaterialPtr material;
-			Tasks::ITaskPtr loadMaterial;
-			const FileId& materialFileId = defaultMaterials[materialIndex];
-			if (materialFileId &&
-				(loadMaterial = App::GetSubmodule<MaterialImporter>()->LoadMaterial(materialFileId, material)))
-			{
-				if (material)
-				{
-					// Preserve the glTF material slot even if an adjacent generated
-					// material is temporarily unavailable. RHIMesh::m_materialIndex
-					// refers to this original slot and must never address a compacted
-					// list.
-					outMaterials[materialIndex] = material;
-					// TODO: Add hot reloading dependency
-					loadingFinished->Join(loadMaterial);
-				}
-			}
-		}
-
-		m_scheduler->Run(loadingFinished);
-		return loadingFinished;
-	}
-
-	return Tasks::TaskPtr<bool>::Make(false);
-}
-
-bool ModelImporter::LoadAsset(FileId uid, TObjectPtr<Object>& out, bool bImmediate)
-{
-	ModelPtr outModel;
-	if (bImmediate)
-	{
-		bool bRes = LoadModel_Immediate(uid, outModel);
-		out = outModel;
-		return bRes;
-	}
-
-	auto task = LoadModel(uid, outModel);
-	out = outModel;
-	return static_cast<bool>(task);
-}
-
 void ModelImporter::CollectGarbage()
 {
-	m_promises.LockAll();
-	auto ids = m_promises.GetKeys();
-	m_promises.UnlockAll();
+	m_source->m_promises.LockAll();
+	auto ids = m_source->m_promises.GetKeys();
+	m_source->m_promises.UnlockAll();
 
 	for (const auto& id : ids)
 	{
-		auto& promise = m_promises.At_Lock(id);
+		auto& promise = m_source->m_promises.At_Lock(id);
 		if (!promise || promise->IsFinished())
 		{
 			if (promise && !promise->GetResult())
 			{
-				m_loadedModels.Remove(id);
+				m_source->m_loadedModels.Remove(id);
 			}
 			// Read and removal share the stripe, so a retry cannot replace this attempt in between.
-			m_promises.ForcelyRemove(id);
+			m_source->m_promises.ForcelyRemove(id);
 		}
-		m_promises.Unlock(id);
+		m_source->m_promises.Unlock(id);
 	}
 	CollectPendingUnloads();
 }
@@ -566,19 +422,19 @@ bool ModelImporter::TryUnloadAsset(FileId uid, bool bForce)
 	if (bForce)
 	{
 		Tasks::TaskPtr<ModelPtr> task;
-		if (m_promises.TryGet(uid, task) && task)
+		if (m_source->m_promises.TryGet(uid, task) && task)
 		{
 			task->Wait();
 		}
 		ModelPtr model;
-		if (m_loadedModels.TryGet(uid, model) && model && model->IsStructurallyReady() &&
+		if (m_source->m_loadedModels.TryGet(uid, model) && model && model->IsStructurallyReady() &&
 			!model->IsReady() && !model->HasGpuInitializationFailed())
 		{
 			RHI::Renderer::GetDriver()->WaitIdle();
 		}
 	}
 	ModelPtr retired;
-	return TryUnloadCachedAsset(uid, bForce, m_promises, m_loadedModels,
+	return TryUnloadCachedAsset(uid, bForce, m_source->m_promises, m_source->m_loadedModels,
 		[](const ModelPtr& model)
 		{
 			return model.GetNumRetainedReferences() == 1 &&

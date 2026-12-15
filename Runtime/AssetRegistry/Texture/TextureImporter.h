@@ -29,7 +29,7 @@ namespace Sailor
 		struct Controller;
 	}
 
-	class TextureImporter final : public TSubmodule<TextureImporter>, public IAssetInfoHandlerListener, public IUnloadableAssetFactory
+	class TextureImporter final : public TSubmodule<TextureImporter>, public IUnloadableAssetFactory
 	{
 	public:
 		struct TextureSamplerSlotSnapshot
@@ -56,6 +56,7 @@ namespace Sailor
 		}
 
 		using ByteCode = TVector<uint8_t>;
+		SAILOR_API static bool ReadEmbeddedImage(const std::string& path, int32_t index, ByteCode& bytes, std::string& diagnostic);
 
 		struct CpuDecodeRequest
 		{
@@ -66,6 +67,7 @@ namespace Sailor
 			bool m_bGenerateMips = false;
 			TMap<std::string, FileRevision> m_sourceRevisions;
 
+			SAILOR_API bool IsCurrent() const;
 			bool operator==(const CpuDecodeRequest&) const = default;
 		};
 
@@ -85,8 +87,8 @@ namespace Sailor
 		SAILOR_API TextureImporter(TextureAssetInfoHandler* infoHandler);
 		SAILOR_API virtual ~TextureImporter() override;
 
-		SAILOR_API virtual void OnImportAsset(AssetInfoPtr assetInfo) override;
-		SAILOR_API virtual void OnUpdateAssetInfo(AssetInfoPtr assetInfo, bool bWasExpired) override;
+		SAILOR_API void OnImportAsset(AssetInfoPtr assetInfo);
+		SAILOR_API void OnUpdateAssetInfo(AssetInfoPtr assetInfo, bool bWasExpired);
 
 		SAILOR_API bool LoadAsset(FileId uid, TObjectPtr<Object>& out, bool bImmediate = true) override;
 		SAILOR_API bool LoadTexture_Immediate(FileId uid, TexturePtr& outTexture);
@@ -110,8 +112,9 @@ namespace Sailor
 		SAILOR_API Tasks::TaskPtr<TVector<CpuTextureSnapshot>> CaptureCpuTextures(const TVector<TexturePtr>& textures);
 		SAILOR_API virtual void CollectGarbage() override;
 
-		// CPU registry on Apple; render passes bind dense sets from its snapshots instead.
+		// Metal and WebGPU bind local subsets of the global sampler table.
 		SAILOR_API RHI::RHIShaderBindingSetPtr GetTextureSamplersBindingSet() { return m_textureSamplersBindings; }
+		SAILOR_API TextureSamplerSlotSnapshot GetTextureSamplerSnapshot(FileId uid);
 		SAILOR_API TextureSamplersSnapshot GetTextureSamplersSnapshot(const TVector<uint32_t>& requestedIndices) const;
 		SAILOR_API uint64_t CalculateTextureSamplersRevision(
 			const TVector<uint32_t>& requestedIndices) const;
@@ -125,9 +128,7 @@ namespace Sailor
 		// Bindless texture bindings
 		std::atomic<size_t> m_textureSamplersCurrentIndex = 0;
 		RHI::RHIShaderBindingSetPtr m_textureSamplersBindings{};
-		TConcurrentMap<FileId, size_t> m_textureSamplersIndices{};
 		TVector<uint64_t> m_textureSamplerSlotRevisions{};
-		mutable SpinLock m_textureSamplersLock;
 
 		struct TextureEntry
 		{
@@ -138,7 +139,6 @@ namespace Sailor
 			bool m_bPinned = false;
 			bool operator==(const TextureEntry&) const = default;
 		};
-		TConcurrentMap<FileId, TextureEntry> m_textures;
 
 		struct CpuTextureEntry
 		{
@@ -147,7 +147,6 @@ namespace Sailor
 			Tasks::TaskPtr<CpuTextureSnapshot> m_load;
 			bool operator==(const CpuTextureEntry&) const = default;
 		};
-		TConcurrentMap<FileId, CpuTextureEntry> m_cpuTextures;
 
 		Memory::ObjectAllocatorPtr m_allocator;
 		TUniquePtr<TextureStreaming::Controller> m_streaming;
@@ -155,23 +154,35 @@ namespace Sailor
 		void ProcessStreaming();
 
 		using DecodeTextureFunction = bool (*)(const CpuDecodeRequest&, ByteCode&, int32_t&, int32_t&, uint32_t&);
-		DecodeTextureFunction m_decodeTexture = &DecodeTextureCpu;
 
+		struct Source final : TAssetSource<TextureImporter>
+		{
+			using TAssetSource<TextureImporter>::TAssetSource;
+
+			TConcurrentMap<FileId, size_t> m_textureSamplersIndices{};
+			mutable SpinLock m_textureSamplersLock;
+			TConcurrentMap<FileId, CpuTextureEntry> m_cpuTextures;
+			TConcurrentMap<FileId, TextureEntry> m_textures;
+			DecodeTextureFunction m_decodeTexture = &DecodeTextureCpu;
+		};
+		TUniquePtr<Source> m_source;
 		Tasks::TaskPtr<TexturePtr> CreateTextureTask(TexturePtr texture, const TextureAssetInfo& assetInfo,
 			bool bCpuOnly, bool bHotReload, const Tasks::ITaskPtr& previous, bool bMaterial = false);
 
 		Tasks::TaskPtr<TexturePtr> CreateRenderTextureTask(TexturePtr texture, const TextureAssetInfo& assetInfo,
 			bool bCpuOnly, bool bHotReload, const Tasks::ITaskPtr& previous);
 
+		void InitializeTextureSamplers();
 		bool RegisterTextureSamplerBinding(RHI::RHITexturePtr texture, size_t& outIndex);
 		uint64_t ReadTextureSamplers(const uint32_t* indices, TextureSamplerSlotSnapshot* slots, size_t count) const;
 		bool UpdateTextureSamplerBinding(RHI::RHITexturePtr texture, uint32_t index);
 		bool UpdateTextureSamplerBindingLocked(RHI::RHITexturePtr texture, uint32_t index);
 		SAILOR_API bool IsTextureLoaded(FileId uid) const;
-		SAILOR_API static bool ImportTexture(FileId uid, ByteCode& decodedData, int32_t& width, int32_t& height, uint32_t& mipLevels);
+		static CpuDecodeRequest DescribeCpuTexture(const TextureAssetInfo& assetInfo);
 		static bool ImportTexture(const CpuDecodeRequest& request, ByteCode& decodedData,
 			int32_t& width, int32_t& height, uint32_t& mipLevels);
 
+		friend class AssetRegistry;
 		friend class Texture;
 		friend class TextureImporterTestAccess;
 	};

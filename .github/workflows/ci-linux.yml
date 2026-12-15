@@ -65,6 +65,11 @@ jobs:
         run: cmake --build build-linux --parallel 2
       - name: Run native tests
         run: ctest --test-dir build-linux --output-on-failure
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Test WebGPU player logic
+        run: node --test Tests/Fixtures/WebGPU/Runtime.mjs
       - name: Package standalone runtime
         run: python3 package_linux.py --output "$RUNNER_TEMP/Sailor-Linux"
       - uses: actions/setup-dotnet@v4

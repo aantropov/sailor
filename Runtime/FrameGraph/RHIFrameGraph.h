@@ -13,6 +13,7 @@ using namespace Sailor::Framegraph;
 
 namespace Sailor
 {
+	class FrameGraphAsset;
 	class FrameGraphImporter;
 	class FrameGraphImporterTestAccess;
 }
@@ -28,16 +29,27 @@ namespace Sailor::RHI
 		const uint32_t MaxRecordedCommands = 350;
 		const uint32_t MaxGpuCost = 650;
 
-		SAILOR_API RHIFrameGraph() = default;
+		SAILOR_API RHIFrameGraph();
 		SAILOR_API virtual ~RHIFrameGraph() = default;
 
+		// The importer supplies resident samplers before building the graph.
+		SAILOR_API bool Build(const FrameGraphAsset& asset);
+		SAILOR_API bool UsesMsaa() const;
 		SAILOR_API FrameGraphNodePtr GetGraphNode(StringHash tag);
 		SAILOR_API TVector<FrameGraphNodePtr>& GetGraph() { return m_graph; }
 		SAILOR_API const TVector<FrameGraphNodePtr>& GetGraph() const { return m_graph; }
 		SAILOR_API bool HasPresentationIntent() const;
+		bool AreLocalShadowsEnabled() const { return m_bLocalShadowsEnabled; }
 
 		SAILOR_API void SetSampler(StringHash name, RHI::RHITexturePtr sampler);
 		SAILOR_API void SetRenderTarget(StringHash name, RHI::RHIRenderTargetPtr sampler);
+		void BindCameraOutput(const RHIRenderTargetPtr& output)
+		{
+			if (m_bUsesCameraOutput)
+			{
+				SetRenderTarget("BackBuffer"_h, output);
+			}
+		}
 		SAILOR_API void SetSurface(StringHash name, RHI::RHISurfacePtr surface);
 
 		SAILOR_API RHI::RHIResourcePtr GetResource(StringHash name) const;
@@ -48,6 +60,7 @@ namespace Sailor::RHI
 		SAILOR_API glm::ivec2 GetSceneRenderExtent();
 
 		// Full material shaders may also run in a depth-only or light-space pass.
+		void BindEnvironmentSamplers(RHIShaderBindingSetPtr& bindings, const RHISceneViewSnapshot& snapshot) const;
 		SAILOR_API bool BindDisabledContactShadows(RHIShaderBindingSetPtr& bindings);
 
 		// Linear depth is valid only for the depth attachment and view that produced it.
@@ -79,6 +92,7 @@ namespace Sailor::RHI
 		SAILOR_API RHIGlobalIlluminationRenderStats
 			GetGlobalIlluminationRenderStats() const;
 
+		SAILOR_API void SetCameraOutputExtent(Settings::GraphicsExtent output) { m_cameraOutputExtent = output; }
 		SAILOR_API void SetCameraQuality(Settings::EGraphicsQuality quality, const Settings::GraphicsQualityProfile& profile)
 		{
 			m_cameraQuality = quality;
@@ -141,6 +155,8 @@ namespace Sailor::RHI
 
 		RHI::RHIMeshPtr m_postEffectPlane;
 
+		bool m_bUsesCameraOutput = false;
+		bool m_bLocalShadowsEnabled = true;
 		Settings::GraphicsExtent m_cameraOutputExtent{0u, 0u};
 		Settings::EGraphicsQuality m_cameraQuality = Settings::EGraphicsQuality::Medium;
 		Settings::GraphicsQualityProfile m_cameraQualityProfile{};

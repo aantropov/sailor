@@ -138,6 +138,7 @@ void AnimationECS::SetAnimation(size_t componentIndex, const TObjectPtr<Animatio
 	auto& data = GetComponentData(componentIndex);
 	const uint32_t previousBonesCount = data.GetBonesCount();
 	data.GetAnimation() = animation;
+	data.m_nextPose = 0.0f;
 	data.m_animationRevision = animation ? animation->m_revision : 0;
 	const bool bControllerActive = data.m_controllerInstance.IsValid() &&
 		data.m_animationSet && (data.m_controllerAnimations.ContainsIf(
@@ -319,6 +320,7 @@ void AnimationECS::Tick(float deltaTime)
 			(data.m_animationSet && data.m_animationSetRevision != data.m_animationSet->GetRevision()) ||
 			bAnimationChanged)
 		{
+			data.m_nextPose = 0.0f;
 			RefreshController(componentIndex, false);
 		}
 		FinishControllerRefresh(componentIndex);
@@ -371,6 +373,12 @@ void AnimationECS::Tick(float deltaTime)
 			continue;
 		}
 
+		ModelPtr model;
+		if (auto mesh = owner->GetComponent<MeshRendererComponent>()) model = mesh->GetModel();
+		if (model && !model->IsReady()) model.Clear();
+		const Model* poseModel = model ? model.GetRawPtr() : nullptr;
+		const uint64_t modelRevision = model ? model->GetSkeletonRevision() : 0;
+
 		bool bPoseChanged = false;
 		// Keep the completed pose while importer tasks prepare the next clip set.
 		if (!data.m_bIsControllerRefreshPending || data.m_currentMatrices.IsEmpty())
@@ -411,6 +419,23 @@ void AnimationECS::Tick(float deltaTime)
 			{
 				source = data.m_animation;
 				AdvanceAnimationFrame(data, *source, deltaTime);
+				// Never defer an initial pose, a final frame or a skeleton rebind.
+				if (data.m_poseInterval > 0.f && data.m_bIsPlaying &&
+					data.m_gpuOffset != AnimatorComponentData::InvalidGpuOffset &&
+					poseModel == data.m_poseModel && modelRevision == data.m_poseModelRevision &&
+					data.m_nextPose <= data.m_poseInterval)
+				{
+					data.m_nextPose -= deltaTime;
+					if (data.m_nextPose > 0.f)
+					{
+						continue;
+					}
+					data.m_nextPose = (std::max)(0.f, data.m_nextPose + data.m_poseInterval);
+				}
+				else
+				{
+					data.m_nextPose = data.m_poseInterval;
+				}
 				sourceTime = data.m_currentFrame / source->m_fps;
 			}
 
@@ -484,11 +509,6 @@ void AnimationECS::Tick(float deltaTime)
 			}
 		}
 
-		ModelPtr model;
-		if (auto mesh = owner->GetComponent<MeshRendererComponent>()) model = mesh->GetModel();
-		if (model && !model->IsReady()) model.Clear();
-		const Model* poseModel = model ? model.GetRawPtr() : nullptr;
-		const uint64_t modelRevision = model ? model->GetSkeletonRevision() : 0;
 		const bool bSkinningChanged = bPoseChanged || poseModel != data.m_poseModel ||
 			modelRevision != data.m_poseModelRevision;
 		if (bSkinningChanged)

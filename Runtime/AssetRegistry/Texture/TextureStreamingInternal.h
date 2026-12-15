@@ -19,8 +19,18 @@ namespace Sailor::TextureStreaming
 
 	struct Controller
 	{
+		static TUniquePtr<Controller> Create();
 		uint64_t ChooseMips();
 		void PrepareUploads();
+		uint64_t UploadReservation(const State& texture, uint32_t mip, uint64_t available) const;
+
+		void RecordReplacement(uint32_t previous, uint32_t mip)
+		{
+			if (previous != NoMip && previous != mip)
+			{
+				mip < previous ? ++m_stats.m_promotions : ++m_stats.m_demotions;
+			}
+		}
 
 		Stats m_stats;
 		std::atomic<uint32_t> m_previewSize{ PreviewSize };

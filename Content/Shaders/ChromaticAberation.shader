@@ -3,6 +3,7 @@ colorAttachments :
 - B8G8R8A8_SRGB
 
 includes :
+- "Shaders/Constants.glsl"
 - "Shaders/Formats.glsl"
 
 glslCommon: |

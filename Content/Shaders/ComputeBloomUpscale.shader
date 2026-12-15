@@ -5,7 +5,14 @@ glslCompute: |
   // The code below taken from the next source: https://github.com/Shot511/RapidGL#bloom
   
   layout(set = 0, binding = 0, rgba16f) uniform readonly image2D u_input_texture;
+  #ifdef SAILOR_WEBGPU
+  // Read and write separate views when reconstructing an HDR mip on WebGPU.
+  layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D u_output_image;
+  layout(set = 0, binding = 4, rgba16f) uniform readonly image2D u_current_image;
+  #else
   layout(set = 0, binding = 1, rgba16f) uniform image2D u_output_image;
+  #define u_current_image u_output_image
+  #endif
   layout(set = 0, binding = 2) uniform sampler2D u_dirt_texture;
   layout(set = 0, binding = 3) uniform sampler2D u_average_luminance;
   
@@ -37,9 +44,7 @@ glslCompute: |
 
   float get_inverse_metering_scale()
   {
-      float averageLuminance = texture(
-        u_average_luminance,
-        vec2(0.5f)).x;
+      float averageLuminance = texelFetch(u_average_luminance, ivec2(0), 0).x;
       if (isnan(averageLuminance) ||
           isinf(averageLuminance) ||
           averageLuminance <= 0.0f)
@@ -143,7 +148,7 @@ glslCompute: |
         : clamp(PushConstants.u_scatter, 0.0f, 1.0f);
   
       vec4 out_pixel = sanitize_hdr(
-        imageLoad(u_output_image, pixel_coords));
+        imageLoad(u_current_image, pixel_coords));
       out_pixel += bloom * reconstructionWeight;
   
       if (isFinalComposite)

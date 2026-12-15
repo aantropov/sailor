@@ -2,9 +2,24 @@
 #include "ECS/ECS.h"
 #include "Physics/PhysicsTypes.h"
 
+namespace JPH
+{
+	class PhysicsSystem;
+}
+
 namespace Sailor::Physics
 {
 	class PhysicsWorld;
+
+	// Borrowed for the lifetime of the registration. Called on the simulation
+	// thread outside Jolt's update, with the owning world waiting for the step.
+	class IStepListener
+	{
+	public:
+		virtual ~IStepListener() = default;
+		virtual void BeforePhysicsStep(float deltaTime) = 0;
+		virtual void AfterPhysicsStep(float deltaTime) = 0;
+	};
 }
 
 namespace Sailor
@@ -80,6 +95,11 @@ namespace Sailor
 		bool SetExternalBodyTransform(uint32_t bodyId, const glm::vec3& position, const glm::quat& rotation);
 		void DestroyExternalBody(uint32_t bodyId);
 
+		// Native constraints and bodies share the ECS world and its fixed step.
+		JPH::PhysicsSystem* GetJoltSystem();
+		bool AddStepListener(Physics::IStepListener& listener);
+		void RemoveStepListener(Physics::IStepListener& listener);
+		float GetInterpolationAlpha() const;
 		void SetFixedDeltaTime(float value);
 		float GetFixedDeltaTime() const { return m_fixedDeltaTime; }
 		void SetMaxSubSteps(uint32_t value);
@@ -102,6 +122,7 @@ namespace Sailor
 
 		TUniquePtr<Physics::PhysicsWorld> m_physicsWorld{};
 		Tasks::Scheduler* m_scheduler = nullptr;
+		TVector<Physics::IStepListener*> m_stepListeners;
 		float m_accumulator = 0.0f;
 		float m_fixedDeltaTime = 1.0f / 60.0f;
 		uint32_t m_maxSubSteps = 4;

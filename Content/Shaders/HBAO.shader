@@ -94,7 +94,7 @@ glslFragment: |
 
   vec3 GetViewSpacePos(vec2 uv)
   {
-    float depth = texture(depthSampler, uv).r;
+    float depth = textureLod(depthSampler, uv, 0.0).r;
     vec2 projectionUv = FramebufferUvToSceneProjectionUv(uv);
     return ScreenSpaceToViewSpace(projectionUv, depth, frame.invProjection).xyz;
   }
@@ -108,11 +108,11 @@ glslFragment: |
     vec2 uvDown     = uv + vec2(0.0,  -1.0) * invDepthPixelSize.xy;
     vec2 uvUp       = uv + vec2(0.0,  1.0 ) * invDepthPixelSize.xy;
 
-    float depth      = texture(depthSampler, uv).r;
-    float depthLeft  = texture(depthSampler, uvLeft).r;
-    float depthRight = texture(depthSampler, uvRight).r;
-    float depthDown  = texture(depthSampler, uvDown).r;
-    float depthUp    = texture(depthSampler, uvUp).r;
+    float depth      = textureLod(depthSampler, uv, 0.0).r;
+    float depthLeft  = textureLod(depthSampler, uvLeft, 0.0).r;
+    float depthRight = textureLod(depthSampler, uvRight, 0.0).r;
+    float depthDown  = textureLod(depthSampler, uvDown, 0.0).r;
+    float depthUp    = textureLod(depthSampler, uvUp, 0.0).r;
 
     float depthDdx = TakeSmallerAbsDelta(depthLeft, depth, depthRight);
     float depthDdy = TakeSmallerAbsDelta(depthDown, depth, depthUp);
@@ -215,7 +215,7 @@ glslFragment: |
 
   void main()
   {
-    const float depth = texture(depthSampler, fragTexcoord).r;
+    const float depth = textureLod(depthSampler, fragTexcoord, 0.0).r;
     if(depth <= 0.000001f)
     {
         outColor = vec4(1.0f);
@@ -232,7 +232,7 @@ glslFragment: |
     viewSpacePosition += viewSpaceNormal * data.normalBias;
     
     vec2 noiseUv = fragTexcoord * depthTextureSize / max(noiseTextureSize, vec2(1.0f));
-    vec3 noise = texture(noiseSampler, noiseUv).xyz;
+    vec3 noise = textureLod(noiseSampler, noiseUv, 0.0).xyz;
     vec2 noiseOffset = (noise.xy * 2.0 - 1.0) / 4.0;
 
     float viewDepth = max(abs(viewSpacePosition.z), frame.cameraZNearZFar.x);

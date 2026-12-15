@@ -858,3 +858,19 @@ bool GltfImporterUtils::LoadModel(const std::string& assetFilepath,
 
 	return true;
 }
+
+bool Sailor::GltfImporterUtils::DecodeResourceUri(const std::string& uri, std::string& out)
+{
+	if (!uri.starts_with("data:"))
+	{
+		return tinygltf::URIDecode(uri, &out, nullptr);
+	}
+	tinygltf::Buffer buffer;
+	std::string mimeType;
+	if (!tinygltf::DecodeDataURI(&buffer.data, mimeType, uri, 0, false))
+	{
+		return false;
+	}
+	out.assign(reinterpret_cast<const char*>(buffer.data.data()), buffer.data.size());
+	return true;
+}

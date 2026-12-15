@@ -3,8 +3,10 @@
 #include "Types.h"
 #include "Engine/Types.h"
 #include "Containers/Map.h"
+#if defined(SAILOR_BUILD_WITH_VULKAN)
 #include "GraphicsDriver/Vulkan/VulkanApi.h"
 #include "GraphicsDriver/Vulkan/VulkanPipeline.h"
+#endif
 #include <array>
 #include <atomic>
 

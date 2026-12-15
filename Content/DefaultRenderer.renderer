@@ -64,7 +64,7 @@ renderTargets:
   bIsCompatibleWithComputeShaders: true
 
 - name: EditorOutput
-  format: B8G8R8A8_UNORM
+  format: B8G8R8A8_SRGB
   width: ViewportWidth
   height: ViewportHeight
   bIsSurface: false
@@ -402,6 +402,20 @@ frame:
   - sceneDepth: LinearDepth
 
 ############################
+- name: TAA
+  string:
+  - shader: Shaders/TAA.shader
+  float:
+  - data.historyWeight: 0.9
+  - data.varianceGamma: 1.25
+  renderTargets:
+  - color: TAAResult
+  - colorSampler: Main
+  - depthSampler: LinearDepth
+  - motionSampler: MotionVectors
+  - historySampler: TAAHistory
+  - historyDepthSampler: TAAHistoryDepth
+
 - name: MotionBlur
 ############################
   string:
@@ -415,7 +429,7 @@ frame:
   - color: Secondary
   - depthSampler: DepthBuffer
   - motionSampler: MotionVectors
-  - colorSampler: Main
+  - colorSampler: TAAResult
 
 ############################
 - name: Blit

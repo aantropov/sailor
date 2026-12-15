@@ -1,9 +1,10 @@
 #pragma once
 #include "Types.h"
 #include "Memory/RefPtr.hpp"
+#if defined(SAILOR_BUILD_WITH_VULKAN)
 #include "GraphicsDriver/Vulkan/VulkanFence.h"
-
 using namespace GraphicsDriver::Vulkan;
+#endif
 
 namespace Sailor::GraphicsDriver::Vulkan { class VulkanGraphicsDriver; }
 
@@ -47,6 +48,8 @@ namespace Sailor::RHI
 		SAILOR_API bool IsFinished() const;
 		bool HasFailed() const { return m_status.load(std::memory_order_acquire) == EFenceStatus::Failed; }
 		SAILOR_API void MarkSubmissionFailed();
+		SAILOR_API void MarkSubmissionFinished();
+		SAILOR_API bool ReleaseIfComplete();
 
 	protected:
 		friend class Sailor::GraphicsDriver::Vulkan::VulkanGraphicsDriver;

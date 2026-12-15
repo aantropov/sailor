@@ -11,6 +11,8 @@ namespace Sailor
 		SAILOR_REFLECTABLE(ReflectionProbeComponent)
 
 	public:
+		SAILOR_API static void CollectDependencies(const YAML::Node& props, WorldDependencies& out);
+
 		SAILOR_API void Initialize() override;
 		SAILOR_API void EndPlay() override;
 		SAILOR_API void OnGizmo() override;

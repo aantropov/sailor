@@ -1,5 +1,10 @@
 #include "Physics/PhysicsWorld.h"
+#if defined(SAILOR_WEBGPU)
+#include <Jolt/Jolt.h>
+#include <Jolt/Core/JobSystemSingleThreaded.h>
+#else
 #include "Physics/JoltJobSystem.h"
+#endif
 #include "Core/LogMacros.h"
 #include "Math/Math.h"
 #include "Sailor.h"
@@ -17,6 +22,7 @@
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
+#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/Collision/CastResult.h>
@@ -24,19 +30,13 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
-#if __has_include(<concurrent_queue.h>)
-#include <concurrent_queue.h>
-#elif __has_include(<tbb/concurrent_queue.h>)
-#include <tbb/concurrent_queue.h>
-namespace concurrency = tbb;
-#endif
+#include "Containers/DispatchQueue.h"
 
 using namespace Sailor;
 
 namespace
 {
-	constexpr JPH::ObjectLayer c_nonMovingLayerBase = 0;
-	constexpr JPH::ObjectLayer c_movingLayerBase = 16;
+	constexpr auto c_movingLayerBase = Physics::MakeObjectLayer(Physics::ERigidBodyMotionType::Dynamic, 0);
 	constexpr uint8_t c_numCollisionLayers = 16;
 	constexpr float c_minShapeExtent = 0.001f;
 
@@ -90,17 +90,6 @@ namespace
 			value.GetX(),
 			value.GetY(),
 			value.GetZ()));
-	}
-
-	JPH::ObjectLayer MakeObjectLayer(
-		Physics::ERigidBodyMotionType motionType,
-		uint8_t collisionLayer)
-	{
-		const JPH::ObjectLayer localLayer =
-			static_cast<JPH::ObjectLayer>(collisionLayer & 0x0f);
-		return motionType == Physics::ERigidBodyMotionType::Static
-			? c_nonMovingLayerBase + localLayer
-			: c_movingLayerBase + localLayer;
 	}
 
 	class BroadPhaseLayerInterface final : public JPH::BroadPhaseLayerInterface
@@ -282,9 +271,29 @@ namespace
 				std::max(0.0f, totalHeight * 0.5f - radius),
 				radius);
 		}
+		case Physics::ECollisionShapeType::ConvexHull:
+		{
+			if (desc.m_vertices.Num() < 4)
+			{
+				return {};
+			}
+			JPH::ConvexHullShapeSettings hull;
+			hull.mPoints.reserve(desc.m_vertices.Num());
+			for (const auto& vertex : desc.m_vertices)
+			{
+				const glm::vec3 point = vertex * bodyScale;
+				if (!Math::AllFinite(point))
+				{
+					return {};
+				}
+				hull.mPoints.push_back(ToJolt(point));
+			}
+			auto result = hull.Create();
+			return result.HasError() ? JPH::ShapeRefC{} : result.Get();
+		}
 		case Physics::ECollisionShapeType::TriangleMesh:
 		{
-			if (desc.m_vertices.IsEmpty() || desc.m_indices.Num() < 3u)
+			if (desc.m_vertices.IsEmpty() || desc.m_indices.Num() < 3u || desc.m_indices.Num() % 3u != 0u)
 			{
 				return {};
 			}
@@ -296,6 +305,10 @@ namespace
 			for (const glm::vec3& vertex : desc.m_vertices)
 			{
 				const glm::vec3 scaled = vertex * signedScale;
+				if (!Math::AllFinite(scaled))
+				{
+					return {};
+				}
 				vertices.emplace_back(scaled.x, scaled.y, scaled.z);
 			}
 
@@ -307,10 +320,11 @@ namespace
 				const uint32_t i0 = desc.m_indices[index];
 				const uint32_t i1 = desc.m_indices[index + 1u];
 				const uint32_t i2 = desc.m_indices[index + 2u];
-				if (i0 < desc.m_vertices.Num() && i1 < desc.m_vertices.Num() && i2 < desc.m_vertices.Num())
+				if (i0 >= desc.m_vertices.Num() || i1 >= desc.m_vertices.Num() || i2 >= desc.m_vertices.Num())
 				{
-					triangles.emplace_back(i0, bMirrored ? i2 : i1, bMirrored ? i1 : i2, 0u);
+					return {};
 				}
+				triangles.emplace_back(i0, bMirrored ? i2 : i1, bMirrored ? i1 : i2, 0u);
 			}
 			if (triangles.empty())
 			{
@@ -332,6 +346,17 @@ namespace
 		if (desc.m_shapes.IsEmpty())
 		{
 			return {};
+		}
+
+		if (desc.m_motionType != Physics::ERigidBodyMotionType::Static)
+		{
+			for (const auto& shape : desc.m_shapes)
+			{
+				if (shape.m_type == Physics::ECollisionShapeType::TriangleMesh)
+				{
+					return {};
+				}
+			}
 		}
 
 		if (desc.m_shapes.Num() == 1)
@@ -441,7 +466,7 @@ public:
 				event.m_second = second->m_instanceId;
 				event.m_bSensor = first->m_bSensor || second->m_bSensor;
 				Canonicalize(event);
-				m_owner.m_contactEvents.push(std::move(event));
+				m_owner.m_contactEvents.Push(std::move(event));
 			}
 		}
 
@@ -478,14 +503,16 @@ public:
 			event.m_normal = FromJoltVector(manifold.mWorldSpaceNormal);
 			event.m_bSensor = first.IsSensor() || second.IsSensor();
 			Canonicalize(event);
-			m_owner.m_contactEvents.push(std::move(event));
+			m_owner.m_contactEvents.Push(std::move(event));
 		}
 
 		Impl& m_owner;
 	};
 
 	explicit Impl(Tasks::Scheduler* scheduler) :
+#if !defined(SAILOR_WEBGPU)
 		m_jobSystem(scheduler),
+#endif
 		m_tempAllocator(32 * 1024 * 1024),
 		m_contactListener(*this)
 	{
@@ -544,7 +571,11 @@ public:
 	BroadPhaseLayerInterface m_broadPhaseLayerInterface{};
 	ObjectVsBroadPhaseLayerFilter m_objectVsBroadPhaseLayerFilter{};
 	ObjectLayerPairFilter m_objectLayerPairFilter{};
+#if defined(SAILOR_WEBGPU)
+	JPH::JobSystemSingleThreaded m_jobSystem{ JPH::cMaxPhysicsJobs };
+#else
 	JoltJobSystem m_jobSystem;
+#endif
 	JPH::TempAllocatorImpl m_tempAllocator;
 	JPH::PhysicsSystem m_physicsSystem{};
 	ContactListener m_contactListener;
@@ -553,7 +584,7 @@ public:
 	// metadata during the next Update, after Jolt may have destroyed the bodies.
 	TMap<uint32_t, BodyMetadata> m_retiredBodyMetadata{};
 	TMap<uint32_t, JPH::Ref<JPH::SoftBodySharedSettings>> m_softBodySettings{};
-	concurrency::concurrent_queue<PhysicsContactEvent> m_contactEvents{};
+	TDispatchQueue<PhysicsContactEvent> m_contactEvents{};
 };
 
 Physics::PhysicsWorld::PhysicsWorld() :
@@ -637,9 +668,10 @@ bool Physics::PhysicsWorld::CreateBody(
 	}
 
 	auto& bodyInterface = m_pImpl->m_physicsSystem.GetBodyInterface();
-	const JPH::BodyID bodyId = bodyInterface.CreateAndAddBody(
-		settings,
-		motionType == JPH::EMotionType::Static
+	const bool startAsleep = motionType == JPH::EMotionType::Dynamic && desc.m_bStartAsleep &&
+		desc.m_bAllowSleeping && desc.m_linearVelocity == glm::vec3(0) && desc.m_angularVelocity == glm::vec3(0);
+	const JPH::BodyID bodyId = bodyInterface.CreateAndAddBody(settings,
+		motionType == JPH::EMotionType::Static || startAsleep
 			? JPH::EActivation::DontActivate
 			: JPH::EActivation::Activate);
 	if (bodyId.IsInvalid())
@@ -649,7 +681,7 @@ bool Physics::PhysicsWorld::CreateBody(
 
 	outBodyId = bodyId.GetIndexAndSequenceNumber();
 	m_pImpl->m_bodyMetadata[outBodyId] = { desc.m_instanceId, desc.m_bSensor };
-	if (motionType != JPH::EMotionType::Static)
+	if (motionType != JPH::EMotionType::Static && !startAsleep)
 	{
 		bodyInterface.SetLinearAndAngularVelocity(
 			bodyId,
@@ -1192,8 +1224,10 @@ bool Physics::PhysicsWorld::GetBodyPose(
 	bodyInterface.GetPositionAndRotation(id, position, rotation);
 	outPose.m_position = FromJoltVector(position);
 	outPose.m_rotation = FromJoltQuat(rotation);
-	outPose.m_linearVelocity = FromJoltVector(bodyInterface.GetLinearVelocity(id));
-	outPose.m_angularVelocity = FromJoltVector(bodyInterface.GetAngularVelocity(id));
+	JPH::Vec3 linear, angular;
+	bodyInterface.GetLinearAndAngularVelocity(id, linear, angular);
+	outPose.m_linearVelocity = FromJoltVector(linear);
+	outPose.m_angularVelocity = FromJoltVector(angular);
 	outPose.m_bActive = bodyInterface.IsActive(id);
 	return true;
 }
@@ -1250,6 +1284,11 @@ bool Physics::PhysicsWorld::AddForceAtPosition(
 		ToJoltPosition(position),
 		JPH::EActivation::Activate);
 	return true;
+}
+
+JPH::PhysicsSystem& Physics::PhysicsWorld::GetJoltSystem()
+{
+	return m_pImpl->m_physicsSystem;
 }
 
 bool Physics::PhysicsWorld::Step(float deltaTime)
@@ -1356,7 +1395,7 @@ void Physics::PhysicsWorld::DrainContactEvents(
 	TVector<PhysicsContactEvent>& outEvents)
 {
 	PhysicsContactEvent event;
-	while (m_pImpl->m_contactEvents.try_pop(event))
+	while (m_pImpl->m_contactEvents.TryPop(event))
 	{
 		outEvents.Add(std::move(event));
 	}
@@ -1392,5 +1431,5 @@ void Physics::PhysicsWorld::Clear()
 	m_pImpl->m_bodyMetadata.Clear();
 	m_pImpl->m_retiredBodyMetadata.Clear();
 	PhysicsContactEvent event;
-	while (m_pImpl->m_contactEvents.try_pop(event)) {}
+	while (m_pImpl->m_contactEvents.TryPop(event)) {}
 }

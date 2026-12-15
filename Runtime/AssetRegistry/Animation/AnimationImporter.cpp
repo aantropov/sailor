@@ -416,70 +416,32 @@ void AnimationImporter::OnUpdateAssetInfo(AssetInfoPtr assetInfo, bool bWasExpir
 	}
 }
 
-bool AnimationImporter::LoadAsset(FileId uid, TObjectPtr<Object>& out, bool bImmediate)
-{
-	AnimationPtr outAnim;
-	if (bImmediate)
-	{
-		bool res = LoadAnimation_Immediate(uid, outAnim);
-		out = outAnim;
-		return res;
-	}
-
-	LoadAnimation(uid, outAnim);
-	out = outAnim;
-	return true;
-}
-
 Tasks::TaskPtr<AnimationPtr> AnimationImporter::LoadAnimation(FileId uid, AnimationPtr& outAnimation)
 {
 	SAILOR_PROFILE_FUNCTION();
 
-	auto& promise = m_promises.At_Lock(uid, nullptr);
-	auto& loadedAnimation = m_loadedAnimations.At_Lock(uid, AnimationPtr());
-
-	if (loadedAnimation)
+	if (!uid)
 	{
-		outAnimation = loadedAnimation;
-		auto res = promise ? promise : Tasks::TaskPtr<AnimationPtr>::Make(outAnimation);
-
-		m_loadedAnimations.Unlock(uid);
-		m_promises.Unlock(uid);
-
-		return res;
+		outAnimation = nullptr;
+		return {};
 	}
-
-	if (!promise)
+	auto& promise = m_promises.At_Lock(uid, nullptr);
+	auto& clip = m_loadedAnimations.At_Lock(uid, AnimationPtr());
+	if (!clip && !promise)
 	{
-		AnimationPtr anim = AnimationPtr::Make(m_allocator, uid);
-
+		clip = AnimationPtr::Make(m_allocator, uid);
 		promise = Tasks::CreateTaskWithResult<AnimationPtr>("Load Animation"_h,
-			[this, uid, anim]() mutable
+			[this, uid, anim = AnimationPtr(clip)]() mutable
 			{
-				ImportAnimation(uid, anim);
-				return anim;
+				return ImportAnimation(uid, anim) ? anim : AnimationPtr{};
 			}, EThreadType::Worker);
-
-		outAnimation = loadedAnimation = anim;
-
 		promise->Run();
 	}
-	else
-	{
-		outAnimation = loadedAnimation;
-	}
-
+	outAnimation = clip;
+	auto result = promise ? promise : Tasks::TaskPtr<AnimationPtr>::Make(clip);
 	m_loadedAnimations.Unlock(uid);
 	m_promises.Unlock(uid);
-
-	return promise;
-}
-
-bool AnimationImporter::LoadAnimation_Immediate(FileId uid, AnimationPtr& outAnimation)
-{
-	auto task = LoadAnimation(uid, outAnimation);
-	task->Wait();
-	return task->GetResult().IsValid();
+	return result;
 }
 
 bool AnimationImporter::ImportAnimation(FileId uid, AnimationPtr& outAnimation)
@@ -490,13 +452,11 @@ bool AnimationImporter::ImportAnimation(FileId uid, AnimationPtr& outAnimation)
 
 bool AnimationImporter::ImportAnimation(FileId uid, AnimationAssetInfoPtr info, AnimationPtr& outAnimation)
 {
-	AnimationPtr anim = outAnimation;
-	if (!anim)
+	if (!info)
 	{
-		anim = AnimationPtr::Make(m_allocator, uid);
+		return false;
 	}
-
-	if (info)
+	AnimationPtr anim = outAnimation ? outAnimation : AnimationPtr::Make(m_allocator, uid);
 	{
 		tinygltf::Model gltfModel;
 		std::string err, warn;
@@ -508,12 +468,11 @@ bool AnimationImporter::ImportAnimation(FileId uid, AnimationAssetInfoPtr info, 
 			err,
 			warn);
 
-		if (!parsed)
+		if (!parsed || gltfModel.animations.empty() || gltfModel.skins.empty())
 		{
 			return false;
 		}
 
-		if (!gltfModel.animations.empty() && !gltfModel.skins.empty())
 		{
 			const int32_t sourceAnimationIndex = info->GetAnimationIndex();
 			const int32_t sourceSkinIndex = info->GetSkinIndex();
@@ -533,7 +492,7 @@ bool AnimationImporter::ImportAnimation(FileId uid, AnimationAssetInfoPtr info, 
 			const size_t numBones = gltfSkin.joints.size();
 			const size_t numNodes = gltfModel.nodes.size();
 			constexpr size_t MaxVectorElements =
-				(static_cast<size_t>(std::numeric_limits<uint32_t>::max()) + 1) / 2;
+				std::numeric_limits<uint32_t>::max() / 2u + 1u;
 			if (numBones == 0 ||
 				numBones > MaxVectorElements ||
 				numNodes > MaxVectorElements ||
@@ -897,27 +856,21 @@ bool AnimationImporter::ImportAnimation(FileId uid, AnimationAssetInfoPtr info, 
 
 void AnimationImporter::CollectGarbage()
 {
-	TVector<FileId> uidsToRemove;
-
 	m_promises.LockAll();
 	auto ids = m_promises.GetKeys();
 	m_promises.UnlockAll();
 
 	for (const auto& id : ids)
 	{
-		auto promise = m_promises.At_Lock(id);
-
-		if (!promise.IsValid() || (promise.IsValid() && promise->IsFinished()))
+		auto& promise = m_promises.At_Lock(id);
+		if (!promise || promise->IsFinished())
 		{
-			FileId uid = id;
-			uidsToRemove.Emplace(uid);
+			if (promise && !promise->GetResult())
+			{
+				m_loadedAnimations.Remove(id);
+			}
+			m_promises.ForcelyRemove(id);
 		}
-
 		m_promises.Unlock(id);
-	}
-
-	for (auto& uid : uidsToRemove)
-	{
-		m_promises.Remove(uid);
 	}
 }

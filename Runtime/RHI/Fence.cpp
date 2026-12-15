@@ -1,10 +1,8 @@
 #include "Fence.h"
 #include "Types.h"
-#include "GraphicsDriver/Vulkan/VulkanApi.h"
 
 using namespace Sailor;
 using namespace Sailor::RHI;
-using namespace Sailor::GraphicsDriver::Vulkan;
 
 EFenceStatus RHIFence::Wait(uint64_t timeout) const
 {
@@ -36,6 +34,9 @@ EFenceStatus RHIFence::GetStatus() const
 	if (status != EFenceStatus::Pending) return status;
 #if defined(SAILOR_BUILD_WITH_VULKAN)
 	return m_vulkan.m_fence ? UpdateStatus(m_vulkan.m_fence->Status()) : status;
+#elif defined(SAILOR_WEBGPU)
+	// Completion is delivered by the browser on the next event-loop turn.
+	return status;
 #else
 	m_status.store(EFenceStatus::Finished, std::memory_order_release);
 	return EFenceStatus::Finished;
@@ -65,7 +66,28 @@ void RHIFence::MarkSubmissionFailed()
 {
 	// Submission failure is terminal; retries use a new fence.
 	m_status.store(EFenceStatus::Failed, std::memory_order_release);
+	ReleaseIfComplete();
+}
+
+void RHIFence::MarkSubmissionFinished()
+{
+	auto pending = EFenceStatus::Pending;
+	if (m_status.compare_exchange_strong(pending, EFenceStatus::Finished, std::memory_order_release))
+	{
+		ReleaseIfComplete();
+	}
+}
+
+bool RHIFence::ReleaseIfComplete()
+{
+	if (GetStatus() == EFenceStatus::Pending)
+	{
+		return false;
+	}
+
+	// The resource and its upload fence retain each other until the notification.
 	TraceObservables();
 	ClearDependencies();
 	ClearObservables();
+	return true;
 }

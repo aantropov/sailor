@@ -59,6 +59,10 @@ glslFragment: |
   // RG stores extinction-weighted sun and sky visibility. B stores the ray length in metres.
   vec2 SampleFogVisibility(vec2 uv, float rayLength)
   {
+  #ifdef SAILOR_WEBGPU
+    // The browser renderer has no baked visibility volume.
+    return vec2(1.0);
+  #else
     if(data.sunIlluminance.w < 0.5) return vec2(1.0);
     ivec2 extent = textureSize(visibilitySampler, 0);
     vec2 pixel = uv * vec2(extent) - 0.5;
@@ -76,6 +80,7 @@ glslFragment: |
       weightSum += w;
     }
     return clamp(visibility / max(weightSum, 1e-12), 0.0, 1.0);
+  #endif
   }
 
   vec3 ScatteredRadiance(samplerCube environment, vec4 sunDirection, vec3 sunIlluminance, vec3 viewDirection, vec2 visibility)
@@ -91,7 +96,11 @@ glslFragment: |
   void main()
   {
     outColor = vec4(0.0);
+  #ifdef SAILOR_WEBGPU
+    float depth = texelFetch(depthSampler, ivec2(gl_FragCoord.xy), 0).r;
+  #else
     float depth = textureLod(depthSampler, fragTexcoord, 0.0).r;
+  #endif
     // Reverse-Z clear depth is sky, which already includes atmospheric scattering.
     if(depth <= 0.0 || isnan(depth) || isinf(depth)) return;
     vec2 uv = FramebufferUvToSceneProjectionUv(fragTexcoord);

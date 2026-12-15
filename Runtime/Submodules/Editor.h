@@ -8,14 +8,7 @@
 #include <string_view>
 #include <glm/vec3.hpp>
 #include <yaml-cpp/yaml.h>
-#if __has_include(<concurrent_queue.h>)
-#include <concurrent_queue.h>
-#elif __has_include(<tbb/concurrent_queue.h>)
-#include <tbb/concurrent_queue.h>
-namespace concurrency = tbb;
-#else
-#error "No concurrent_queue implementation found"
-#endif
+#include "Containers/DispatchQueue.h"
 #if defined(_WIN32)
 #include <wtypes.h>
 #endif
@@ -138,7 +131,7 @@ namespace Sailor
 
 	protected:
 
-		concurrency::concurrent_queue<std::string> m_messagesQueue;
+		TDispatchQueue<std::string> m_messagesQueue;
 		std::atomic_size_t m_numMessages = 0;
 
 		RECT m_windowRect{};

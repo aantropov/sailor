@@ -38,7 +38,7 @@ namespace Sailor
 		uint32_t m_probeIndex = RHI::InvalidReflectionProbeIndex;
 		uint64_t m_slotGeneration = 0u;
 		Framegraph::LocalReflectionCaptureRequest m_lastRequest;
-		RHI::RHITexturePtr m_lastSource;
+		ReflectionProbeSource m_lastSource;
 		double m_nextUpdate = 0.0;
 		bool m_bRegistered = false;
 		bool m_bCapacityReported = false;

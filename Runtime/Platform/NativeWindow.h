@@ -1,6 +1,8 @@
 #pragma once
 
-#if defined(__APPLE__)
+#if defined(SAILOR_WEBGPU)
+#include "Platform/Web/Window.h"
+#elif defined(__APPLE__)
 #include "Platform/Mac/Window.h"
 #elif defined(__linux__)
 #include "Platform/Linux/Window.h"
@@ -10,7 +12,9 @@
 
 namespace Sailor::Platform
 {
-#if defined(__APPLE__)
+#if defined(SAILOR_WEBGPU)
+	using NativeWindow = Web::Window;
+#elif defined(__APPLE__)
 	using NativeWindow = Mac::Window;
 #elif defined(__linux__)
 	using NativeWindow = Linux::Window;

@@ -11,6 +11,8 @@ namespace Sailor
 		SAILOR_REFLECTABLE(WorldStreamingComponent)
 
 	public:
+		SAILOR_API static void CollectDependencies(const YAML::Node& props, WorldDependencies& out);
+
 		SAILOR_API WorldStreamingComponent();
 		SAILOR_API ~WorldStreamingComponent() override;
 		SAILOR_API void Tick(float deltaTime) override;
@@ -20,6 +22,7 @@ namespace Sailor
 		SAILOR_API void SetManifestPath(const std::string& path);
 		GameObjectPtr GetObserver() const { return m_observer; }
 		void SetObserver(GameObjectPtr observer) { m_observer = std::move(observer); }
+		SAILOR_API bool PrepareManifest();
 		SAILOR_API WorldStreaming::Statistics GetStatistics() const;
 
 	private:

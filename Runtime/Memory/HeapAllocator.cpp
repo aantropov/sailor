@@ -19,7 +19,7 @@ using Header = Memory::Internal::PoolAllocator::Header;
 
 #define ShiftPtr(ptr, numBytes) (void*)((intptr_t)ptr + numBytes)
 #define Offset(to, from) ((int64_t)to - (int64_t)from)
-#define GetHeaderPtr(pPage, pBlock, member) (Header*)( pBlock->#member != InvalidIndexUINT64 ? ShiftPtr(pPage, pBlock->#member) : nullptr)
+#define GetHeaderPtr(pPage, pBlock, member) (Header*)( pBlock->#member != InvalidPageOffset ? ShiftPtr(pPage, pBlock->#member) : nullptr)
 
 bool PoolAllocator::RequestPage(Page& page, size_t size, size_t pageIndex) const
 {
@@ -40,10 +40,10 @@ bool PoolAllocator::RequestPage(Page& page, size_t size, size_t pageIndex) const
 	Header* firstFree = static_cast<Header*>(page.m_pData);
 
 	firstFree->m_bIsFree = 1;
-	firstFree->m_next = InvalidIndexUINT64;
-	firstFree->m_nextFree = InvalidIndexUINT64;
-	firstFree->m_prev = InvalidIndexUINT64;
-	firstFree->m_prevFree = InvalidIndexUINT64;
+	firstFree->m_next = InvalidPageOffset;
+	firstFree->m_nextFree = InvalidPageOffset;
+	firstFree->m_prev = InvalidPageOffset;
+	firstFree->m_prevFree = InvalidPageOffset;
 	firstFree->m_pageIndex = pageIndex;
 	firstFree->m_size = size - sizeof(Header);
 
@@ -74,10 +74,10 @@ Header* Page::MoveHeader(Header* block, int64_t shift)
 
 	block->m_size -= shift;
 
-	Header* pPrevFree = static_cast<Header*>(block->m_prevFree != InvalidIndexUINT64 ? ShiftPtr(m_pData, block->m_prevFree) : nullptr);
-	Header* pPrev = static_cast<Header*>(block->m_prev != InvalidIndexUINT64 ? ShiftPtr(m_pData, block->m_prev) : nullptr);
-	Header* pNextFree = static_cast<Header*>(block->m_nextFree != InvalidIndexUINT64 ? ShiftPtr(m_pData, block->m_nextFree) : nullptr);
-	Header* pNext = static_cast<Header*>(block->m_next != InvalidIndexUINT64 ? ShiftPtr(m_pData, block->m_next) : nullptr);
+	Header* pPrevFree = static_cast<Header*>(block->m_prevFree != InvalidPageOffset ? ShiftPtr(m_pData, block->m_prevFree) : nullptr);
+	Header* pPrev = static_cast<Header*>(block->m_prev != InvalidPageOffset ? ShiftPtr(m_pData, block->m_prev) : nullptr);
+	Header* pNextFree = static_cast<Header*>(block->m_nextFree != InvalidPageOffset ? ShiftPtr(m_pData, block->m_nextFree) : nullptr);
+	Header* pNext = static_cast<Header*>(block->m_next != InvalidPageOffset ? ShiftPtr(m_pData, block->m_next) : nullptr);
 
 	// we merge free space to left block
 	if (pPrev && pPrev != block)
@@ -119,7 +119,7 @@ bool Page::TryAddMoreSpace(void* ptr, size_t size)
 {
 	const int32_t headerSize = sizeof(Header);
 	Header* block = static_cast<Header*>(ShiftPtr(ptr, -headerSize));
-	Header* pNext = static_cast<Header*>(block->m_next != InvalidIndexUINT64 ? ShiftPtr(m_pData, block->m_next) : nullptr);
+	Header* pNext = static_cast<Header*>(block->m_next != InvalidPageOffset ? ShiftPtr(m_pData, block->m_next) : nullptr);
 
 	check(!block->m_bIsFree);
 
@@ -139,7 +139,7 @@ bool Page::TryAddMoreSpace(void* ptr, size_t size)
 
 void* Page::Allocate(size_t size, size_t alignment)
 {
-	if (m_firstFree == InvalidIndexUINT64)
+	if (m_firstFree == InvalidPageOffset)
 	{
 		return nullptr;
 	}
@@ -159,10 +159,10 @@ void* Page::Allocate(size_t size, size_t alignment)
 		//we sure that we can place
 		if (std::align(alignment, size, pNewStartData, roomSize))
 		{
-			Header* pPrevFree = static_cast<Header*>(freeBlock->m_prevFree != InvalidIndexUINT64 ? ShiftPtr(m_pData, freeBlock->m_prevFree) : nullptr);
-			Header* pNextFree = static_cast<Header*>(freeBlock->m_nextFree != InvalidIndexUINT64 ? ShiftPtr(m_pData, freeBlock->m_nextFree) : nullptr);
-			Header* pNext = static_cast<Header*>(freeBlock->m_next != InvalidIndexUINT64 ? ShiftPtr(m_pData, freeBlock->m_next) : nullptr);
-			Header* pPrev = static_cast<Header*>(freeBlock->m_prev != InvalidIndexUINT64 ? ShiftPtr(m_pData, freeBlock->m_prev) : nullptr);
+			Header* pPrevFree = static_cast<Header*>(freeBlock->m_prevFree != InvalidPageOffset ? ShiftPtr(m_pData, freeBlock->m_prevFree) : nullptr);
+			Header* pNextFree = static_cast<Header*>(freeBlock->m_nextFree != InvalidPageOffset ? ShiftPtr(m_pData, freeBlock->m_nextFree) : nullptr);
+			Header* pNext = static_cast<Header*>(freeBlock->m_next != InvalidPageOffset ? ShiftPtr(m_pData, freeBlock->m_next) : nullptr);
+			Header* pPrev = static_cast<Header*>(freeBlock->m_prev != InvalidPageOffset ? ShiftPtr(m_pData, freeBlock->m_prev) : nullptr);
 
 			// we have extra free space left after alignment
 			const int64_t freeSpaceLeft = Offset(pNewStartData, pOldStartData);
@@ -232,8 +232,8 @@ void* Page::Allocate(size_t size, size_t alignment)
 				}
 			}
 
-			freeBlock->m_nextFree = InvalidIndexUINT64;
-			freeBlock->m_prevFree = InvalidIndexUINT64;
+			freeBlock->m_nextFree = InvalidPageOffset;
+			freeBlock->m_prevFree = InvalidPageOffset;
 			freeBlock->m_bIsFree = 0;
 
 			m_occupiedSpace += freeBlock->m_size;
@@ -241,7 +241,7 @@ void* Page::Allocate(size_t size, size_t alignment)
 			return pNewStartData;
 		}
 
-		Header* pNextFree = static_cast<Header*>(freeBlock->m_nextFree != InvalidIndexUINT64 ? ShiftPtr(m_pData, freeBlock->m_nextFree) : nullptr);
+		Header* pNextFree = static_cast<Header*>(freeBlock->m_nextFree != InvalidPageOffset ? ShiftPtr(m_pData, freeBlock->m_nextFree) : nullptr);
 		freeBlock = pNextFree;
 	} while (freeBlock);
 
@@ -252,10 +252,10 @@ void Page::Free(void* pData)
 {
 	const int32_t headerSize = sizeof(Header);
 	Header* block = static_cast<Header*>(ShiftPtr(pData, -headerSize));
-	Header* pFirstFree = static_cast<Header*>(m_firstFree != InvalidIndexUINT64 ? ShiftPtr(m_pData, m_firstFree) : nullptr);
+	Header* pFirstFree = static_cast<Header*>(m_firstFree != InvalidPageOffset ? ShiftPtr(m_pData, m_firstFree) : nullptr);
 
-	Header* pPrev = static_cast<Header*>(block->m_prev != InvalidIndexUINT64 ? ShiftPtr(m_pData, block->m_prev) : nullptr);
-	Header* pNext = static_cast<Header*>(block->m_next != InvalidIndexUINT64 ? ShiftPtr(m_pData, block->m_next) : nullptr);
+	Header* pPrev = static_cast<Header*>(block->m_prev != InvalidPageOffset ? ShiftPtr(m_pData, block->m_prev) : nullptr);
+	Header* pNext = static_cast<Header*>(block->m_next != InvalidPageOffset ? ShiftPtr(m_pData, block->m_next) : nullptr);
 
 	check(!block->m_bIsFree);
 
@@ -263,8 +263,8 @@ void Page::Free(void* pData)
 	const bool bShouldMergeLeft = pPrev && pPrev->m_bIsFree;
 
 	block->m_bIsFree = 1;
-	block->m_nextFree = InvalidIndexUINT64;
-	block->m_prevFree = InvalidIndexUINT64;
+	block->m_nextFree = InvalidPageOffset;
+	block->m_prevFree = InvalidPageOffset;
 
 	// merge freespace
 	if (bShouldMergeRight && !bShouldMergeLeft)
@@ -272,9 +272,9 @@ void Page::Free(void* pData)
 		m_occupiedSpace -= sizeof(Header) + block->m_size;
 
 		const size_t blockAddr = Offset(block, m_pData);
-		Header* pNextNextFree = static_cast<Header*>(pNext->m_nextFree != InvalidIndexUINT64 ? ShiftPtr(m_pData, pNext->m_nextFree) : nullptr);
-		Header* pNextPrevFree = static_cast<Header*>(pNext->m_prevFree != InvalidIndexUINT64 ? ShiftPtr(m_pData, pNext->m_prevFree) : nullptr);
-		Header* pNextNext = static_cast<Header*>(pNext->m_next != InvalidIndexUINT64 ? ShiftPtr(m_pData, pNext->m_next) : nullptr);
+		Header* pNextNextFree = static_cast<Header*>(pNext->m_nextFree != InvalidPageOffset ? ShiftPtr(m_pData, pNext->m_nextFree) : nullptr);
+		Header* pNextPrevFree = static_cast<Header*>(pNext->m_prevFree != InvalidPageOffset ? ShiftPtr(m_pData, pNext->m_prevFree) : nullptr);
+		Header* pNextNext = static_cast<Header*>(pNext->m_next != InvalidPageOffset ? ShiftPtr(m_pData, pNext->m_next) : nullptr);
 
 		if (pNextPrevFree)
 		{
@@ -321,9 +321,9 @@ void Page::Free(void* pData)
 		pNext->m_prev = Offset(pPrev, m_pData);
 		pPrev->m_next = Offset(pNext, m_pData);
 
-		Header* pNextNextFree = static_cast<Header*>(pNext->m_nextFree != InvalidIndexUINT64 ? ShiftPtr(m_pData, pNext->m_nextFree) : nullptr);
-		Header* pNextPrevFree = static_cast<Header*>(pNext->m_prevFree != InvalidIndexUINT64 ? ShiftPtr(m_pData, pNext->m_prevFree) : nullptr);
-		Header* pNextNext = static_cast<Header*>(pNext->m_next != InvalidIndexUINT64 ? ShiftPtr(m_pData, pNext->m_next) : nullptr);
+		Header* pNextNextFree = static_cast<Header*>(pNext->m_nextFree != InvalidPageOffset ? ShiftPtr(m_pData, pNext->m_nextFree) : nullptr);
+		Header* pNextPrevFree = static_cast<Header*>(pNext->m_prevFree != InvalidPageOffset ? ShiftPtr(m_pData, pNext->m_prevFree) : nullptr);
+		Header* pNextNext = static_cast<Header*>(pNext->m_next != InvalidPageOffset ? ShiftPtr(m_pData, pNext->m_next) : nullptr);
 
 		if (pNextPrevFree)
 		{
@@ -357,7 +357,7 @@ void Page::Free(void* pData)
 			// largest block is first
 			if (pFirstFree->m_size > block->m_size)
 			{
-				Header* pFirstFreeNextFree = static_cast<Header*>(pFirstFree->m_nextFree != InvalidIndexUINT64 ? ShiftPtr(m_pData, pFirstFree->m_nextFree) : nullptr);
+				Header* pFirstFreeNextFree = static_cast<Header*>(pFirstFree->m_nextFree != InvalidPageOffset ? ShiftPtr(m_pData, pFirstFree->m_nextFree) : nullptr);
 				block->m_prevFree = m_firstFree;
 				block->m_nextFree = pFirstFree->m_nextFree;
 				pFirstFree->m_nextFree = blockAddress;

@@ -19,6 +19,9 @@
 // GPU Culling
 #define GPU_CULLING_GROUP_SIZE 256
 
+// Environment filtering
+#define ENVIRONMENT_GROUP_SIZE 16
+
 // Shadows
 #define MAX_SHADOWS_IN_VIEW 2048
 #define MAX_SHADOW_MAP_SAMPLERS 128

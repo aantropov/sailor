@@ -1,4 +1,5 @@
 #include "ECS/LightingECS.h"
+#include "RHI/RenderQueue.h"
 #include "AssetRegistry/Material/MaterialImporter.h"
 #include "AssetRegistry/Texture/TextureImporter.h"
 #include "ECS/LightingECSInternal.h"
@@ -51,7 +52,7 @@ namespace
 					{
 						samplers.AddRange(group.m_materialTextureSamplers[i]);
 					}
-					else if (i < group.m_renderQueueTags.Num() && group.m_renderQueueTags[i] == "Masked"_h.GetHash() &&
+					else if (i < group.m_renderQueueTags.Num() && group.m_renderQueueTags[i] == RHI::RenderQueue::Masked &&
 						i < group.m_baseColorSamplers.Num() && group.m_baseColorSamplers[i])
 					{
 						samplers.Add(group.m_baseColorSamplers[i]);
@@ -163,21 +164,13 @@ bool CSMLightState::HasMatchingShadowLods(
 			continue;
 		}
 		const auto& bounds = caster.GetWorldBounds();
-		const bool bUsesCoverage = policy.m_cameraDistanceThresholds.IsEmpty();
-		const float previousCoverage = bUsesCoverage ?
-			RHI::CalculateScreenCoverage(bounds, m_lodView, m_lodProjection) : 1.0f;
-		const float coverage = bUsesCoverage ?
-			RHI::CalculateScreenCoverage(bounds, view, projection) : 1.0f;
-		const float previousDistance = bUsesCoverage ? 0.0f :
-			glm::distance(m_lodPosition, glm::clamp(m_lodPosition, bounds.m_min, bounds.m_max));
-		const float distance = bUsesCoverage ? 0.0f :
-			glm::distance(position, glm::clamp(position, bounds.m_min, bounds.m_max));
+		const auto previous = policy.Measure(bounds, m_lodPosition, m_lodView, m_lodProjection);
+		const auto current = policy.Measure(bounds, position, view, projection);
 
 		for (const auto& mesh : caster.GetSource()->m_meshes)
 		{
 			const uint32_t count = mesh.m_mesh ? mesh.m_mesh->GetNumLods() : 0u;
-			if (count > 1u && policy.Resolve(previousCoverage, previousDistance, count) !=
-				policy.Resolve(coverage, distance, count))
+			if (count > 1u && policy.Resolve(previous, count) != policy.Resolve(current, count))
 			{
 				return false;
 			}
@@ -253,7 +246,12 @@ void LightingECS::PrepareCSMPasses(const RHI::RHISceneViewPtr& sceneView,
 		m_shadows.m_cascadeReceiverScratch, worldCasterBounds, retainedProjections, resolutionLimit);
 
 	const auto& projections = m_shadows.m_cascadeProjectionScratch;
+#if defined(SAILOR_WEBGPU)
+	// Packaged material variants are immutable. Texture residency has no bearing on shadow visibility.
+	size_t resourceRevision = 0u;
+#else
 	size_t resourceRevision = Material::GetGlobalContentRevision();
+#endif
 	const auto* textures = App::GetSubmodule<TextureImporter>();
 	if (bPersistentView)
 	{

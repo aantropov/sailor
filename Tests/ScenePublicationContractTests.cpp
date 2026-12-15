@@ -684,6 +684,21 @@ namespace
 		Require(cameraIntersectionCoverage == 1.0f,
 			"projected AABB coverage must conservatively select the highest LOD when bounds cross the camera plane");
 
+		RHI::RHILodPolicy policy;
+		const Math::AABB box(glm::vec3(0, 0, -5), glm::vec3(1));
+		const auto centered = policy.Measure(box, glm::vec3(0), view, projection);
+		const auto turned = policy.Measure(box, glm::vec3(0),
+			glm::rotate(view, glm::radians(32.0f), glm::vec3(0, 1, 0)), projection);
+		Require(std::abs(centered.m_coverage - nearCoverage) < 1e-5f && turned.m_coverage == centered.m_coverage,
+			"perspective LOD coverage must preserve centered scale across camera rotation");
+		const auto zoomed = glm::perspective(glm::radians(40.0f), 1.0f, 0.1f, 1000.0f);
+		Require(policy.Measure(box, glm::vec3(0), view, zoomed).m_coverage > centered.m_coverage &&
+			policy.Measure(box, box.GetCenter(), view, projection).m_coverage == 1.0f,
+			"zoom and moving into the object must increase perspective detail");
+		Require(policy.Measure(box, glm::vec3(0), view, glm::mat4(1)).m_coverage ==
+			RHI::CalculateScreenCoverage(box, view, glm::mat4(1)),
+			"orthographic LOD selection must still use the projected box");
+
 	}
 
 	void TestMeshLodSettingsNormalizeBeforeInitialization()

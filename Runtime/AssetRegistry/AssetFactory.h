@@ -1,11 +1,29 @@
 #pragma once
 #include "Memory/ObjectPtr.hpp"
-#include "AssetRegistry/FileId.h"
+#include "AssetRegistry/AssetInfo.h"
+#include "Memory/UniquePtr.hpp"
 #include "Containers/ConcurrentMap.h"
 #include "Tasks/Tasks.h"
 
 namespace Sailor
 {
+	// Only factories importing source files subscribe to metadata changes.
+	template<class T>
+	struct TAssetSource : IAssetInfoHandlerListener
+	{
+		TAssetSource(T& factory, IAssetInfoHandler& handler) : m_factory(factory), m_handler(handler)
+		{
+			m_handler.Subscribe(this);
+		}
+		void Unsubscribe() { m_handler.Unsubscribe(this); }
+
+		void OnUpdateAssetInfo(AssetInfoPtr info, bool expired) override { m_factory.OnUpdateAssetInfo(info, expired); }
+		void OnImportAsset(AssetInfoPtr info) override { m_factory.OnImportAsset(info); }
+
+		T& m_factory;
+		IAssetInfoHandler& m_handler;
+	};
+
 	class IAssetFactory
 	{
 	public:

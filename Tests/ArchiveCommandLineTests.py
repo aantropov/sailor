@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 import zipfile
 
 
@@ -71,6 +72,101 @@ class ArchiveCommandLineTests(unittest.TestCase):
             self.assertEqual(Path(description["content"]).resolve(), (root / "Content").resolve())
             self.assertEqual(Path(description["engineContent"]).resolve(), (root / "Content").resolve())
             self.assertNotEqual(self.run_engine("--describe-workspace").returncode, 0)
+
+    def test_game_asset_preparation_checks_the_selected_world_without_rewriting_it(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="sailor-prepare-world-") as temporary:
+            root = Path(temporary)
+            content = root / "Content"
+            content.mkdir()
+            scene = content / "Startup.world"
+            source = b"name: Startup\nprefabs: []\n"
+            scene.write_bytes(source)
+            args = ("--prepare-game-assets", "--workspace", root, "--world", scene.name)
+            prepared = self.run_engine(*args)
+            self.assertEqual(prepared.returncode, 0, prepared.stdout + prepared.stderr)
+            self.assertEqual(scene.read_bytes(), source)
+            scene.write_text("name: Broken\nprefabs: invalid\n", encoding="utf-8")
+            failed = self.run_engine(*args)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn(scene.name, failed.stdout + failed.stderr)
+
+    def test_each_bundle_loads_its_own_catalog_and_merges_by_file_id(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="sailor-catalog-") as temporary:
+            game = Path(temporary)
+            archives = []
+            manifest = game / "GamePackage.json"
+            for index, mode in enumerate(("stored", "fastest", "balanced", "smallest")):
+                source = game / f"source-{index}"
+                content = source / "Content"
+                content.mkdir(parents=True)
+                name = f"Scene{index}.world"
+                (content / name).write_text(f"name: Game{index}\nprefabs: []\n", encoding="utf-8")
+                prepare = self.run_engine("--prepare-game-assets", "--write-asset-catalog", "--workspace", source)
+                self.assertEqual(prepare.returncode, 0, prepare.stdout + prepare.stderr)
+                self.assertFalse((source / "assets.yaml").exists())
+                catalog = (content / "assets.yaml").read_bytes()
+                self.assertIn(name.encode(), catalog)
+                # No sidecar is available to rescue a runtime that still scans.
+                (content / (name + ".asset")).unlink()
+                bundle = game / f"part{index}.bundle"
+                packed = self.run_engine("--pack-assets", content, bundle, mode)
+                self.assertEqual(packed.returncode, 0, packed.stdout + packed.stderr)
+                with zipfile.ZipFile(bundle) as archive:
+                    self.assertEqual(archive.read("assets.yaml"), catalog)
+                    self.assertEqual(archive.getinfo("assets.yaml").compress_type,
+                                     zipfile.ZIP_STORED if mode == "stored" else zipfile.ZIP_DEFLATED)
+                archives.append({"root": f"Bundles/Part{index}" if index else "Content", "file": bundle.name})
+            def validate(scene):
+                manifest.write_text(json.dumps({"packageVersion": 1, "packageId": uuid.uuid4().hex,
+                                                "archives": archives, "initialCache": None}), encoding="utf-8")
+                return self.run_engine("--validate-asset-catalog", "--workspace", game, "--world", scene)
+            for index in range(len(archives)):
+                result = validate(f"Scene{index}.world")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            archives.append({"root": "Bundles/Conflict", "file": archives[0]["file"]})
+            duplicate = validate("Scene0.world")
+            self.assertNotEqual(duplicate.returncode, 0)
+            self.assertIn("Duplicate FileId", duplicate.stdout + duplicate.stderr)
+
+    def test_validation_catches_a_missing_streamed_payload(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="sailor-incomplete-") as temporary:
+            root = Path(temporary)
+            content = root / "Source" / "Content"
+            content.mkdir(parents=True)
+            for name in ("Start.world", "Later.world"):
+                (content / name).write_text("name: Scene\nprefabs: []\n", encoding="utf-8")
+            prepared = self.run_engine("--prepare-game-assets", "--write-asset-catalog", "--workspace", content.parent)
+            self.assertEqual(prepared.returncode, 0, prepared.stdout + prepared.stderr)
+            (content / "Later.world").unlink()
+            packed = self.run_engine("--pack-assets", content, root / "Content.bundle", "balanced")
+            self.assertEqual(packed.returncode, 0, packed.stdout + packed.stderr)
+            (root / "GamePackage.json").write_text(json.dumps({"packageVersion": 1, "packageId": uuid.uuid4().hex,
+                "archives": [{"root": "Content", "file": "Content.bundle"}], "initialCache": None}), encoding="utf-8")
+            result = self.run_engine("--validate-asset-catalog", "--workspace", root, "--world", "Start.world")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Missing package asset", result.stdout + result.stderr)
+            self.assertIn("Later.world", result.stdout + result.stderr)
+
+    def test_catalog_is_required_only_in_a_package(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="sailor-loose-") as temporary:
+            root = Path(temporary)
+            content = root / "Content"
+            content.mkdir()
+            (content / "assets.yaml").write_text("broken", encoding="utf-8")
+            (content / "New.world").write_text("name: New\nprefabs: []\n", encoding="utf-8")
+            scan = self.run_engine("--prepare-game-assets", "--workspace", root)
+            self.assertEqual(scan.returncode, 0, scan.stdout + scan.stderr)
+            self.assertTrue((content / "New.world.asset").is_file())
+            (root / "GamePackage.json").write_text(json.dumps({"packageVersion": 1, "packageId": uuid.uuid4().hex,
+                "archives": [], "initialCache": None}), encoding="utf-8")
+            for data in ("version: 99\nassets: {}", None):
+                if data:
+                    (content / "assets.yaml").write_text(data, encoding="utf-8")
+                else:
+                    (content / "assets.yaml").unlink()
+                result = self.run_engine("--validate-asset-catalog", "--workspace", root)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("assets.yaml", result.stdout + result.stderr)
 
     def test_game_assets_are_prepared_without_starting_renderer(self) -> None:
         with tempfile.TemporaryDirectory(prefix="sailor-prepare-") as temporary:

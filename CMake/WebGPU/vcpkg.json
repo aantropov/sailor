@@ -1,0 +1,19 @@
+{
+  "name": "sailor-webgpu",
+  "version-string": "1",
+  "dependencies": [
+    "glm",
+    "imgui",
+    "joltphysics",
+    "magic-enum",
+    "meshoptimizer",
+    "miniaudio",
+    "nlohmann-json",
+    "refl-cpp",
+    "stb",
+    "tinygltf",
+    { "name": "naga-wasm", "host": true },
+    { "name": "shaderc", "host": true },
+    "yaml-cpp"
+  ]
+}

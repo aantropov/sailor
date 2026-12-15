@@ -1,6 +1,6 @@
 #include "AssetRegistry/GlobalIllumination/GIProbesImporter.h"
 
-#include "AssetRegistry/AssetRegistry.h"
+#include "AssetRegistry/AssetLoading.h"
 #include "GlobalIllumination/GIProbesBinary.h"
 #include "Core/LogMacros.h"
 
@@ -250,19 +250,7 @@ bool GIProbesImporter::ImportGIProbes(
 
 void GIProbesImporter::CollectGarbage()
 {
-	m_promises.LockAll();
-	const TVector<FileId> ids = m_promises.GetKeys();
-	m_promises.UnlockAll();
-	for (const FileId& id : ids)
-	{
-		auto& promise = m_promises.At_Lock(id);
-		if (!promise || promise->IsFinished())
-		{
-			m_promises.ForcelyRemove(id);
-		}
-		m_promises.Unlock(id);
-	}
-
+	AssetRegistryInternal::CollectFinishedLoads(m_promises);
 	m_runtimeRetentions.LockAll();
 	const TVector<FileId> retainedIds = m_runtimeRetentions.GetKeys();
 	m_runtimeRetentions.UnlockAll();

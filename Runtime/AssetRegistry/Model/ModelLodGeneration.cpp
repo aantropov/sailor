@@ -105,38 +105,11 @@ namespace
 	ModelImporter::MeshContext::LodGeometry Build(const ModelImporter::MeshContext& mesh, float targetRatio)
 	{
 		ModelImporter::MeshContext::LodGeometry result{};
-		if (!mesh.HasGeometry())
-		{
-			return result;
-		}
-
-		const size_t triangleIndexCount = mesh.outIndices.Num() - mesh.outIndices.Num() % 3u;
-		const size_t targetIndexCount =
-			(std::max)(size_t{3u}, static_cast<size_t>(triangleIndexCount * targetRatio) / 3u * 3u);
-		if (targetIndexCount >= triangleIndexCount)
+		result.m_indices = ModelLodGeneration::Simplify(mesh, targetRatio);
+		if (result.m_indices.IsEmpty())
 		{
 			return {};
 		}
-
-		result.m_indices.Resize(triangleIndexCount);
-		float simplificationError = 0.0f;
-		const size_t simplifiedIndexCount = meshopt_simplify(result.m_indices.GetData(),
-			mesh.outIndices.GetData(),
-			triangleIndexCount,
-			&mesh.outVertices[0].m_position.x,
-			mesh.outVertices.Num(),
-			sizeof(RHI::VertexP3N3T3B3UV2C4I4W4),
-			(std::min)(targetIndexCount, triangleIndexCount),
-			0.01f,
-			meshopt_SimplifyLockBorder,
-			&simplificationError);
-		if (simplifiedIndexCount < 3u || simplifiedIndexCount >= triangleIndexCount)
-		{
-			return {};
-		}
-		result.m_indices.Resize(simplifiedIndexCount);
-		meshopt_optimizeVertexCache(
-			result.m_indices.GetData(), result.m_indices.GetData(), result.m_indices.Num(), mesh.outVertices.Num());
 		result.m_vertices.Resize(mesh.outVertices.Num());
 		const size_t compactedVertexCount = meshopt_optimizeVertexFetch(result.m_vertices.GetData(),
 			result.m_indices.GetData(),
@@ -180,6 +153,47 @@ namespace
 	}
 }
 
+TVector<uint32_t> Sailor::ModelLodGeneration::Simplify(const ModelImporter::MeshContext& mesh, float targetRatio)
+{
+#if defined(SAILOR_HAS_MESHOPT)
+	if (!mesh.HasGeometry())
+	{
+		return {};
+	}
+
+	const size_t triangleIndexCount = mesh.outIndices.Num() - mesh.outIndices.Num() % 3u;
+	const size_t targetIndexCount =
+		(std::max)(size_t{3u}, static_cast<size_t>(triangleIndexCount * targetRatio) / 3u * 3u);
+	if (targetIndexCount >= triangleIndexCount)
+	{
+		return {};
+	}
+
+	TVector<uint32_t> indices(triangleIndexCount);
+	float simplificationError = 0.0f;
+	const size_t simplifiedIndexCount = meshopt_simplify(indices.GetData(),
+		mesh.outIndices.GetData(),
+		triangleIndexCount,
+		&mesh.outVertices[0].m_position.x,
+		mesh.outVertices.Num(),
+		sizeof(RHI::VertexP3N3T3B3UV2C4I4W4),
+		(std::min)(targetIndexCount, triangleIndexCount),
+		0.01f,
+		meshopt_SimplifyLockBorder,
+		&simplificationError);
+	if (simplifiedIndexCount < 3u || simplifiedIndexCount >= triangleIndexCount)
+	{
+		return {};
+	}
+	indices.Resize(simplifiedIndexCount);
+	meshopt_optimizeVertexCache(
+		indices.GetData(), indices.GetData(), indices.Num(), mesh.outVertices.Num());
+	return indices;
+#else
+	return {};
+#endif
+}
+
 void Sailor::ModelLodGeneration::Generate(TVector<ModelImporter::MeshContext>& meshes,
 	uint32_t numLods,
 	float reductionFactor)
@@ -200,7 +214,8 @@ void Sailor::ModelLodGeneration::Generate(TVector<ModelImporter::MeshContext>& m
 
 void Sailor::ModelLodGeneration::Prepare(const ModelAssetInfo& assetInfo, TVector<ModelImporter::MeshContext>& meshes)
 {
-	if (!assetInfo.ShouldGenerateLods() || meshes.IsEmpty())
+	if (!assetInfo.ShouldGenerateLods() || meshes.IsEmpty() ||
+		std::any_of(meshes.begin(), meshes.end(), [](const auto& mesh) { return !mesh.lods.IsEmpty(); }))
 	{
 		return;
 	}

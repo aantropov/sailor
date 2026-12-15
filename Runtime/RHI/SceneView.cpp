@@ -1,4 +1,5 @@
 #include "SceneView.h"
+#include "RHI/RenderQueue.h"
 #include "Core/StringHash.h"
 #include "ECS/CameraECS.h"
 #include "ECS/TransformECS.h"
@@ -74,8 +75,8 @@ void RHIMaterialMetadata::AppendTo(RHIInstancedMeshGroup& group, RHIMaterialPtr 
 void RHIMaterialMetadata::AppendShadowMesh(RHIShadowCasterProxy& caster, const RHIMeshPtr& mesh,
 	const glm::mat4& matrix, const RHIMaterialPtr& material, float maxCameraDistance) const
 {
-	const bool bMasked = m_renderQueueTag == "Masked"_h.GetHash();
-	if (m_renderQueueTag != "Opaque"_h.GetHash() && !bMasked) return;
+	const bool bMasked = m_renderQueueTag == RenderQueue::Masked;
+	if (m_renderQueueTag != RenderQueue::Opaque && !bMasked) return;
 
 	RHIShadowMeshProxy shadowMesh;
 	shadowMesh.m_mesh = mesh;
@@ -163,7 +164,7 @@ namespace
 		const auto& proxy = resource.m_proxy;
 		// LOD chains are complete before this immutable topology is published.
 		resource.m_bHasLods = false;
-		size_t geometryRevision = Fnv1aOffsetBasis;
+		size_t geometryRevision = size_t(Fnv1aOffsetBasis);
 		HashCombine(
 			geometryRevision,
 			proxy.m_meshes.Num(),
@@ -255,7 +256,6 @@ namespace
 		}
 		resource.m_mainRevision = mainRevision;
 
-		const size_t maskedQueue = "Masked"_h.GetHash();
 		size_t depthRevision = geometryRevision;
 		auto hashDepthMaterial = [&](const RHIMaterialPtr& material,
 			size_t renderQueue,
@@ -279,7 +279,7 @@ namespace
 				{
 					HashMaterialVersion(depthRevision, material);
 				}
-				if (renderQueue == maskedQueue)
+				if (renderQueue == RenderQueue::Masked)
 				{
 					HashCombine(
 						depthRevision,
@@ -669,75 +669,6 @@ bool RHIVisibleShadowCaster::IsInstancedMeshWithinDistance(
 	return glm::distance(cameraPosition, closestPoint) <= instanceMaxDistance;
 }
 
-float Sailor::RHI::CalculateScreenCoverage(
-	const Math::AABB& worldBounds,
-	const glm::mat4& viewMatrix,
-	const glm::mat4& projectionMatrix)
-{
-	if (!worldBounds.IsValid() ||
-		!Math::AllFinite(viewMatrix) ||
-		!Math::AllFinite(projectionMatrix))
-	{
-		return 0.0f;
-	}
-
-	const glm::vec3 min = worldBounds.m_min;
-	const glm::vec3 max = worldBounds.m_max;
-	const std::array<glm::vec3, 8u> corners = {
-		glm::vec3(min.x, min.y, min.z),
-		glm::vec3(max.x, min.y, min.z),
-		glm::vec3(min.x, max.y, min.z),
-		glm::vec3(max.x, max.y, min.z),
-		glm::vec3(min.x, min.y, max.z),
-		glm::vec3(max.x, min.y, max.z),
-		glm::vec3(min.x, max.y, max.z),
-		glm::vec3(max.x, max.y, max.z)
-	};
-
-	const glm::mat4 viewProjection = projectionMatrix * viewMatrix;
-	std::array<glm::vec4, 8u> clipCorners{};
-	uint32_t numCornersInFront = 0u;
-	for (size_t cornerIndex = 0u;
-		cornerIndex < corners.size();
-		++cornerIndex)
-	{
-		glm::vec4& clip = clipCorners[cornerIndex];
-		clip = viewProjection * glm::vec4(corners[cornerIndex], 1.0f);
-		if (!Math::AllFinite(clip))
-		{
-			return 0.0f;
-		}
-		numCornersInFront += clip.w > 1e-5f ? 1u : 0u;
-	}
-	if (numCornersInFront == 0u)
-	{
-		return 0.0f;
-	}
-	if (numCornersInFront < corners.size())
-	{
-		return 1.0f;
-	}
-
-	glm::vec2 minNdc((std::numeric_limits<float>::max)());
-	glm::vec2 maxNdc((std::numeric_limits<float>::lowest)());
-	for (const glm::vec4& clip : clipCorners)
-	{
-		const glm::vec2 ndc = glm::vec2(clip) / clip.w;
-		minNdc = glm::min(minNdc, ndc);
-		maxNdc = glm::max(maxNdc, ndc);
-	}
-
-	minNdc = glm::max(minNdc, glm::vec2(-1.0f));
-	maxNdc = glm::min(maxNdc, glm::vec2(1.0f));
-	const glm::vec2 coveredNdc = glm::max(
-		maxNdc - minNdc,
-		glm::vec2(0.0f));
-	return (std::clamp)(
-		coveredNdc.x * coveredNdc.y * 0.25f,
-		0.0f,
-		1.0f);
-}
-
 uint32_t RHI::RHILodPolicy::Resolve(float screenCoverage, uint32_t numAvailableLods) const
 {
 	return Resolve(screenCoverage, 0.0f, numAvailableLods);
@@ -907,6 +838,7 @@ void RHISceneViewSnapshot::ResetForReuse()
 	m_submissionCompletionToken.Clear();
 	m_world = nullptr;
 	m_currentTime = 0.0f;
+	m_currentMotionFrame.Clear();
 	m_previousMotionFrame.Clear();
 	m_sceneVersions.Clear();
 	m_renderMode = ESceneViewRenderMode::Lit;
@@ -997,17 +929,14 @@ void RHISceneViewSnapshot::PrepareLods(const glm::mat4& viewMatrix, const glm::m
 				return *existing;
 			}
 			const auto& policy = source->m_lodPolicy;
-			const float coverage = policy.m_cameraDistanceThresholds.IsEmpty() ?
-				CalculateScreenCoverage(proxy.GetWorldBounds(), viewMatrix, projectionMatrix) : 1.0f;
-			const float cameraDistance = glm::distance(cameraPosition,
-				glm::clamp(cameraPosition, proxy.GetWorldBounds().m_min, proxy.GetWorldBounds().m_max));
-			auto selectMesh = [&](const RHIMeshPtr& mesh, float meshCoverage, float distance, int32_t instanceBias)
+			const auto metrics = policy.Measure(proxy.GetWorldBounds(), cameraPosition, viewMatrix, projectionMatrix);
+			auto selectMesh = [&](const RHIMeshPtr& mesh, RHILodPolicy::Metrics values, int32_t instanceBias)
 				{
 					if (!mesh || mesh->GetNumLods() <= 1u)
 					{
 						return mesh;
 					}
-					uint32_t lod = policy.Resolve(meshCoverage, distance, mesh->GetNumLods());
+					uint32_t lod = policy.Resolve(values, mesh->GetNumLods());
 					if (instanceBias != 0)
 					{
 						lod = Settings::ApplyLodBias(lod, mesh->GetNumLods(),
@@ -1025,7 +954,7 @@ void RHISceneViewSnapshot::PrepareLods(const glm::mat4& viewMatrix, const glm::m
 			offsets.m_main = static_cast<uint32_t>(m_lodMeshes.Num());
 			for (const auto& mesh : source->m_meshes)
 			{
-				m_lodMeshes.Add(selectMesh(mesh, coverage, cameraDistance, 0));
+				m_lodMeshes.Add(selectMesh(mesh, metrics, 0));
 			}
 			offsets.m_shadow = static_cast<uint32_t>(m_lodMeshes.Num());
 			if (source->m_shadowCaster)
@@ -1045,7 +974,7 @@ void RHISceneViewSnapshot::PrepareLods(const glm::mat4& viewMatrix, const glm::m
 					}
 					if (!bSelected)
 					{
-						selected = selectMesh(shadowMesh.m_mesh, coverage, cameraDistance, 0);
+						selected = selectMesh(shadowMesh.m_mesh, metrics, 0);
 					}
 					m_lodMeshes.Add(std::move(selected));
 				}
@@ -1066,11 +995,8 @@ void RHISceneViewSnapshot::PrepareLods(const glm::mat4& viewMatrix, const glm::m
 						}
 						Math::AABB bounds = mesh->m_bounds;
 						bounds.Apply(proxy.ResolveInstancedMeshWorldMatrix(group, instanceIndex, meshIndex));
-						const float instanceCoverage = policy.m_cameraDistanceThresholds.IsEmpty() ?
-							CalculateScreenCoverage(bounds, viewMatrix, projectionMatrix) : 1.0f;
-						const float distance = glm::distance(cameraPosition,
-							glm::clamp(cameraPosition, bounds.m_min, bounds.m_max));
-						m_lodMeshes.Add(selectMesh(mesh, instanceCoverage, distance,
+						const auto instance = policy.Measure(bounds, cameraPosition, viewMatrix, projectionMatrix);
+						m_lodMeshes.Add(selectMesh(mesh, instance,
 							ResolveInstanceLodBias(group, instanceIndex)));
 					}
 				}
@@ -1099,11 +1025,11 @@ void RHISceneViewSnapshot::PrepareLods(const glm::mat4& viewMatrix, const glm::m
 
 uint64_t RHISceneViewSnapshot::GetMobilityRevision(EMobilityType mobility) const
 {
-	size_t result = Fnv1aOffsetBasis;
+	uint64_t result = Fnv1aOffsetBasis;
 	HashCombine(result, static_cast<uint32_t>(mobility));
 	if (!m_sceneVersions)
 	{
-		return static_cast<uint64_t>(result);
+		return result;
 	}
 
 	HashCombine(result, m_sceneVersions->Num());
@@ -1139,7 +1065,7 @@ uint64_t RHISceneViewSnapshot::GetMobilityRevision(EMobilityType mobility) const
 			revision,
 			numHandles);
 	}
-	return static_cast<uint64_t>(result);
+	return result;
 }
 
 void RHISceneView::AddSceneVersion(RHISpatialSceneVersionPtr sceneVersion)

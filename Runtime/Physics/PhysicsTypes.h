@@ -15,12 +15,19 @@ namespace Sailor::Physics
 		Dynamic
 	};
 
+	// Jolt uses the upper group for moving bodies, and four bits for the scene layer.
+	constexpr uint16_t MakeObjectLayer(ERigidBodyMotionType motionType, uint8_t layer)
+	{
+		return (motionType == ERigidBodyMotionType::Static ? 0u : 16u) | (layer & 0x0fu);
+	}
+
 	enum class ECollisionShapeType : uint8_t
 	{
 		Box = 0,
 		Sphere,
 		Capsule,
-		TriangleMesh
+		TriangleMesh,
+		ConvexHull
 	};
 
 	enum class EPhysicsContactType : uint8_t
@@ -60,6 +67,7 @@ namespace Sailor::Physics
 		uint8_t m_collisionLayer = 0;
 		bool m_bSensor = false;
 		bool m_bAllowSleeping = true;
+		bool m_bStartAsleep = false;
 		TVector<CollisionShapeDesc> m_shapes{};
 	};
 

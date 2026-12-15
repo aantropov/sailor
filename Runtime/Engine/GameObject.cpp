@@ -1,11 +1,13 @@
 #include "Engine/World.h"
 #include "Engine/GameObject.h"
 #include "Components/Component.h"
+#include "ECS/TransformECS.h"
+#if !defined(SAILOR_WEBGPU)
 #include "Components/LandscapeComponent.h"
 #include "ECS/LandscapeECS.h"
-#include "ECS/TransformECS.h"
 #include "ECS/StaticMeshRendererECS.h"
 #include "Editor/EditorViewportController.h"
+#endif
 #include "Core/LogMacros.h"
 #include <algorithm>
 
@@ -43,6 +45,7 @@ void GameObject::SetMobilityType(EMobilityType type)
 	if (m_type != type)
 	{
 		m_type = type;
+#if !defined(SAILOR_WEBGPU)
 		if (m_self && m_pWorld)
 		{
 			m_pWorld->GetECS<StaticMeshRendererECS>()->MarkDirty(m_self);
@@ -54,6 +57,7 @@ void GameObject::SetMobilityType(EMobilityType type)
 				}
 			}
 		}
+#endif
 	}
 
 	for (auto& child : m_children)
@@ -183,6 +187,7 @@ void GameObject::EditorTick(float deltaTime)
 
 void GameObject::DrawEditorSelectedGizmo()
 {
+#if !defined(SAILOR_WEBGPU)
 	auto& transform = GetTransformComponent();
 	const glm::vec4 worldPosition = transform.GetWorldPosition();
 	const glm::vec4 localScale = transform.GetScale();
@@ -209,6 +214,7 @@ void GameObject::DrawEditorSelectedGizmo()
 	{
 		m_components[i]->OnGizmo();
 	}
+#endif
 }
 
 void GameObject::Tick(float deltaTime)

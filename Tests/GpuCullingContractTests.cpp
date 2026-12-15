@@ -69,6 +69,7 @@ namespace
 	class ShadowPrepassNodeProbe : public ShadowPrepassNode
 	{
 	public:
+		using Resources = SubmissionResources;
 		using MaterialKey = CustomShadowMaterialKey;
 	};
 
@@ -399,6 +400,13 @@ renderTargets:
 
 	void TestMotionMrtFrameGraphContract()
 	{
+		const auto web = YAML::Load(ReadText(std::filesystem::path(SAILOR_TEST_SOURCE_DIR) / "Content/Web.renderer"));
+		for (const auto& pass : web["frame"])
+		{
+			Require(pass["name"].as<std::string>() != "TAA" && GetFrameGraphSetting(pass, "shader") != "Shaders/TAA.shader",
+				"the lightweight Web graph must never resolve temporal history");
+		}
+
 		for (const char* rendererPath : { "DefaultRenderer.renderer", "EditorCamera.renderer" })
 		{
 			const auto scalar = [rendererPath](const YAML::Node& node, const char* key)
@@ -428,7 +436,8 @@ renderTargets:
 					if (const auto value = entry[key]; value && value.IsScalar()) return value.as<std::string>();
 				return std::string{};
 			};
-			bool cleared = false, consumed = false;
+			const bool temporal = std::string_view(rendererPath) == "DefaultRenderer.renderer";
+			bool cleared = false, resolved = false, consumed = false;
 			uint32_t producers = 0u;
 			for (const auto& pass : renderer["frame"])
 			{
@@ -442,10 +451,21 @@ renderTargets:
 						"each ordinary scene pass must produce colour and motion together after clearing and before blur");
 					++producers;
 				}
+				if (name == "TAA")
+				{
+					Require(temporal && !resolved && !consumed && producers == 3u &&
+						GetFrameGraphSetting(pass, "shader") == "Shaders/TAA.shader" &&
+						resource(pass, "colorSampler") == "Main" && resource(pass, "color") == "TAAResult" &&
+						resource(pass, "depthSampler") == "LinearDepth" && resource(pass, "motionSampler") == "MotionVectors" &&
+						resource(pass, "historySampler") == "TAAHistory" && resource(pass, "historyDepthSampler") == "TAAHistoryDepth",
+						"TAA must resolve the complete HDR scene against its own previous colour and depth");
+					resolved = true;
+				}
 				if (GetFrameGraphSetting(pass, "shader") == "Shaders/MotionBlur.shader")
 				{
-					Require(name == "MotionBlur" && !consumed && producers == 3u && resource(pass, "motionSampler") == "MotionVectors",
-						"the motion blur node must own temporal preparation and consume all three MRT scene queues");
+					Require(name == "MotionBlur" && !consumed && producers == 3u && resolved == temporal &&
+						resource(pass, "motionSampler") == "MotionVectors" && resource(pass, "colorSampler") == (temporal ? "TAAResult" : "Main"),
+						"motion blur must consume resolved colour and motion from all three scene queues");
 					consumed = true;
 				}
 			}
@@ -1126,9 +1146,20 @@ renderTargets:
 		main.m_packet.Finalize(false);
 		capture();
 		depth.m_preparedDrawCache.Capture(view, "Opaque"_h.GetHash(), 1u, textures, 0u, true);
+		auto caster = RHI::RHIMeshPtr::Make();
+		using Shadows = ShadowPrepassNodeProbe::Resources;
+		auto shadows = view.m_submissionContext->GetOrAddFrameGraphResources<Shadows>(caster.GetRawPtr(), 0u, 0u);
+		auto& cascade = shadows->m_shadowViewCache[1u];
+		cascade = TSharedPtr<Shadows::ShadowViewResources>::Make();
+		shadows->m_activeShadowViews.Add(cascade);
+		cascade->m_packet.Add(RHI::RHIBatch(material, caster), caster, {});
+		cascade->m_packet.Finalize(false);
+		Require(caster.IsShared(), "the active cascade must retain its caster");
 		++view.m_frame;
 		view.m_currentTime += 1.0f;
 		view.m_submissionContext->BeginSubmission(3u, 0u, 10u);
+		Require(cascade && !caster.IsShared() && shadows->m_activeShadowViews.IsEmpty(),
+			"a cached cascade skipped by the next submission must release its previous casters");
 		publish(); // A new wrapper retaining the same immutable scene publication.
 		main.ResetForSubmission();
 		depth.ResetForSubmission();
@@ -1851,6 +1882,17 @@ renderTargets:
 				&snapshot.ResolveInstancedMesh(cameraView, 0u, 1u, 0u),
 				"every shadow projection must read the camera snapshot's shared per-instance mesh selection");
 		}
+
+		// The near instance barely clips the right edge after a pan. The camera
+		// stays in place and the projected size of the object has not changed.
+		const auto edgeView = glm::rotate(view, glm::radians(45.0f), glm::vec3(0, 1, 0));
+		const float edgeCoverage = RHI::CalculateScreenCoverage(nearBounds, edgeView, projection);
+		Require(edgeCoverage > 0.0f && edgeCoverage < resource->m_proxy.m_lodPolicy.m_screenCoverageThresholds[0],
+			"the fixture must cross a screen coverage threshold while remaining visible");
+		snapshot.PrepareLods(edgeView, projection);
+		Require(snapshot.ResolveInstancedMesh(snapshot.m_proxies[0], 0u, 0u, 0u) == baseMesh &&
+			snapshot.ResolveInstancedMesh(snapshot.m_shadowMapsToUpdate[0].m_meshList[0], 0u, 0u, 0u) == baseMesh,
+			"panning over a screen edge must retain the detail level in depth, color and shadows");
 
 		auto biasedProxy = resource->m_proxy;
 		biasedProxy.m_instancedGroups[0].m_instanceLodBiases = { 1, -1 };

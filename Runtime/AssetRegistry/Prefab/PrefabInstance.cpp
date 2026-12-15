@@ -366,9 +366,12 @@ bool WorldPrefab::ReconcileLinkedInstanceIds(
 	{
 		considerSeed(*savedMapping.m_second);
 	}
-	for (const auto& expandedGameObject : expandedPrefab->m_gameObjects)
+	if (expandedPrefab)
 	{
-		considerSeed(expandedGameObject.m_instanceId);
+		for (const auto& expandedGameObject : expandedPrefab->m_gameObjects)
+		{
+			considerSeed(expandedGameObject.m_instanceId);
+		}
 	}
 
 	if (instanceSeed.empty())

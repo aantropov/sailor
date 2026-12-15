@@ -1,4 +1,5 @@
 #include "DepthPrepassNode.h"
+#include "RHI/RenderQueue.h"
 #include "Core/StringHash.h"
 #include "RHI/SceneView.h"
 #include "RHI/Renderer.h"
@@ -34,7 +35,7 @@ namespace
 		{
 			data.m_materialInstance = materialInstance;
 		}
-		else if (sourceState.GetTag() == "Masked"_h.GetHash())
+		else if (sourceState.GetTag() == RenderQueue::Masked)
 		{
 			data.m_materialInstance = baseColorSampler;
 			const float effectiveAlphaCutoff = baseColorAlpha > 0.000001f ? alphaCutoff / baseColorAlpha : 2.0f;
@@ -78,7 +79,7 @@ RHI::RHIMaterialPtr DepthPrepassNode::GetOrAddDepthMaterial(
 	{
 		return source;
 	}
-	const bool bMasked = state.GetTag() == "Masked"_h.GetHash();
+	const bool bMasked = state.GetTag() == RenderQueue::Masked;
 	const auto cullMode = state.GetCullMode();
 	auto& materials = bMasked ?
 		(bSkinned ? m_skinnedMaskedDepthOnlyMaterials : m_maskedDepthOnlyMaterials) :
@@ -256,14 +257,14 @@ void DepthPrepassNode::BuildStableArenas(const RHISceneViewSnapshot& sceneView,
 	auto& packet = resources.m_packet;
 	auto& customPacket = resources.m_customPacket;
 	const uint64_t materialSubmissionId = sceneView.m_submissionContext->GetSubmissionId();
-	const bool bMaskedQueue = queueTagHash == "Masked"_h.GetHash();
+	const bool bMaskedQueue = queueTagHash == RenderQueue::Masked;
 	for (const EMobilityType mobility : { EMobilityType::Static, EMobilityType::Stationary })
 	{
 		const size_t arenaPayloadIndex = TPackedDrawPacket<PerInstanceData>::ToSegmentIndex(mobility);
-		size_t payloadRevision = Fnv1aOffsetBasis;
+		size_t payloadRevision = size_t(Fnv1aOffsetBasis);
 		HashCombine(payloadRevision, arenaPayloadIndex, queueTagHash, bMaskedQueue,
 			sceneView.m_submissionContext->GetMaterialRevision(), sceneView.GetMobilityRevision(mobility));
-		size_t arenaCacheSlot = Fnv1aOffsetBasis;
+		size_t arenaCacheSlot = size_t(Fnv1aOffsetBasis);
 		HashCombine(arenaCacheSlot, 0u, arenaPayloadIndex);
 		auto packetPayload = m_pagedArenaCache.Find(arenaCacheSlot, payloadRevision, sceneView.m_frame, &sceneState);
 		auto customPayload = m_customPagedArenaCache.Find(arenaCacheSlot, payloadRevision, sceneView.m_frame, &sceneState);
@@ -550,7 +551,7 @@ void DepthPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 	SAILOR_PROFILE_SCOPE("Build visible depth packet");
 	auto& packet = resources.m_packet;
 	auto& customPacket = resources.m_customPacket;
-	const bool bMaskedQueue = queueTagHash == "Masked"_h.GetHash();
+	const bool bMaskedQueue = queueTagHash == RenderQueue::Masked;
 	for (const auto& proxy : sceneView.m_proxies)
 	{
 		const auto* source = proxy.GetSource();
@@ -576,6 +577,10 @@ void DepthPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 			}
 
 			const auto& mesh = sceneView.ResolveMesh(proxy, i);
+			if (mesh && mesh->m_indexCount == 0u)
+			{
+				continue;
+			}
 			if (!mesh)
 			{
 				resources.m_bPacketComplete = false;
@@ -609,27 +614,10 @@ void DepthPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 
 			if (bRequiredCustomDepth || bMaskedQueue)
 			{
-				uint32_t supportedMeshesPerBatch = (std::numeric_limits<uint32_t>::max)();
-#if defined(__APPLE__)
-				bool bCurrentTextureBindings = false;
-				const auto& requestedTextures =
-					source->m_materialTextureSamplers.Num() > i ?
-					source->m_materialTextureSamplers[i] :
-					Framegraph::Details::GetDefaultRequestedTextures();
-				batch.m_textureBindings = Framegraph::Details::GetTextureBindingSet(
-					m_textureBindingCache,
-					requestedTextures,
-					sceneView.m_frame,
-					supportedMeshesPerBatch,
-					bCurrentTextureBindings);
-				resources.m_bPacketComplete &= bCurrentTextureBindings;
-#else
-				batch.m_textureBindings = App::GetSubmodule<TextureImporter>()->GetTextureSamplersBindingSet();
-#endif
-				batch.m_supportedMeshesPerBatch = supportedMeshesPerBatch;
+				resources.m_bPacketComplete &= Framegraph::Details::BindBatchTextures(m_textureBindingCache, sceneView.m_frame,
+					batch, source->m_materialTextureSamplers, i, sourceMaterial);
 				if (!batch.m_textureBindings)
 				{
-					resources.m_bPacketComplete = false;
 					continue;
 				}
 			}
@@ -741,27 +729,10 @@ void DepthPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 
 				if (bRequiredCustomDepth || bMaskedQueue)
 				{
-					uint32_t supportedMeshesPerBatch = (std::numeric_limits<uint32_t>::max)();
-#if defined(__APPLE__)
-					bool bCurrentTextureBindings = false;
-					const auto& requestedTextures =
-						meshIndex < group.m_materialTextureSamplers.Num() ?
-						group.m_materialTextureSamplers[meshIndex] :
-						Framegraph::Details::GetDefaultRequestedTextures();
-					batchTemplate.m_textureBindings = Framegraph::Details::GetTextureBindingSet(
-						m_textureBindingCache,
-						requestedTextures,
-						sceneView.m_frame,
-						supportedMeshesPerBatch,
-						bCurrentTextureBindings);
-					resources.m_bPacketComplete &= bCurrentTextureBindings;
-#else
-					batchTemplate.m_textureBindings = App::GetSubmodule<TextureImporter>()->GetTextureSamplersBindingSet();
-#endif
-					batchTemplate.m_supportedMeshesPerBatch = supportedMeshesPerBatch;
+					resources.m_bPacketComplete &= Framegraph::Details::BindBatchTextures(m_textureBindingCache, sceneView.m_frame,
+						batchTemplate, group.m_materialTextureSamplers, meshIndex, sourceMaterial);
 					if (!batchTemplate.m_textureBindings)
 					{
-						resources.m_bPacketComplete = false;
 						continue;
 					}
 				}
@@ -780,6 +751,10 @@ void DepthPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 					}
 					const auto& mesh = sceneView.ResolveInstancedMesh(
 						proxy, groupIndex, instanceIndex, meshIndex);
+					if (mesh && mesh->m_indexCount == 0u)
+					{
+						continue;
+					}
 					if (!mesh)
 					{
 						resources.m_bPacketComplete = false;
@@ -874,7 +849,7 @@ void DepthPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListP
 	TryGetString("GPUCulling"_h, gpuCullingSetting);
 	const uint32_t compactCount = resources->m_packet.GetNumStorageInstances();
 	const uint32_t compactIndexCount = resources->m_packet.GetNumDrawInstances();
-	const bool bGpuCullingRequested = gpuCullingSetting == "true";
+	const bool bGpuCullingRequested = gpuCullingSetting == "true" && driver->SupportsIndirectFirstInstance();
 	std::string_view occlusionCullingSetting;
 	TryGetString("OcclusionCulling"_h, occlusionCullingSetting);
 	const size_t compactIndexCapacity =
@@ -1044,7 +1019,7 @@ void DepthPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListP
 
 	if ((drawCompact || drawCustom) && commands->BeginRenderPass(commandList, NoColorAttachments, NoColorAttachments,
 		depthAttachment, depthResolve, glm::vec4(0, 0, depthAttachment->GetExtent().x, depthAttachment->GetExtent().y),
-		glm::ivec2(0, 0), clearDepth == "true", glm::vec4(0.0f), 0.0f, true, true))
+		glm::ivec2(0, 0), clearDepth == "true", glm::vec4(0.0f), 0.0f, frameGraph->UsesMsaa(), true))
 	{
 		const glm::vec2 depthRange(0.0f, 1.0f);
 		if (drawCompact)

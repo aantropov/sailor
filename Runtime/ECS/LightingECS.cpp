@@ -21,6 +21,24 @@ using namespace Sailor::Tasks;
 
 namespace Sailor::LightingECSInternal
 {
+	Math::Sphere LocalLightInfluence(const LightData& light, const glm::vec3& position, const glm::vec3& direction)
+	{
+		const float radius = (std::max)(light.m_radius, 0.01f);
+		if (light.m_type != ELightType::Spot || light.m_cutOff.y >= 90.0f)
+		{
+			return { position, radius };
+		}
+
+		// Bound the radius-limited cone so lights aimed away from the camera
+		// do not consume shadow passes or space in the atlas.
+		const float angle = glm::radians(light.m_cutOff.y);
+		const float cosine = glm::cos(angle);
+		const bool narrow = light.m_cutOff.y <= 45.0f;
+		const float center = narrow ? radius / (2.0f * cosine) : radius * cosine;
+		return { position + glm::normalize(direction) * center,
+			(narrow ? center : radius * glm::sin(angle)) + 0.01f };
+	}
+
 	TSharedPtr<const TVector<LightingECS::LightShaderData>> AcquireLightsSnapshot(
 		TVector<TSharedPtr<TVector<LightingECS::LightShaderData>>>& pool,
 		const TVector<LightingECS::LightShaderData>& source)
@@ -123,7 +141,9 @@ TObjectPtr<SkyComponent> LightingECS::GetSky() const
 
 void LightingECS::BeginPlay()
 {
+#if !defined(SAILOR_WEBGPU)
 	m_localReflection = TSharedPtr<LocalReflectionCaptureState>::Make();
+#endif
 	m_shadows.m_mapsMb = 0.0f;
 	m_shadows.m_csmMapsMb = 0.0f;
 	m_shadows.m_localAllocationRevision = 0ull;
@@ -312,8 +332,10 @@ void LightingECS::Tick(float deltaTime)
 
 void LightingECS::EndPlay()
 {
+#if !defined(SAILOR_WEBGPU)
 	ResetLocalReflection();
 	m_localReflection.Clear();
+#endif
 	m_skies.Clear();
 	m_cpuLightsData.Clear();
 	m_publishedLightsData.Clear();
@@ -325,16 +347,23 @@ void LightingECS::EndPlay()
 
 void LightingECS::GetLightsInFrustum(const Math::Frustum& frustum,
 	const Math::Transform& cameraTransform,
+	bool bLocalShadows,
 	TVector<RHI::RHILightProxy>& outDirectionalLights,
 	TVector<RHI::RHILightProxy>& outSortedPointLights,
 	TVector<RHI::RHILightProxy>& outSortedSpotLights)
 {
 	SAILOR_PROFILE_FUNCTION();
 
-	// TODO: Cache lights that cast shadows separately to decrease algo complexity
-	const size_t numGpuLightSlots = GetGpuLightSlotsCount(m_components.Num());
+	// With directional shadows only, the shadow caster is already known.
+	const size_t slots = GetGpuLightSlotsCount(m_components.Num());
+	const size_t first = bLocalShadows ? 0u : m_shadows.m_directionalLightIndex;
+	if (first >= slots)
+	{
+		return;
+	}
+	const size_t end = bLocalShadows ? slots : first + 1u;
 	const auto& graphicsProfile = App::GetActiveGraphicsSettings();
-	for (size_t index = 0; index < numGpuLightSlots; index++)
+	for (size_t index = first; index < end; ++index)
 	{
 		auto& light = m_components[index];
 		if (light.m_shadowType != RHI::EShadowType::None && light.m_bIsActive &&
@@ -365,21 +394,8 @@ void LightingECS::GetLightsInFrustum(const Math::Frustum& frustum,
 
 			if (light.m_type != ELightType::Directional)
 			{
-				const float radius = (std::max)(light.m_radius, 0.01f);
 				const glm::vec3 worldPosition = ownerTransform.GetWorldPosition();
-				Math::Sphere influence(worldPosition, radius);
-				if (light.m_type == ELightType::Spot && light.m_cutOff.y < 90.0f)
-				{
-					// Enclose the radius-limited cone so lights aimed away from the
-					// camera don't consume shadow passes or space in the atlas.
-					const float outerAngle = glm::radians(light.m_cutOff.y);
-					const float cosAngle = glm::cos(outerAngle);
-					const bool bNarrow = light.m_cutOff.y <= 45.0f;
-					const float center = bNarrow ? radius / (2.0f * cosAngle) : radius * cosAngle;
-					influence.m_center += glm::normalize(ownerTransform.GetForwardVector()) * center;
-					influence.m_radius = (bNarrow ? center : radius * glm::sin(outerAngle)) + 0.01f;
-				}
-
+				const auto influence = LocalLightInfluence(light, worldPosition, ownerTransform.GetForwardVector());
 				if (frustum.OverlapsSphere(influence))
 				{
 					// TODO: Sort by screen size, not by distance to camera

@@ -9,6 +9,7 @@
 #include "FrameGraph/LocalReflection.h"
 #include "RHI/GlobalIllumination.h"
 #include "RHI/Lighting.h"
+#include "RHI/Cubemap.h"
 #include "RHI/GpuCulling.h"
 #include "FrameGraph/DepthPrepassNode.h"
 #include "FrameGraph/LightCullingNode.h"
@@ -2304,6 +2305,10 @@ void main() { result.value = params.value; }
 		RequireSpirvStorageBufferArrayStride(skinnedMotion, 0u, 2u, sizeof(glm::mat4));
 		RequireSpirvStorageBufferArrayStride(skinnedMotion, 2u, 0u, sizeof(Framegraph::RenderSceneNode::PerInstanceData));
 		compileRuntimeFragment("Shaders/Standard_glTF.shader", { "MOTIONS", "ALPHA_CUTOUT", "TRANSMISSION", "CLEAR_COAT", "SHEEN" });
+		compileRuntimeVertex("Shaders/TAA.shader", {});
+		const ReflectedShader taa(compileRuntimeFragment("Shaders/TAA.shader", {}));
+		for (uint32_t binding = 1u; binding <= 5u; ++binding)
+			RequireSpirvCombinedImageSamplerBinding(taa, 1u, binding);
 		const ReflectedShader motionBlur(compileRuntimeFragment("Shaders/MotionBlur.shader", {}));
 		RequireSpirvCombinedImageSamplerBinding(motionBlur, 1u, 3u);
 		compileRuntimeFragment("Shaders/MotionBlur.shader", { "DEBUG_MOTIONS" });
@@ -2337,6 +2342,7 @@ void main() { result.value = params.value; }
 			{ "CLOUDS", "DITHER" })));
 		RequireSkyUniformLayout(ReflectedShader(compileRuntimeFragment("Shaders/SunShafts.shader", {})));
 		compileRuntimeFragment("Shaders/Tonemapping.shader", { "AGX" });
+		compileRuntimeFragment("Shaders/Tonemapping.shader", { "AGX", "ENVIRONMENT_EXPOSURE" });
 		compileRuntimeFragment("Shaders/Tonemapping.shader", { "ACES" });
 		compileRuntimeFragment(
 			"Shaders/Tonemapping.shader",
@@ -2397,17 +2403,33 @@ void main() { result.value = params.value; }
 		compileRuntimeCompute("Shaders/ComputeAverageLuminance.shader");
 		compileRuntimeCompute("Shaders/ComputeBloomDownscale.shader");
 		compileRuntimeCompute("Shaders/ComputeBloomUpscale.shader");
+		const auto requireEnvironmentGroup = [](const ReflectedShader& shader)
+		{
+			const auto& module = shader.GetModule();
+			Require(module.entry_point_count == 1u, "environment kernel must have one entry point");
+			const auto& size = module.entry_points[0].local_size;
+			Require(size.x == RHI::EnvironmentGroupSize && size.y == RHI::EnvironmentGroupSize && size.z == 1u,
+				"environment kernel workgroup must match the shared dispatch size");
+		};
 		const ReflectedShader brdfLut(compileRuntimeCompute("Shaders/ComputeBrdfLut.shader"));
+		requireEnvironmentGroup(brdfLut);
 		RequireSpirvStorageImageBinding(brdfLut, 0u, 0u);
-		const ReflectedShader sheenEnvironment(compileRuntimeCompute("Shaders/ComputeSheenEnvMap.shader"));
-		RequireSpirvCombinedImageSamplerBinding(
-			sheenEnvironment,
-			0u,
-			0u);
-		RequireSpirvStorageImageBinding(
-			sheenEnvironment,
-			0u,
-			1u);
+		for (const auto* path : { "Shaders/ComputeSheenEnvMap.shader", "Shaders/ComputeEnvMap_IBL.shader",
+			"Shaders/ComputeIrradianceMap.shader", "Shaders/ComputeEquirect2Cube.shader" })
+		{
+			const ReflectedShader filter(compileRuntimeCompute(path));
+			requireEnvironmentGroup(filter);
+			RequireSpirvCombinedImageSamplerBinding(filter, 0u, 0u);
+			RequireSpirvStorageImageBinding(filter, 0u, 1u);
+			Require(filter.FindBinding(0u, 1u)->count == 1u, "each dispatch writes one cubemap mip");
+			const auto& module = filter.GetModule();
+			if (module.push_constant_block_count)
+			{
+				const auto& block = module.push_constant_blocks[0];
+				Require(block.member_count == 1u && block.members[0].offset == 0u && block.members[0].size == sizeof(float),
+					"the reflection filter only pushes roughness");
+			}
+		}
 		const ReflectedShader giResolve(compileRuntimeCompute("Shaders/GlobalIlluminationResolve.shader"));
 		for (uint32_t binding = 12u; binding <= 14u; ++binding)
 		{

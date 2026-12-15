@@ -40,6 +40,7 @@ namespace Sailor::LandscapeInternal
 		return glm::mix(a, b, tz);
 	}
 
+#if !defined(SAILOR_WEBGPU)
 	bool TryLoadVegetationAsset(LandscapeData& data)
 	{
 		if (!data.m_bReloadVegetationAsset)
@@ -225,6 +226,8 @@ namespace Sailor::LandscapeInternal
 		return true;
 	}
 
+#endif
+
 	uint64_t CalculateGrassViewRevision(const LandscapeData& data,
 		uint32_t instanceCapacity,
 		const glm::mat4& inverseOwnerMatrix,
@@ -245,7 +248,7 @@ namespace Sailor::LandscapeInternal
 				static_cast<double>((std::numeric_limits<int64_t>::max)())));
 		};
 
-		size_t result = Fnv1aOffsetBasis;
+		size_t result = static_cast<size_t>(Fnv1aOffsetBasis);
 		HashCombine(result, cameraPositions.Num());
 		for (const glm::vec3& worldPosition : cameraPositions)
 		{

@@ -1095,6 +1095,9 @@ namespace
 		current.m_frameData.m_viewportSize.x += 1;
 		Require(!IsMotionHistoryContinuous(previous, current), "render-size changes must invalidate history");
 		current.m_frameData.m_viewportSize = previous.m_frameData.m_viewportSize;
+		current.m_frameData.m_projection[0].x *= 2.0f;
+		Require(!IsMotionHistoryContinuous(previous, current), "abrupt lens changes must invalidate projection history");
+		current.m_frameData.m_projection = previous.m_frameData.m_projection;
 		current.m_frameData.m_currentTime = 2.0f;
 		Require(!IsMotionHistoryContinuous(previous, current), "a long suspended render must not stretch the shutter");
 		current.m_frameData.m_currentTime = 0.5f;
@@ -1108,6 +1111,57 @@ namespace
 		const auto revision = camera.GetMotionHistoryRevision();
 		camera.ResetMotionHistory();
 		Require(camera.GetMotionHistoryRevision() != revision, "camera reset must survive snapshot copying");
+	}
+
+	void TestTemporalProjection()
+	{
+		RHISceneViewSnapshot view;
+		const glm::ivec2 extent(1280, 720);
+		const auto projection = glm::perspective(glm::radians(65.0f), 16.0f / 9.0f, 0.1f, 500.f);
+		view.m_camera = TUniquePtr<CameraData>::Make();
+		view.m_camera->SetProjectionMatrix(projection);
+		view.m_camera->SetViewMatrix(glm::mat4(1.0f));
+		view.m_deltaTime = 1.f / 60.f;
+		view.m_cameraTransform.m_position = glm::vec4(0, 0, 0, 1);
+		RHIMotionHistory taa, blur;
+		glm::vec2 sum(0.f);
+		for (uint32_t i = 0; i < 10; ++i)
+		{
+			view.m_currentTime += view.m_deltaTime;
+			view.m_submissionCompletionToken = RHISubmissionCompletionTokenPtr::Make();
+			const auto previous = view.m_currentMotionFrame;
+			taa.Prepare(view, extent, 1.f);
+			const auto frame = view.m_currentMotionFrame;
+			blur.Prepare(view, extent);
+			Require(frame && view.m_currentMotionFrame == frame && view.m_camera->GetProjectionMatrix() == projection,
+				"TAA and blur must share one raster sample without jittering culling or shadow fitting");
+			if (i == 0 || i == 8)
+			{
+				Require(!view.m_previousMotionFrame && frame->m_sampleIndex == 0,
+					"history must start clean and reject a failed submission");
+			}
+			else
+			{
+				Require(view.m_previousMotionFrame == previous && frame->m_sampleIndex == previous->m_sampleIndex + 1,
+					"the previous camera must match the last successful raster sample");
+			}
+			const auto& data = frame->m_frameData;
+			const glm::vec2 shift = glm::vec2(data.m_projection[2]) * glm::vec2(extent) * 0.5f;
+			Require(glm::length(shift) > 0.f && glm::all(glm::lessThan(glm::abs(shift), glm::vec2(0.5f))),
+				"each temporal sample must stay inside its pixel");
+			const auto identity = data.m_invProjection * data.m_projection;
+			for (uint32_t column = 0; column < 4; ++column)
+				Require(glm::length(identity[column] - glm::mat4(1.f)[column]) < 0.0001f,
+					"depth reconstruction must use the inverse of the raster projection");
+			if (i < 8) sum += shift;
+			view.m_submissionCompletionToken->Complete(i != 7);
+		}
+		Require(glm::length(sum) < 0.0001f, "the temporal sample pattern must be centred");
+		view.m_submissionCompletionToken = RHISubmissionCompletionTokenPtr::Make();
+		view.m_currentTime += view.m_deltaTime;
+		blur.Prepare(view, extent);
+		Require(view.m_currentMotionFrame->m_frameData.m_projection == projection,
+			"a graph without TAA must leave the raster projection untouched");
 	}
 
 	void TestObjectMotionUsesRenderedVersions()
@@ -1274,6 +1328,7 @@ int main()
 		TestVisibilityAcrossScenePublication();
 		TestBlitFormatConversionPath();
 		TestMotionHistoryContinuity();
+		TestTemporalProjection();
 		TestObjectMotionUsesRenderedVersions();
 		TestDebugRecordingIsASubmissionPrerequisite();
 	}

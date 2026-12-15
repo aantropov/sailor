@@ -375,6 +375,46 @@ namespace
 		std::cout << "Exposure history: positive stale first target, warm dt=0 retention, replacement, Clear and refused first dispatch retry passed\n";
 	}
 
+	void TestHighlightProtection(ShaderSetPtr histogram, ShaderSetPtr average)
+	{
+		auto commands = Renderer::GetDriverCommands();
+		auto graph = RHIFrameGraphPtr::Make();
+		auto input = Texture(32, 1, EFormat::R16G16B16A16_SFLOAT);
+		auto bright = Texture(1, 1, EFormat::R16G16B16A16_SFLOAT);
+		auto output = Texture(1, 1, EFormat::R32_SFLOAT);
+		auto node = TRefPtr<ExposureProbe>::Make();
+		node->Shaders(histogram, average);
+		node->SetVec4("adaptation"_h, glm::vec4(-16, 16, 1, 1));
+		node->SetRHIResource("hdrColor"_h, input);
+		node->SetRHIResource("averageLuminance"_h, output);
+		auto meter = [&](float base, int side, float limit)
+		{
+			RecordedFrame frame{ Renderer::GetDriver()->CreateCommandList(false, ECommandListQueue::Graphics), {} };
+			auto cmd = frame.m_command;
+			commands->BeginCommandList(cmd, true);
+			Clear(cmd, input, glm::vec4(base));
+			Clear(cmd, bright, glm::vec4(base * 256.0f));
+			commands->ImageMemoryBarrier(cmd, bright, EImageLayout::TransferSrcOptimal);
+			commands->ImageMemoryBarrier(cmd, input, EImageLayout::TransferDstOptimal);
+			Require(commands->BlitImage(cmd, bright, input, { 0, 0, 1, 1 }, { 0, 0, side, side }, ETextureFiltration::Nearest),
+				"the highlight patch must reach the HDR target");
+			commands->ImageMemoryBarrier(cmd, input, input->GetDefaultLayout());
+			node->ResetHistory();
+			node->SetVec4("metering"_h, glm::vec4(0, 0, 0.98f, limit));
+			RHISceneViewSnapshot scene;
+			node->Process(graph, cmd, cmd, scene);
+			auto value = Read(cmd, output);
+			Finish(frame);
+			frame.Complete("Highlight metering");
+			return value.Read(0, 0);
+		};
+		const float ratio = meter(16, 16, 2.5f) / meter(16, 16, 0);
+		Require(std::abs(std::log2(ratio) - 2.5f) < 0.01f, "a bright sky must apply the configured EV limit");
+		Require(meter(16, 1, 2.5f) == meter(16, 1, 0), "a clipped sun pixel must leave exposure unchanged");
+		Require(meter(0.01f, 16, 2.5f) == meter(0.01f, 16, 0), "night lighting must retain its exposure");
+		std::cout << "Highlight metering passed for backlight, isolated highlights and night lighting\n";
+	}
+
 	void TestExposure(ShaderSetPtr histogram, ShaderSetPtr averageShader, bool named, bool surface)
 	{
 		auto& driver = Renderer::GetDriver();
@@ -437,6 +477,8 @@ namespace Sailor::Tests
 		auto task = Tasks::CreateTaskWithResult<std::string>("Post-processing resource replacement"_h, [=]()
 		{
 			std::string failures;
+			try { TestHighlightProtection(histogram, average); }
+			catch (const std::exception& error) { failures += std::format("{}\n", error.what()); }
 			try { TestExposureHistoryReset(histogram, average); }
 			catch (const std::exception& error) { failures += std::format("{}\n", error.what()); }
 			try { TestBloomThreshold(down); }

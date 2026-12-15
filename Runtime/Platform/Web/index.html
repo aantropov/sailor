@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0a1019">
+  <link rel="icon" href="data:,">
+  <title>Sailor</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: #0a1019; color: #f5f8ff; font: 16px system-ui, sans-serif; }
+    canvas { width: 100%; height: 100%; outline: none; touch-action: none; }
+    canvas:not([hidden]) { display: block; }
+    section { position: fixed; inset: 0; background: radial-gradient(ellipse at 50% 115%, #163c52, #0a1019 72%); }
+    section:not([hidden]) { display: grid; place-items: center; }
+    main { width: min(25rem, 84vw); text-align: center; }
+    svg { width: 4.25rem; color: #96ede4; }
+    h1 { margin: 1rem 0; font-size: 1.5rem; font-weight: 550; overflow-wrap: anywhere; }
+    p { color: #c0d0de; line-height: 1.5; overflow-wrap: anywhere; }
+    progress { accent-color: #75ded6; width: 100%; height: .4rem; border: none; border-radius: .25rem; overflow: hidden; }
+    progress::-webkit-progress-bar { background: #254056; }
+    progress::-webkit-progress-value { background: #75ded6; }
+  </style>
+</head>
+<body>
+  <canvas id="sailor" tabindex="0" aria-label="Game"></canvas>
+  <section id="loading" role="status">
+    <main>
+      <svg viewBox="0 0 80 72" fill="currentColor" aria-hidden="true">
+        <path d="M36 4 9 47h27zm5 7v36h24zM5 52l13 13h42l14-13z"/>
+      </svg>
+      <h1>Sailor</h1>
+      <progress max="4" value="0"></progress>
+      <p>Loading game…</p>
+    </main>
+  </section>
+  <script>
+    if (location.protocol === "file:")
+    {
+      document.querySelector("p").textContent = "Use Build & Run or serve this folder on localhost or HTTPS.";
+      document.querySelector("progress").hidden = true;
+    }
+  </script>
+  <script type="module" src="./Player.mjs"></script>
+</body>
+</html>

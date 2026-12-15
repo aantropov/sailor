@@ -3072,8 +3072,8 @@ bool VulkanGraphicsDriver::ConvertEquirect2Cubemap(RHI::RHICommandListPtr cmd, R
 	// Every destination texel needs a ray, independently of the source resolution.
 	const auto extent = cubemap->GetExtent();
 	Dispatch(cmd, m_pEquirect2Cubemap->GetComputeShaderRHI(),
-		(static_cast<uint32_t>(extent.x) + 31u) / 32u,
-		(static_cast<uint32_t>(extent.y) + 31u) / 32u,
+		RHI::EnvironmentGroupCount(extent.x),
+		RHI::EnvironmentGroupCount(extent.y),
 		6u,
 		{ computeEquirect2Cubemap },
 		nullptr, 0);

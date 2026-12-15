@@ -13,14 +13,22 @@ internal static class WorldChunkGeometry
     internal readonly record struct Vertex(Vector3 Position, Vector3 Normal, Vector2 Uv, Vector4 Color);
     internal sealed record Surface(string Material, Vertex[] Vertices, uint[] Indices);
 
-    internal static IReadOnlyList<Surface> Read(string path, Matrix4x4 world, IReadOnlyList<string> materials,
-        int meshIndex, bool flipUv, CancellationToken cancellationToken)
+    // Match Math::SafeNormalize when accumulating the glTF triangle directions.
+    static Vector3 UnitDirection(Vector3 direction)
+    {
+        const float epsilon = 1.1920929e-7f; // std::numeric_limits<float>::epsilon()
+        float lengthSquared = direction.LengthSquared();
+        return lengthSquared > epsilon && float.IsFinite(lengthSquared)
+            ? direction / MathF.Sqrt(lengthSquared) : Vector3.Zero;
+    }
+
+    internal static JsonDocument OpenGltf(string path, out List<ReadOnlyMemory<byte>> buffers)
     {
         const uint jsonChunk = 0x4E4F534A;
         const uint binaryChunk = 0x004E4942;
         var input = File.ReadAllBytes(path);
         ReadOnlyMemory<byte> json = input;
-        var buffers = new List<ReadOnlyMemory<byte>>();
+        buffers = [];
         if (Path.GetExtension(path).Equals(".glb", StringComparison.OrdinalIgnoreCase))
         {
             if (input.Length < 12 || ReadUInt(input) != 0x46546C67 ||
@@ -52,26 +60,43 @@ internal static class WorldChunkGeometry
                 offset += length;
             }
         }
-        using var document = JsonDocument.Parse(json);
+        return JsonDocument.Parse(json);
+    }
+
+    internal static ReadOnlyMemory<byte> ReadGltfUri(string directory, string? uri)
+    {
+        if (uri is not null && uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+        {
+            int separator = uri.IndexOf(',');
+            if (separator <= 0 || !uri[..separator].EndsWith(";base64", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException("Expected a base64 glTF data URI.");
+            }
+            return Convert.FromBase64String(uri[(separator + 1)..]);
+        }
+        return File.ReadAllBytes(ResolveGltfUri(directory, uri));
+    }
+
+    internal static string ResolveGltfUri(string directory, string? uri)
+    {
+        if (string.IsNullOrEmpty(uri) || uri.Contains(':') || Path.IsPathRooted(uri))
+        {
+            throw new InvalidDataException("GLTF resource must be a contained file.");
+        }
+        return WorkspacePathPolicy.ResolveOwnedPath(directory, Uri.UnescapeDataString(uri), "glTF resource");
+    }
+
+    internal static IReadOnlyList<Surface> Read(string path, Matrix4x4 world, IReadOnlyList<string> materials,
+        int meshIndex, bool flipUv, CancellationToken cancellationToken)
+    {
+        using var document = OpenGltf(path, out var buffers);
         var root = document.RootElement;
         if (Items(root, "skins").Length != 0 || Items(root, "animations").Length != 0)
         {
             throw new InvalidDataException("Animated or skinned model remains resident.");
         }
 
-        string directory = Path.GetDirectoryName(path)!;
-        foreach (var buffer in Items(root, "buffers").Skip(buffers.Count))
-        {
-            var uri = buffer.GetProperty("uri").GetString();
-            if (string.IsNullOrEmpty(uri) || uri.Contains(':') || Path.IsPathRooted(uri))
-            {
-                throw new InvalidDataException("GLTF buffer must be a local contained file.");
-            }
-            var source = WorkspacePathPolicy.ResolveOwnedPath(directory, Uri.UnescapeDataString(uri), "glTF buffer");
-            buffers.Add(File.ReadAllBytes(source));
-        }
-        var accessors = Items(root, "accessors");
-        var views = Items(root, "bufferViews");
+        var gltf = new Gltf(path, root, buffers);
         var meshes = Items(root, "meshes");
         var nodes = Items(root, "nodes");
         var scenes = Items(root, "scenes");
@@ -110,7 +135,8 @@ internal static class WorldChunkGeometry
                 var normalMatrix = Matrix4x4.Transpose(inverse);
                 foreach (var primitive in Items(meshes[mesh], "primitives"))
                 {
-                    surfaces.Add(ReadPrimitive(primitive, matrix, normalMatrix));
+                    int skin = Integer(node, "skin", -1);
+                    surfaces.Add(ReadPrimitive(primitive, matrix, normalMatrix, skin));
                 }
             }
             foreach (var child in Items(node, "children"))
@@ -120,7 +146,7 @@ internal static class WorldChunkGeometry
             visiting.Remove(index);
         }
 
-        Surface ReadPrimitive(JsonElement primitive, Matrix4x4 matrix, Matrix4x4 normalMatrix)
+        Surface ReadPrimitive(JsonElement primitive, Matrix4x4 matrix, Matrix4x4 normalMatrix, int skin)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (Integer(primitive, "mode", 4) != 4 || Items(primitive, "targets").Length != 0 ||
@@ -129,23 +155,23 @@ internal static class WorldChunkGeometry
                 throw new InvalidDataException("Unsupported glTF primitive remains resident.");
             }
             var attributes = primitive.GetProperty("attributes");
-            if (attributes.TryGetProperty("JOINTS_0", out _) || attributes.TryGetProperty("WEIGHTS_0", out _))
-            {
-                throw new InvalidDataException("Skinned glTF primitive remains resident.");
-            }
             int material = Integer(primitive, "material", 0);
             if (material < 0 || material >= materials.Count || !Guid.TryParse(materials[material], out _))
             {
                 throw new InvalidDataException("Primitive is missing a valid material asset mapping.");
             }
 
-            var positions = GetAccessor(attributes.GetProperty("POSITION").GetInt32(), 3);
+            var positions = gltf.GetAccessor(attributes.GetProperty("POSITION").GetInt32(), 3);
+            if (skin >= 0 || attributes.TryGetProperty("JOINTS_0", out _) || attributes.TryGetProperty("WEIGHTS_0", out _))
+            {
+                throw new InvalidDataException("Invalid or non-static skinned glTF primitive.");
+            }
             var normals = Attribute("NORMAL", 3);
             var uv = Attribute("TEXCOORD_0", 2);
             var color = Attribute("COLOR_0", 3, 4);
             var vertices = new Vertex[positions.Count];
             var indices = primitive.TryGetProperty("indices", out var indexAccessor)
-                ? ReadIndices(GetAccessor(indexAccessor.GetInt32(), 1))
+                ? ReadIndices(gltf.GetAccessor(indexAccessor.GetInt32(), 1))
                 : Enumerable.Range(0, vertices.Length).Select(index => (uint)index).ToArray();
             if (indices.Length == 0 || indices.Length % 3 != 0 || indices.Any(index => index >= vertices.Length))
             {
@@ -167,13 +193,14 @@ internal static class WorldChunkGeometry
                     cancellationToken.ThrowIfCancellationRequested();
                 }
                 var texcoord = uv is { } u ? new Vector2(u.Value(i, 0), u.Value(i, 1)) : Vector2.Zero;
-                if (flipUv)
+                if (flipUv && uv.HasValue)
                 {
                     texcoord.Y = 1 - texcoord.Y;
                 }
+                var normal = normals?.Vector(i) ?? Vector3.Zero;
                 vertices[i] = new(
                     Vector3.Transform(positions.Vector(i), matrix),
-                    normals is { } n ? Vector3.TransformNormal(n.Vector(i), normalMatrix) : Vector3.Zero,
+                    Vector3.TransformNormal(normal, normalMatrix),
                     texcoord,
                     color is { } c ? new(c.Value(i, 0), c.Value(i, 1), c.Value(i, 2), c.Width == 4 ? c.Value(i, 3) : 1) : Vector4.One);
             }
@@ -184,7 +211,7 @@ internal static class WorldChunkGeometry
                     var a = indices[i];
                     var b = indices[i + 1];
                     var c = indices[i + 2];
-                    var face = Vector3.Cross(vertices[b].Position - vertices[a].Position, vertices[c].Position - vertices[a].Position);
+                    var face = UnitDirection(Vector3.Cross(vertices[b].Position - vertices[a].Position, vertices[c].Position - vertices[a].Position));
                     vertices[a] = vertices[a] with { Normal = vertices[a].Normal + face };
                     vertices[b] = vertices[b] with { Normal = vertices[b].Normal + face };
                     vertices[c] = vertices[c] with { Normal = vertices[c].Normal + face };
@@ -195,7 +222,7 @@ internal static class WorldChunkGeometry
                 var normal = vertices[i].Normal;
                 vertices[i] = vertices[i] with { Normal = normal / Math.Max(normal.Length(), 1e-20f) };
             }
-            if (ContainsInvalidVertex(vertices))
+            if (ContainsNonFinite(vertices))
             {
                 throw new InvalidDataException("Nonfinite glTF vertex attribute.");
             }
@@ -207,7 +234,7 @@ internal static class WorldChunkGeometry
                 {
                     return null;
                 }
-                var accessor = GetAccessor(accessorIndex.GetInt32(), widths);
+                var accessor = gltf.GetAccessor(accessorIndex.GetInt32(), widths);
                 if (accessor.Count != positions.Count)
                 {
                     throw new InvalidDataException("glTF attribute counts differ.");
@@ -216,7 +243,25 @@ internal static class WorldChunkGeometry
             }
         }
 
-        Accessor GetAccessor(int index, params int[] widths)
+    }
+
+    sealed class Gltf
+    {
+        readonly JsonElement[] accessors, views;
+        readonly List<ReadOnlyMemory<byte>> buffers;
+
+        internal Gltf(string path, JsonElement root, List<ReadOnlyMemory<byte>> data)
+        {
+            buffers = data;
+            foreach (var buffer in Items(root, "buffers").Skip(buffers.Count))
+            {
+                buffers.Add(ReadGltfUri(Path.GetDirectoryName(path)!, buffer.GetProperty("uri").GetString()));
+            }
+            accessors = Items(root, "accessors");
+            views = Items(root, "bufferViews");
+        }
+
+        internal Accessor GetAccessor(int index, params int[] widths)
         {
             var accessor = accessors[index];
             if (accessor.TryGetProperty("sparse", out _) || !accessor.TryGetProperty("bufferView", out var viewIndex))
@@ -231,7 +276,7 @@ internal static class WorldChunkGeometry
             int type = accessor.GetProperty("componentType").GetInt32();
             int size = type switch { 5120 or 5121 => 1, 5122 or 5123 => 2, 5125 or 5126 => 4,
                 _ => throw new InvalidDataException("Unsupported accessor component type.") };
-            int width = accessor.GetProperty("type").GetString() switch { "SCALAR" => 1, "VEC2" => 2, "VEC3" => 3, "VEC4" => 4, _ => 0 };
+            int width = accessor.GetProperty("type").GetString() switch { "SCALAR" => 1, "VEC2" => 2, "VEC3" => 3, "VEC4" => 4, "MAT4" => 16, _ => 0 };
             int count = accessor.GetProperty("count").GetInt32();
             int stride = Integer(view, "byteStride", size * width);
             int viewOffset = Integer(view, "byteOffset", 0);
@@ -270,22 +315,6 @@ internal static class WorldChunkGeometry
         return new(material, vertices, indices);
     }
 
-    internal static uint[] SimplifyNative(uint[] indices, Vertex[] vertices, int targetIndexCount, float error)
-    {
-        var output = new uint[indices.Length];
-        var pinned = GCHandle.Alloc(vertices, GCHandleType.Pinned);
-        try
-        {
-            nuint count = Protocol.EngineProtocolNative.SailorSimplifyWorldChunk(output, indices, (nuint)indices.Length,
-                pinned.AddrOfPinnedObject(), (nuint)vertices.Length, (nuint)targetIndexCount, error);
-            return output[..checked((int)count)];
-        }
-        finally
-        {
-            pinned.Free();
-        }
-    }
-
     internal static Surface Reduce(Surface surface, float ratio, float error,
         Func<uint[], Vertex[], int, float, uint[]> simplify)
     {
@@ -312,7 +341,7 @@ internal static class WorldChunkGeometry
         vertices.Clear();
         lookup.Clear();
         var indices = output.Select(index => Map(unique[index])).ToArray();
-        return new(surface.Material, vertices.ToArray(), indices);
+        return surface with { Vertices = vertices.ToArray(), Indices = indices };
     }
 
     internal static void WriteGlb(string path, IReadOnlyList<Surface> geometry)
@@ -373,6 +402,11 @@ internal static class WorldChunkGeometry
             meshes = new[] { new { primitives } }, materials, accessors, bufferViews = views,
             buffers = new[] { new { byteLength = binary.Length } },
         });
+        WriteGlb(path, json, binary);
+    }
+
+    internal static void WriteGlb(string path, byte[] json, MemoryStream binary)
+    {
         int padding = (4 - json.Length % 4) % 4;
         using var output = File.Create(path);
         using var glb = new BinaryWriter(output);
@@ -400,9 +434,9 @@ internal static class WorldChunkGeometry
     static uint[] ReadIndices(Accessor accessor) =>
         Enumerable.Range(0, accessor.Count).Select(accessor.Index).ToArray();
 
-    static bool ContainsInvalidVertex(Vertex[] vertices)
+    static bool ContainsNonFinite<T>(T[] attributes) where T : unmanaged
     {
-        foreach (float value in MemoryMarshal.Cast<Vertex, float>(vertices.AsSpan()))
+        foreach (float value in MemoryMarshal.Cast<T, float>(attributes.AsSpan()))
         {
             if (!float.IsFinite(value))
             {

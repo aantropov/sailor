@@ -87,7 +87,7 @@ glslVertex: |
       gl_Position = vec4(inPosition, 1);
       fragTexcoord = inTexcoord;
 
-      #if !defined(COMPOSE)
+      #ifndef COMPOSE
         fragTexcoord.y = 1.0f - fragTexcoord.y;
       #endif
   }
@@ -629,7 +629,6 @@ glslFragment: |
      const float H0Mie = 1200.0f;
 
      const float spanLength = length(span);
-     const bool descending = destination.y < origin.y;
      
      vec3 resR = vec3(0.0f);
      vec3 resMie = vec3(0.0f);
@@ -651,12 +650,12 @@ glslFragment: |
      
      for(uint i = 0; i < integralSteps2; i++)
      {
-         // Allocate more samples to the dense low-altitude part of rising
-         // rays. Ground-facing rays retain that precision near the far end.
+         // A grazing ray can lose world height while rising above the curved planet.
+         // Only concentrate samples at the far end if the ray actually hits ground.
          const float t0 = float(i) / float(integralSteps2);
          const float t1 = float(i + 1u) / float(integralSteps2);
-         const float nearT = descending ? 1.0f - (1.0f - t0) * (1.0f - t0) : t0 * t0;
-         const float farT = descending ? 1.0f - (1.0f - t1) * (1.0f - t1) : t1 * t1;
+         const float nearT = hitsGround ? 1.0f - (1.0f - t0) * (1.0f - t0) : t0 * t0;
+         const float farT = hitsGround ? 1.0f - (1.0f - t1) * (1.0f - t1) : t1 * t1;
          const float dStep = spanLength * (farT - nearT);
          const vec3 point = origin + span * ((nearT + farT) * 0.5f);
          const float h = max(PlanetHeight(point), 0.0f);
@@ -664,6 +663,8 @@ glslFragment: |
          const float hr = exp(-h/H0R)  * dStep;
          const float hm = exp(-h/H0Mie) * dStep;
          
+         // Scattering is sampled at the midpoint. Keep the full optical depth for the next step.
+         const vec2 densityAtPoint = vec2(densityR, densityMie) + 0.5f * vec2(hr, hm);
          densityR  += hr;
          densityMie += hm;
 
@@ -679,8 +680,8 @@ glslFragment: |
          const float hLight  = max(PlanetHeight(toLight), 0.0f);
          const vec2 lightDensity = LinearHeightDensity(
            h, hLight, length(toLight - point));
-         vec3 aggr = exp(-B0R * (densityR + lightDensity.x) -
-           B0Mie * 1.1f * (densityMie + lightDensity.y));
+         vec3 aggr = exp(-B0R * (densityAtPoint.x + lightDensity.x) -
+           B0Mie * 1.1f * (densityAtPoint.y + lightDensity.y));
         resR  += aggr * hr * sunVisibility;
         resMie += aggr * hm * sunVisibility;
     }
@@ -987,7 +988,7 @@ glslFragment: |
        dirWorldSpace.z *= -1;
        dirWorldSpace = vec4(normalize(transpose(mat3(frame.view)) * dirWorldSpace.xyz), 0.0f);
         
-       outColor.xyz = texture(skySampler, fragTexcoord).xyz; 
+       outColor.xyz = textureLod(skySampler, fragTexcoord, 0.0).xyz;
 
        vec3 right;
        vec3 up;
@@ -1007,7 +1008,7 @@ glslFragment: |
          vec2 sunUv = ((vec2(dx, dy) / sunAngularRadius) + 1.0f) / 2.0f;
          sunUv.y = 1 - sunUv.y;
          sunUv.x = 1 - sunUv.x;
-         const vec3 sunColor = texture(sunSampler, sunUv).xyz;
+         const vec3 sunColor = textureLod(sunSampler, sunUv, 0.0).xyz;
          outColor.xyz += sunColor;
          if(any(greaterThan(sunColor, vec3(0.0f))))
          {
@@ -1072,7 +1073,7 @@ glslFragment: |
        }
 
        const vec3 skyRadiance = max(
-         texture(skySampler, fragTexcoord).xyz,
+         textureLod(skySampler, fragTexcoord, 0.0).xyz,
          vec3(0.0f));
 
        // CloudsMarching integrates direct radiance in premultiplied form.
@@ -1114,7 +1115,7 @@ glslFragment: |
             if(all(greaterThanEqual(sunUv, vec2(0.0f))) &&
                all(lessThanEqual(sunUv, vec2(1.0f))))
             {
-                cloudOpacity = texture(cloudsSampler, sunUv).a;
+                cloudOpacity = textureLod(cloudsSampler, sunUv, 0.0).a;
             }
         }
 

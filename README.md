@@ -67,6 +67,8 @@ extract the whole package, and start the editor:
 Packages include the editor, runtime, engine content and matching C++ SDK.
 See the [installation and build guide](BUILDING.md) for system requirements,
 [macOS first launch](BUILDING.md#macos-first-launch), source builds and game exports.
+The experimental [WebGPU target](Tools/SailorBuild/WebGPU/README.md) builds browser games from a
+Sailor source checkout.
 The [Wiki](https://github.com/aantropov/sailor/wiki) covers engine design and usage.
 
 ## Contribute

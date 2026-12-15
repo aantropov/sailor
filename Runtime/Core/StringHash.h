@@ -32,7 +32,7 @@ namespace Sailor
 
 		[[nodiscard]] __forceinline constexpr bool IsEmpty() const
 		{
-			constexpr size_t s_emptyHash = Sailor::fnv1a("", 0);
+			constexpr uint64_t s_emptyHash = Sailor::fnv1a("", 0);
 			return m_hash == 0 || m_hash == s_emptyHash;
 		}
 

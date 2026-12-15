@@ -1,12 +1,8 @@
 #pragma once
 #include <string>
 #include <string_view>
-#include <fstream>
 #include <filesystem>
 #include <functional>
-#include <map>
-#include <mutex>
-#include <vector>
 #include <type_traits>
 #include "Sailor.h"
 #include "Containers/Containers.h"
@@ -15,7 +11,7 @@
 #include "AssetRegistry/AssetInfo.h"
 #include "Core/Singleton.hpp"
 #include "Engine/Object.h"
-#include "AssetRegistry/AssetCache.h"
+#include "Core/FileRevision.h"
 #include "Tasks/Tasks.h"
 #include "Workspace/WorkspacePathEncoding.h"
 #include "Platform/FileSystem.h"
@@ -38,9 +34,12 @@ namespace Sailor
 			const std::string& virtualPath) = 0;
 	};
 
+	struct AssetSourceIndex;
+
 	class AssetRegistry final : public TSubmodule<AssetRegistry>
 	{
 	public:
+		struct Source;
 		struct AssetReadLocation final
 		{
 			std::filesystem::path m_physicalPath;
@@ -92,6 +91,7 @@ namespace Sailor
 			Tasks::Scheduler* scheduler);
 		SAILOR_API virtual ~AssetRegistry() override;
 		const Workspace::WorkspaceContext& GetWorkspaceContext() const { return m_workspaceContext; }
+		SAILOR_API static bool BuildPackageIndex(const TVector<AssetMountDescriptor>& mounts, AssetSourceIndex& index, std::string& diagnostic);
 		SAILOR_API bool ValidateContentForPackaging(std::string& diagnostic) const;
 
 		template<typename TBinaryType, typename TFilepath>
@@ -164,6 +164,8 @@ namespace Sailor
 		}
 
 		SAILOR_API bool ScanContentFolder();
+		SAILOR_API bool SaveCatalog(std::string& diagnostic) const;
+		SAILOR_API bool LoadCatalog(const TVector<FileSystem::ArchiveMountPtr>& archives, std::string& diagnostic);
 		SAILOR_API bool UpdateAsset(const FileId& fileId, bool bReimport = false);
 		SAILOR_API bool UpdateAsset(const FileId& fileId,
 			TVector<AssetInfoPtr>& outAffectedAssets, bool bReimport = false);
@@ -232,7 +234,7 @@ namespace Sailor
 		SAILOR_API bool CompleteScanProcessing();
 
 #if defined(SAILOR_FILE_IO_TEST_HOOKS)
-		uint64_t TakeManifestWritesForTests() { return m_assetCache.TakeManifestWriteCountForTests(); }
+		SAILOR_API uint64_t TakeManifestWritesForTests();
 		using TextReadObserver = std::function<void(const std::filesystem::path&)>;
 		SAILOR_API static TextReadObserver ExchangeTextReadObserverForTests(TextReadObserver observer);
 #endif
@@ -240,13 +242,7 @@ namespace Sailor
 		template<typename T>
 		TObjectPtr<T> LoadAssetFromFile(const FileId& id, bool bImmediate = true)
 		{
-			TObjectPtr<Object> out;
-			if (const auto& info = GetAssetInfoPtr(id))
-			{
-				out = LoadAsset(info->GetHandler(), id, bImmediate);
-			}
-
-			return out.DynamicCast<T>();
+			return LoadAsset(id, bImmediate).DynamicCast<T>();
 		}
 
 	protected:
@@ -255,13 +251,14 @@ namespace Sailor
 		SAILOR_API static void NotifyTextReadForTests(const std::filesystem::path& path);
 #endif
 
-		SAILOR_API TObjectPtr<Object> LoadAsset(IAssetInfoHandler* assetInfoHandler, const FileId& id, bool bImmediate);
+		SAILOR_API TObjectPtr<Object> LoadAsset(const FileId& id, bool bImmediate);
 
 		SAILOR_API const FileId& LoadFile(std::string_view filepath);
 		void RequestAssetUpdate(const FileId& fileId);
 
 		SAILOR_API AssetInfoPtr GetAssetInfoPtr_Internal(FileId uid) const;
 		SAILOR_API AssetInfoPtr GetAssetInfoPtr_Internal(std::string_view assetFilepath) const;
+		IAssetInfoHandler* RegisterCatalogAsset(FileId id, const YAML::Node& entry, const AssetMountDescriptor& mount);
 		bool ScanContentFolderLazy();
 		bool BeginScanProcessing(const TVector<FileId>& changedAssets);
 		void FinishScanProcessing();
@@ -290,41 +287,10 @@ namespace Sailor
 		Workspace::WorkspaceContext m_workspaceContext;
 		TMap<FileId, AssetInfoPtr> m_loadedAssetInfo;
 		TMap<std::string, FileId> m_fileIds;
-		TMap<std::string, FileId> m_physicalFileIds;
-		TMap<std::string, class IAssetInfoHandler*> m_assetInfoHandlers;
-		TVector<AssetMountDescriptor> m_contentMounts;
-		TMap<std::string, AssetReadLocation> m_contentFileWinners;
-		TVector<IAssetRegistryContentListener*> m_contentListeners;
-		struct LazyAssetInfoRecord final
-		{
-			std::string m_sourcePath;
-			FileRevision m_sourceRevision{};
-			std::string m_metadataFilename;
-			FileRevision m_metadataRevision{};
-			std::string m_assetInfoType;
-		};
-		mutable std::recursive_mutex m_lazyAssetInfoMutex;
-		mutable TMap<FileId, LazyAssetInfoRecord> m_lazyAssetInfos;
-		struct AssetProcessingState final
-		{
-			AssetProcessingToken m_token;
-			std::string m_metadataFilename;
-			std::string m_assetInfoType;
-			bool m_bRejected = false;
-			FileRevision m_completedMetadataRevision{};
-		};
-		std::mutex m_assetProcessingMutex;
-		TMap<FileId, AssetProcessingState> m_assetProcessingStates;
-		TSet<FileId> m_pendingAssetUpdates;
-		TVector<Tasks::TaskPtr<bool>> m_scanProcessingTasks;
-		TSet<FileId> m_scanInvalidatedAssets;
-		bool m_bCollectScanProcessingTasks = false;
-		bool m_bScanProcessingActive = false;
-		bool m_bScanProcessingFailed = false;
+		TMap<std::string, IAssetInfoHandler*> m_assetInfoHandlers;
+		TMap<std::string, IAssetInfoHandler*> m_assetInfoTypes;
+		TUniquePtr<Source> m_source;
 		Tasks::Scheduler* m_scheduler = nullptr;
-
-		AssetCache m_assetCache;
-
 	private:
 
 		template<typename TFilepath>

@@ -534,6 +534,20 @@ namespace
 		Require(padded.m_targetMip == 1, "known driver padding must prevent a repeated upgrade after a downgrade");
 		Plan(paddedOnly, 3 * MiB, 3 * MiB / 2, 15.0, trimming);
 		Require(!trimming && padded.m_targetMip == 0, "reaching the low watermark must restore use of the hysteresis band");
+
+		State packaged{ 1, 512, 512, 0, 2 * MiB, 512 };
+		packaged.m_lastMip = 3;
+		states = { &packaged };
+		Plan(states, 1, 0, 15.0, trimming);
+		Require(packaged.m_targetMip == 3 && packaged.NextMip() == 3,
+			"trimming cannot address a mip absent from a finite package");
+		packaged.m_lastMip = 0;
+		packaged.m_pixels = 0;
+		Plan(states, 1, 0, 20.0, trimming);
+		Require(packaged.m_targetMip == 0, "a single-level image has no further mip to shed");
+		packaged.m_bCanEvict = true;
+		Plan(states, 1, 0, 21.0, trimming);
+		Require(packaged.m_targetMip == NoMip, "unused unreferenced images can be evicted even without mips");
 	}
 
 	void TestTemporaryDirectoriesHaveIndependentOwnership()

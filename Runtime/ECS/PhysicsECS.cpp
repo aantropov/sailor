@@ -69,6 +69,31 @@ bool PhysicsECS::EnsurePhysicsWorld()
 	return true;
 }
 
+JPH::PhysicsSystem* PhysicsECS::GetJoltSystem()
+{
+	return EnsurePhysicsWorld() ? &m_physicsWorld->GetJoltSystem() : nullptr;
+}
+
+bool PhysicsECS::AddStepListener(Physics::IStepListener& listener)
+{
+	if (m_stepListeners.Contains(&listener))
+	{
+		return false;
+	}
+	m_stepListeners.Add(&listener);
+	return true;
+}
+
+void PhysicsECS::RemoveStepListener(Physics::IStepListener& listener)
+{
+	m_stepListeners.Remove(&listener);
+}
+
+float PhysicsECS::GetInterpolationAlpha() const
+{
+	return std::clamp(m_accumulator / m_fixedDeltaTime, 0.0f, 1.0f);
+}
+
 void PhysicsECS::SetFixedDeltaTime(float value)
 {
 	m_fixedDeltaTime = std::clamp(value, 1.0f / 1000.0f, 1.0f);
@@ -122,12 +147,21 @@ bool PhysicsECS::BuildBodyDesc(
 		rigidBody->GetCollisionLayer());
 	outDesc.m_bSensor = rigidBody->IsSensor();
 	outDesc.m_bAllowSleeping = rigidBody->IsSleepingAllowed();
+	outDesc.m_bStartAsleep = rigidBody->GetStartAsleep() &&
+		data.m_bodyId == RigidBodyData::InvalidBodyId;
 
 	for (const auto& component : gameObject->GetComponents())
 	{
-		if (auto shape = component.DynamicCast<CollisionShapeComponent>())
+		if (auto shape = component.DynamicCast<CollisionComponent>())
 		{
-			outDesc.m_shapes.Add(shape->BuildDesc());
+			auto desc = shape->BuildDesc();
+			// An incomplete compound would let its rigid body fall through the world.
+			if ((desc.m_type == Physics::ECollisionShapeType::TriangleMesh ||
+				desc.m_type == Physics::ECollisionShapeType::ConvexHull) && desc.m_vertices.IsEmpty())
+			{
+				return false;
+			}
+			outDesc.m_shapes.Add(std::move(desc));
 		}
 	}
 	return !outDesc.m_shapes.IsEmpty();
@@ -217,20 +251,19 @@ void PhysicsECS::SyncAuthoredTransforms(float fixedDeltaTime)
 		const auto& transform = gameObject->GetTransformComponent();
 		const bool bAuthoredTransformChanged =
 			transform.GetFrameLastChange() > data.m_lastAppliedTransformFrame;
-		const Math::Transform worldTransform = Math::Transform::FromMatrix(
-			transform.GetCachedWorldMatrix());
-		if (bAuthoredTransformChanged &&
-			glm::any(glm::greaterThan(
-				glm::abs(glm::vec3(worldTransform.m_scale) - data.m_bodyScale),
-				glm::vec3(0.000001f))))
+		if (bAuthoredTransformChanged || data.m_motionType == Physics::ERigidBodyMotionType::Kinematic)
 		{
-			RecreateBody(index);
-			continue;
-		}
+			const Math::Transform worldTransform = Math::Transform::FromMatrix(
+				transform.GetCachedWorldMatrix());
+			if (bAuthoredTransformChanged &&
+				glm::any(glm::greaterThan(
+					glm::abs(glm::vec3(worldTransform.m_scale) - data.m_bodyScale),
+					glm::vec3(0.000001f))))
+			{
+				RecreateBody(index);
+				continue;
+			}
 
-		if (data.m_motionType != Physics::ERigidBodyMotionType::Dynamic ||
-			bAuthoredTransformChanged)
-		{
 			m_physicsWorld->SetBodyTransform(
 				data.m_bodyId,
 				glm::vec3(worldTransform.m_position),
@@ -287,10 +320,12 @@ void PhysicsECS::ApplyBuoyancyForces()
 		auto buoyancy = gameObject
 			? gameObject->GetComponent<BuoyancyComponent>()
 			: TObjectPtr<BuoyancyComponent>{};
-		auto rigidBody = gameObject
-			? gameObject->GetComponent<RigidBodyComponent>()
-			: TObjectPtr<RigidBodyComponent>{};
-		if (!buoyancy || !rigidBody)
+		if (!buoyancy)
+		{
+			continue;
+		}
+		auto rigidBody = gameObject->GetComponent<RigidBodyComponent>();
+		if (!rigidBody)
 		{
 			continue;
 		}
@@ -366,6 +401,15 @@ void PhysicsECS::ApplyDynamicTransforms(float interpolationAlpha)
 			continue;
 		}
 
+		auto& transform = gameObject->GetTransformComponent();
+		const auto& pose = data.m_currentPose;
+		// A sleeping root still needs its final pose after the last interpolated step.
+		if (!pose.m_bActive && !data.m_previousPose.m_bActive && !gameObject->GetParent() &&
+			glm::vec3(transform.GetPosition()) == pose.m_position && transform.GetRotation() == pose.m_rotation)
+		{
+			continue;
+		}
+
 		const auto worldTransform = InterpolateBodyTransform(data, interpolationAlpha);
 		const glm::vec3 worldPosition(worldTransform.m_position);
 		const glm::quat worldRotation = worldTransform.GetRotation();
@@ -386,7 +430,6 @@ void PhysicsECS::ApplyDynamicTransforms(float interpolationAlpha)
 			}
 		}
 
-		auto& transform = gameObject->GetTransformComponent();
 		transform.SetPosition(localPosition);
 		transform.SetRotation(localRotation);
 		data.m_lastAppliedTransformFrame = GetWorld()->GetCurrentFrame();
@@ -421,18 +464,13 @@ void PhysicsECS::Tick(float deltaTime)
 		m_maxSubSteps);
 	if (numSteps == 0)
 	{
-		ApplyDynamicTransforms(std::clamp(
-			m_accumulator / m_fixedDeltaTime,
-			0.0f,
-			1.0f));
+		ApplyDynamicTransforms(GetInterpolationAlpha());
 		return;
 	}
 	m_accumulator -= m_fixedDeltaTime * numSteps;
 
 	bool bStepSucceeded = true;
-	auto physicsTask = Tasks::CreateTask(
-		"Physics fixed step"_h,
-		[this, numSteps, &bStepSucceeded]()
+	auto simulate = [this, numSteps, &bStepSucceeded]()
 		{
 			for (uint32_t step = 0; step < numSteps; ++step)
 			{
@@ -446,8 +484,16 @@ void PhysicsECS::Tick(float deltaTime)
 					}
 				}
 
+				for (auto* listener : m_stepListeners)
+				{
+					listener->BeforePhysicsStep(m_fixedDeltaTime);
+				}
 				ApplyBuoyancyForces();
 				bStepSucceeded &= m_physicsWorld->Step(m_fixedDeltaTime);
+				for (auto* listener : m_stepListeners)
+				{
+					listener->AfterPhysicsStep(m_fixedDeltaTime);
+				}
 				for (auto& data : m_components)
 				{
 					if (data.m_bIsActive &&
@@ -460,17 +506,18 @@ void PhysicsECS::Tick(float deltaTime)
 					}
 				}
 			}
-		},
-		EThreadType::Physics);
+		};
+#if defined(SAILOR_WEBGPU)
+	simulate();
+#else
+	auto physicsTask = Tasks::CreateTask("Physics fixed step"_h, std::move(simulate), EThreadType::Physics);
 	physicsTask->Run();
 	physicsTask->Wait();
+#endif
 
 	if (bStepSucceeded)
 	{
-		ApplyDynamicTransforms(std::clamp(
-			m_accumulator / m_fixedDeltaTime,
-			0.0f,
-			1.0f));
+		ApplyDynamicTransforms(GetInterpolationAlpha());
 	}
 }
 
@@ -625,6 +672,7 @@ void PhysicsECS::OnComponentUnregistered(
 
 void PhysicsECS::EndPlay()
 {
+	m_stepListeners.Clear();
 	if (m_physicsWorld)
 	{
 		m_physicsWorld->Clear();

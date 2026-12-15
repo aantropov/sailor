@@ -160,7 +160,7 @@ glslFragment: |
       return;
     }
     const LightData sun = light.instance[owner];
-    float linearDepth = texture(linearDepthSampler, fragTexcoord).r;
+    float linearDepth = textureLod(linearDepthSampler, fragTexcoord, 0.0).r;
     float shadowFarPlane = min(frame.cameraZNearZFar.y, sun.shadowDistance);
     float detailFraction = sun.shadowDetailDistance / max(shadowFarPlane, 0.0001);
     const uint activeCascadeCount = clamp(DecodeDirectionalCascadeCount(sun.activeCascadeCount), 1u, uint(NUM_CSM_CASCADES));

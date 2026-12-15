@@ -1,4 +1,5 @@
 #include "RHIFrameGraph.h"
+#include "FrameGraphNode.h"
 #include "Containers/Hash.h"
 #include "RHI/SceneView.h"
 #include "RHI/Renderer.h"
@@ -196,6 +197,7 @@ namespace
 				resources->m_shadowAtlasTileCapacity,
 				11u,
 				true);
+#if !defined(SAILOR_WEBGPU)
 			driver->AddShaderBinding(
 				resources->m_lightsBindings,
 				sharedResources->m_globalIlluminationStorage
@@ -232,73 +234,13 @@ namespace
 					->GetOrAddShaderBinding("globalIlluminationStates"_h),
 				"globalIlluminationStates"_h,
 				17u);
+#endif
 			CloneTextureBindings(lightsTemplate, resources->m_lightsBindings);
-			if (auto texture = owner->GetSampler("g_irradianceCubemap"_h))
-			{
-				driver->AddSamplerToShaderBindings(
-					resources->m_lightsBindings,
-					"g_irradianceCubemap"_h,
-					texture,
-					3u);
-			}
-			if (auto texture = owner->GetSampler("g_brdfSampler"_h))
-			{
-				driver->AddSamplerToShaderBindings(
-					resources->m_lightsBindings,
-					"g_brdfSampler"_h,
-					texture,
-					4u);
-			}
-			if (auto texture = owner->GetSampler("g_envCubemap"_h))
-			{
-				driver->AddSamplerToShaderBindings(
-					resources->m_lightsBindings,
-					"g_envCubemap"_h,
-					texture,
-					5u);
-			}
-			auto sheenEnvironment = owner->GetSampler("g_sheenEnvCubemap"_h);
-			if (!sheenEnvironment)
-			{
-				sheenEnvironment = owner->GetSampler("g_envCubemap"_h);
-			}
-			if (sheenEnvironment)
-			{
-				driver->AddSamplerToShaderBindings(
-					resources->m_lightsBindings,
-					"g_sheenEnvCubemap"_h,
-					sheenEnvironment,
-					19u);
-			}
-			if (auto texture = owner->GetRenderTarget("g_AO"_h))
-			{
-				driver->AddSamplerToShaderBindings(resources->m_lightsBindings, "g_aoSampler"_h, texture, 8u);
-			}
-			auto localEnvironment = owner->GetSampler("g_localEnvCubemap"_h);
-			if (!localEnvironment) localEnvironment = owner->GetSampler("g_envCubemap"_h);
-			if (localEnvironment)
-				driver->AddSamplerToShaderBindings(resources->m_lightsBindings, "g_localEnvCubemap"_h, localEnvironment, 21u);
-			auto localSheen = owner->GetSampler("g_localSheenEnvCubemap"_h);
-			if (!localSheen) localSheen = sheenEnvironment;
-			if (localSheen)
-			{
-				driver->AddSamplerToShaderBindings(
-					resources->m_lightsBindings,
-					"g_localSheenEnvCubemap"_h, localSheen, 22u);
-			}
-			auto reflectionFallback = owner->GetSampler("g_envCubemap"_h);
-			if (reflectionFallback)
-			{
-				TVector<RHITexturePtr> reflectionTextures;
-				reflectionTextures.Reserve(MaxReflectionTextures);
-				for (uint32_t index = 0u; index < MaxReflectionTextures; ++index)
-				{
-					auto texture = snapshot.m_reflections ? snapshot.m_reflections->m_textures[index] : RHITexturePtr{};
-					reflectionTextures.Add(texture ? texture : reflectionFallback);
-				}
-				driver->AddSamplerToShaderBindings(resources->m_lightsBindings,
-					"reflectionTextures"_h, reflectionTextures, 24u);
-			}
+			owner->BindEnvironmentSamplers(resources->m_lightsBindings, snapshot);
+			// Probe captures and lightweight camera graphs can omit screen-space AO.
+			RHITexturePtr ao = owner->GetRenderTarget("g_AO"_h);
+			driver->AddSamplerToShaderBindings(resources->m_lightsBindings, "g_aoSampler"_h,
+				ao ? ao : driver->GetDefaultTexture(), 8u);
 			resources->m_lightsBindings->RecalculateCompatibility();
 			resources->m_lightsTemplate = lightsTemplate;
 			resources->m_sharedLightsStorage = sharedResources->m_lightsStorage;
@@ -395,6 +337,36 @@ void RHIFrameGraph::PublishGlobalIlluminationRenderStats(const RHIGlobalIllumina
 	m_globalIlluminationStatsLock.Unlock();
 }
 
+void RHIFrameGraph::BindEnvironmentSamplers(RHIShaderBindingSetPtr& bindings, const RHISceneViewSnapshot& snapshot) const
+{
+	auto& driver = Renderer::GetDriver();
+	auto bind = [&](StringHash name, uint32_t slot, RHITexturePtr fallback = {})
+	{
+		auto texture = GetSampler(name);
+		if (!texture) texture = std::move(fallback);
+		if (texture) driver->AddSamplerToShaderBindings(bindings, name, texture, slot);
+		return texture;
+	};
+
+	bind("g_irradianceCubemap"_h, 3u);
+	bind("g_brdfSampler"_h, 4u);
+	const auto environment = bind("g_envCubemap"_h, 5u);
+	const auto sheen = bind("g_sheenEnvCubemap"_h, 19u, environment);
+	bind("g_localEnvCubemap"_h, 21u, environment);
+	bind("g_localSheenEnvCubemap"_h, 22u, sheen);
+	if (environment)
+	{
+		TVector<RHITexturePtr> textures;
+		textures.Reserve(MaxReflectionTextures);
+		for (uint32_t index = 0u; index < MaxReflectionTextures; ++index)
+		{
+			auto texture = snapshot.m_reflections ? snapshot.m_reflections->m_textures[index] : RHITexturePtr{};
+			textures.Add(texture ? texture : environment);
+		}
+		driver->AddSamplerToShaderBindings(bindings, "reflectionTextures"_h, textures, 24u);
+	}
+}
+
 bool RHIFrameGraph::BindDisabledContactShadows(RHIShaderBindingSetPtr& bindings)
 {
 	auto& driver = Renderer::GetDriver();
@@ -413,6 +385,147 @@ bool RHIFrameGraph::BindDisabledContactShadows(RHIShaderBindingSetPtr& bindings)
 	return driver->AddBufferToShaderBindings(bindings, m_disabledContactShadows, "contactShadows"_h, 6u).IsValid();
 }
 
+RHIFrameGraph::RHIFrameGraph()
+	: m_cameraQuality(App::GetActiveGraphicsQuality())
+	, m_cameraQualityProfile(App::GetGraphicsSettings().GetProfile(m_cameraQuality))
+{
+}
+
+bool RHIFrameGraph::UsesMsaa() const
+{
+	// The device chooses the supported multisample count. A camera may opt out.
+	return m_cameraQualityProfile.m_msaaSamples > 1u &&
+		App::GetSubmodule<Renderer>()->GetMsaaSamples() != EMsaaSamples::Samples_1;
+}
+
+bool RHIFrameGraph::Build(const FrameGraphAsset& asset)
+{
+	auto* builder = App::GetSubmodule<FrameGraphBuilder>();
+
+	for (const auto& renderTarget : asset.m_renderTargets)
+	{
+		const auto name = StringHash::Runtime(renderTarget.m_first);
+		const bool bUsedWithComputeShaders = renderTarget.m_second->m_bIsCompatibleWithComputeShaders;
+		const bool bShouldGenerateMips = renderTarget.m_second->m_bGenerateMips;
+		const bool bIsDepthFormat = RHI::IsDepthFormat(renderTarget.m_second->m_format);
+
+		const RHI::ETextureUsageFlags defaultUsage = (bIsDepthFormat ? RHI::ETextureUsageBit::DepthStencilAttachment_Bit : RHI::ETextureUsageBit::ColorAttachment_Bit) |
+			RHI::ETextureUsageBit::TextureTransferSrc_Bit |
+			RHI::ETextureUsageBit::TextureTransferDst_Bit |
+			RHI::ETextureUsageBit::Sampled_Bit |
+			(bUsedWithComputeShaders ? RHI::ETextureUsageBit::Storage_Bit : 0);
+
+		const uint32_t maxExtent = std::max(renderTarget.m_second->m_width, renderTarget.m_second->m_height);
+		const uint32_t numMips = std::min(renderTarget.m_second->m_maxMipLevel, bShouldGenerateMips ? (uint32_t)std::floor(std::log2f((float)maxExtent)) + 1 : 1u);
+		const RHI::ETextureFiltration filtration = renderTarget.m_second->m_filtration;
+		const RHI::ETextureClamping clamping = renderTarget.m_second->m_clamping;
+		const RHI::ESamplerReductionMode reduction = renderTarget.m_second->m_reduction;
+
+		auto& driver = Renderer::GetDriver();
+		auto target = driver->CreateRenderTarget(glm::ivec2(renderTarget.m_second->m_width, renderTarget.m_second->m_height),
+			numMips, renderTarget.m_second->m_format, filtration, clamping, defaultUsage, reduction);
+		if (!target)
+		{
+			SAILOR_LOG_ERROR("Cannot initialize frame graph render target '%s'.", renderTarget.m_first.c_str());
+			return false;
+		}
+		SetRenderTarget(name, target);
+		if (renderTarget.m_second->m_bIsSurface)
+		{
+			auto surface = UsesMsaa() ? driver->CreateSurface(target) : RHISurfacePtr::Make(target, target, false);
+			if (!surface)
+			{
+				SAILOR_LOG_ERROR("Cannot initialize frame graph surface '%s'.", renderTarget.m_first.c_str());
+				return false;
+			}
+			SetSurface(name, surface);
+			driver->SetDebugName(surface->GetTarget(), renderTarget.m_first + " Target");
+			driver->SetDebugName(target, renderTarget.m_first + " Resolved");
+		}
+		else
+		{
+			driver->SetDebugName(target, renderTarget.m_first);
+		}
+	}
+
+	for (const auto& value : asset.m_values)
+	{
+		if (value.m_second->IsVec4())
+		{
+			SetValue(StringHash::Runtime(value.m_first), value.m_second->GetVec4());
+		}
+		else if (value.m_second->IsFloat())
+		{
+			SetValue(StringHash::Runtime(value.m_first), value.m_second->GetFloat());
+		}
+	}
+
+	for (auto& node : asset.m_nodes)
+	{
+		const auto name = StringHash::Runtime(node.m_name);
+		auto pNewNode = builder->CreateNode(name);
+
+		if (!pNewNode)
+		{
+			SAILOR_LOG_ERROR("Cannot build frame graph: unknown node '%s'.", node.m_name.c_str());
+			return false;
+		}
+
+		pNewNode->SetTag(node.m_tag.empty() ? name : StringHash::Runtime(node.m_tag));
+
+		for (const auto& param : node.m_values)
+		{
+			if (param.m_second->IsVec4())
+			{
+				pNewNode->SetVec4(StringHash::Runtime(param.m_first), param.m_second->GetVec4());
+			}
+			else if (param.m_second->IsFloat())
+			{
+				pNewNode->SetFloat(StringHash::Runtime(param.m_first), param.m_second->GetFloat());
+			}
+			else if (param.m_second->IsString())
+			{
+				pNewNode->SetString(StringHash::Runtime(param.m_first), param.m_second->GetString());
+			}
+		}
+
+		// Shadow requests are prepared per view before the graph is recorded.
+		if (name == "ShadowPrepass"_h)
+		{
+			m_bLocalShadowsEnabled = pNewNode->IsOptionEnabled("LocalShadows"_h);
+		}
+
+		for (const auto& param : node.m_renderTargets)
+		{
+			const auto resourceName = StringHash::Runtime(*param.m_second);
+			if (auto resource = GetResource(resourceName))
+			{
+				pNewNode->SetRHIResource(StringHash::Runtime(param.m_first), resource);
+			}
+			else
+			{
+				// Resolve per-frame resources, such as DepthBuffer and BackBuffer,
+				// when the frame is recorded.
+				m_bUsesCameraOutput |= resourceName == "BackBuffer"_h;
+				pNewNode->SetRHIResource_Unresolved(StringHash::Runtime(param.m_first), resourceName);
+			}
+		}
+		// PostProcess defaults to the camera output when no color target is specified.
+		if (name == "PostProcess"_h && !node.m_renderTargets.ContainsKey("color") && !GetRenderTarget("BackBuffer"_h))
+		{
+			m_bUsesCameraOutput = true;
+		}
+		m_graph.Add(pNewNode);
+	}
+
+	if (!m_graph.IsEmpty() && !PrepareRenderTargets())
+	{
+		SAILOR_LOG_ERROR("Cannot initialize frame graph MSAA attachments.");
+		return false;
+	}
+	return true;
+}
+
 void RHIFrameGraph::Clear()
 {
 	PublishGlobalIlluminationRenderStats({});
@@ -423,6 +536,8 @@ void RHIFrameGraph::Clear()
 	m_graph.Clear();
 	m_values.Clear();
 	m_renderTargets.Clear();
+	m_bUsesCameraOutput = false;
+	m_bLocalShadowsEnabled = true;
 	m_surfaces.Clear();
 	m_msaaSources.Clear();
 	m_msaaSurfaces.Clear();
@@ -500,22 +615,16 @@ glm::ivec2 RHIFrameGraph::GetSceneRenderExtent()
 
 	if (m_cameraOutputExtent.m_width > 0u && m_cameraOutputExtent.m_height > 0u)
 	{
-		const Settings::GraphicsExtent resolved =
-			Settings::ResolveRenderDimensions(
-				m_cameraOutputExtent.m_width,
-				m_cameraOutputExtent.m_height,
-				m_cameraQualityProfile.m_resolutionFactor);
+		const auto resolved = m_cameraQualityProfile.GetRenderExtent(m_cameraOutputExtent);
 		return glm::ivec2(
 			static_cast<int32_t>(resolved.m_width),
 			static_cast<int32_t>(resolved.m_height));
 	}
 
 	const glm::ivec2 viewportExtent = App::GetMainWindow()->GetRenderArea();
-	const Settings::GraphicsExtent fallbackExtent =
-		Settings::ResolveRenderDimensions(
-			static_cast<uint32_t>((std::max)(viewportExtent.x, 1)),
-			static_cast<uint32_t>((std::max)(viewportExtent.y, 1)),
-			App::GetActiveGraphicsSettings().m_resolutionFactor);
+	const auto fallbackExtent = App::GetActiveGraphicsSettings().GetRenderExtent({
+		static_cast<uint32_t>((std::max)(viewportExtent.x, 1)),
+		static_cast<uint32_t>((std::max)(viewportExtent.y, 1)) });
 	return glm::ivec2(
 		static_cast<int32_t>(fallbackExtent.m_width),
 		static_cast<int32_t>(fallbackExtent.m_height));
@@ -525,7 +634,8 @@ void RHIFrameGraph::FillFrameData(RHI::RHICommandListPtr transferCmdList, RHI::R
 {
 	SAILOR_PROFILE_FUNCTION();
 
-	const auto frameData = snapshot.GetFrameData(GetSceneRenderExtent());
+	const auto frameData = snapshot.m_currentMotionFrame ?
+		snapshot.m_currentMotionFrame->m_frameData : snapshot.GetFrameData(GetSceneRenderExtent());
 
 	if (!snapshot.m_frameBindings)
 	{
@@ -600,7 +710,7 @@ bool RHIFrameGraph::HasPresentationIntent() const
 bool RHIFrameGraph::PrepareRenderTargets()
 {
 	SAILOR_PROFILE_FUNCTION();
-	const auto samples = App::GetSubmodule<Renderer>()->GetMsaaSamples();
+	const auto samples = UsesMsaa() ? App::GetSubmodule<Renderer>()->GetMsaaSamples() : EMsaaSamples::Samples_1;
 	bool bindingsChanged = m_boundMsaaSamples != samples || m_boundNodes.Num() != m_graph.Num();
 	for (size_t i = 0; i < m_graph.Num() && !bindingsChanged; ++i)
 	{
@@ -761,7 +871,9 @@ bool RHIFrameGraph::Process(RHI::RHISceneViewPtr rhiSceneView,
 		auto sharedResources = snapshot.m_submissionContext->GetOrAddFrameGraphResources<RHISharedViewSubmissionResources>(
 			this, (std::numeric_limits<uint32_t>::max)(), 1u);
 		UploadSharedLighting(resourceUploadCommandList, snapshot, *sharedResources);
+#if !defined(SAILOR_WEBGPU)
 		globalIlluminationRenderStats = UploadGlobalIllumination(resourceUploadCommandList, snapshot, *sharedResources);
+#endif
 		UploadSharedBones(resourceUploadCommandList, snapshot, *sharedResources);
 		const bool bHasSharedResourceUploads =
 			resourceUploadCommandList->GetNumRecordedCommands() > 0u;

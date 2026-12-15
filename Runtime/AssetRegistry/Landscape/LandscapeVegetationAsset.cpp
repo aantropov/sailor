@@ -366,6 +366,16 @@ bool LandscapeVegetationAssetData::Load(
 	{
 		return Fail("Cannot read the complete landscape vegetation file.", outDiagnostic);
 	}
+	return LoadBytes(bytes, outDiagnostic);
+}
+
+bool LandscapeVegetationAssetData::LoadBytes(const TVector<uint8_t>& bytes, std::string& outDiagnostic)
+{
+	const uint64_t fileSize = bytes.Num();
+	if (fileSize < LandscapeVegetationHeaderSize)
+	{
+		return Fail("Landscape vegetation file size is invalid.", outDiagnostic);
+	}
 	for (size_t index = 0u; index < Magic.size(); ++index)
 	{
 		if (bytes[index] != Magic[index])

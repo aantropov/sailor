@@ -8,11 +8,19 @@
 #include "VertexDescription.h"
 #include "Engine/EngineLoop.h"
 #include "Engine/GameObject.h"
+#if defined(SAILOR_BUILD_WITH_VULKAN)
 #include "GraphicsDriver/Vulkan/VulkanApi.h"
 #include "GraphicsDriver/Vulkan/VulkanDevice.h"
+#include "GraphicsDriver/Vulkan/VulkanGraphicsDriver.h"
+#elif defined(SAILOR_WEBGPU)
+#include "GraphicsDriver/WebGPU/WebGPUGraphicsDriver.h"
+#endif
 #include "Tasks/Scheduler.h"
 #include "Memory/MemoryBlockAllocator.hpp"
-#include "GraphicsDriver/Vulkan/VulkanGraphicsDriver.h"
+#include "FrameGraph/SkyNode.h"
+#include "RHI/Fence.h"
+#include "RHI/ViewSubmissionResources.h"
+#if !defined(SAILOR_WEBGPU)
 #include "Components/TestComponent.h"
 #include "Components/MeshRendererComponent.h"
 #include "Components/SkyComponent.h"
@@ -31,12 +39,13 @@
 #include "AssetRegistry/Texture/TextureImporter.h"
 #include "FrameGraph/EditorReadbackNode.h"
 #include "FrameGraph/CPUPathTracerNode.h"
-#include "FrameGraph/SkyNode.h"
+#endif
 #include "Platform/Window.h"
 
 using namespace Sailor;
 using namespace Sailor::RHI;
 
+#if !defined(SAILOR_WEBGPU)
 struct Renderer::FrameSubmission
 {
 	struct CameraPass
@@ -82,6 +91,8 @@ struct Renderer::FrameSubmission
 	TVector<CameraPass> m_cameraPasses;
 	bool m_bWantsPresent = false;
 };
+
+#endif
 
 void IDelayedInitialization::TraceVisit(class TRefPtr<RHIResource> visitor, bool& bShouldRemoveFromList)
 {
@@ -142,6 +153,9 @@ Renderer::Renderer(Platform::Window* pViewport, RHI::EMsaaSamples msaaSamples, b
 	}
 	m_msaaSamples = static_cast<EMsaaSamples>(
 		Sailor::GraphicsDriver::Vulkan::VulkanApi::GetInstance()->GetMainDevice()->GetCurrentMsaaSamples());
+#elif defined(SAILOR_WEBGPU)
+	m_driverInstance = TUniquePtr<Sailor::GraphicsDriver::WebGPU::WebGPUGraphicsDriver>::Make();
+	m_driverInstance->Initialize(pViewport, msaaSamples, bIsDebug);
 #endif
 	m_bIsInitialized = true;
 
@@ -209,7 +223,9 @@ Renderer::~Renderer()
 	// instance has already been destroyed (MoltenVK crashes in that ordering).
 	m_previousRenderFrame.Clear();
 	m_previousSceneVersionRelease.Clear();
+#if !defined(SAILOR_WEBGPU)
 	m_editorReadback.Clear();
+#endif
 	m_frameGraph.Clear();
 	m_skyNode.Clear();
 	m_cachedSceneViews.Clear();
@@ -375,14 +391,10 @@ TUniquePtr<IGraphicsDriver>& Renderer::GetDriver()
 
 IGraphicsDriverCommands* Renderer::GetDriverCommands()
 {
-
-#if defined(SAILOR_BUILD_WITH_VULKAN)
-	return dynamic_cast<IGraphicsDriverCommands*>(App::GetSubmodule<Renderer>()->m_driverInstance.GetRawPtr());
-#endif
-
-	return nullptr;
+	return dynamic_cast<IGraphicsDriverCommands*>(GetDriver().GetRawPtr());
 }
 
+#if !defined(SAILOR_WEBGPU)
 void Renderer::FixLostDevice()
 {
 	if (!m_bIsInitialized || !m_driverInstance ||
@@ -434,6 +446,21 @@ void Renderer::RemoveSceneView(WorldPtr worldPtr)
 {
 	m_cachedSceneViews.Remove(worldPtr);
 	PruneCameraGraphEntries(worldPtr, 0ull);
+}
+
+static bool EnsureEditorReadback(RHIFrameGraph& graph)
+{
+	auto readback = Framegraph::EditorReadbackNode::Find(graph);
+#if defined(__APPLE__) || defined(__linux__)
+	// Mac and GTK hosts consume completed CPU frames; Windows copies the image on GPU.
+	if (App::HasEditor() && !readback)
+	{
+		readback = TRefPtr<Framegraph::EditorReadbackNode>::Make();
+		readback->SetTag("EditorReadback"_h);
+		graph.GetGraph().Add(readback);
+	}
+#endif
+	return readback.IsValid();
 }
 
 FrameGraphPtr Renderer::ResolveCameraGraph(WorldPtr world, const CameraData& camera, uint64_t epoch, RHIRenderTargetPtr& outOutput, glm::ivec2& outRenderExtent)
@@ -558,31 +585,11 @@ FrameGraphPtr Renderer::ResolveCameraGraph(WorldPtr world, const CameraData& cam
 		}
 	}
 
-	// Resolve quality
-	Settings::EGraphicsQuality resolvedQuality = Settings::EGraphicsQuality::Low;
-	Settings::GraphicsQualityProfile profile{};
+	const auto resolvedQuality = camera.ResolveQuality();
+	const auto& profile = App::GetGraphicsSettings().GetProfile(resolvedQuality);
+	const uint32_t actualMsaa = profile.m_msaaSamples > 1u ? static_cast<uint32_t>(m_msaaSamples) : 1u;
 
-	Settings::EGraphicsQualitySelection requestedQuality = camera.GetQualityPreset();
-	if (requestedQuality == Settings::EGraphicsQualitySelection::ProjectDefault)
-	{
-		if (camera.GetEditorRole())
-		{
-			resolvedQuality = App::GetActiveGraphicsQuality();
-		}
-		else
-		{
-			resolvedQuality = App::GetGraphicsSettings().m_defaultQuality;
-		}
-	}
-	else
-	{
-		resolvedQuality = Settings::ResolveQualitySelection(requestedQuality, App::GetGraphicsSettings().m_defaultQuality);
-	}
-
-	profile = App::GetGraphicsSettings().GetProfile(resolvedQuality);
-
-	uint32_t actualMsaa = static_cast<uint32_t>(m_msaaSamples);
-
+	const float resolutionFactor = profile.GetResolutionFactor(outputExtent);
 	// Check if cache hit
 	if (pEntry)
 	{
@@ -590,7 +597,7 @@ FrameGraphPtr Renderer::ResolveCameraGraph(WorldPtr world, const CameraData& cam
 		bool bTargetChanged = (pEntry->m_target != targetTexture) || (pEntry->m_targetRevision != targetRevision);
 		bool bExtentChanged = (pEntry->m_outputExtent.m_width != outputExtent.m_width) || (pEntry->m_outputExtent.m_height != outputExtent.m_height);
 		bool bQualityChanged = (pEntry->m_resolvedQuality != resolvedQuality);
-		bool bFactorChanged = (pEntry->m_resolutionFactor != profile.m_resolutionFactor);
+		bool bFactorChanged = (pEntry->m_resolutionFactor != resolutionFactor);
 		bool bMsaaChanged = (pEntry->m_msaaSamples != actualMsaa);
 
 		if (!bConfigChanged && !bTargetChanged && !bExtentChanged && !bQualityChanged && !bFactorChanged && !bMsaaChanged)
@@ -615,6 +622,11 @@ FrameGraphPtr Renderer::ResolveCameraGraph(WorldPtr world, const CameraData& cam
 	if (!importer->Instantiate(configUid, newGraph, outputExtent, resolvedQuality, profile))
 	{
 		return {};
+	}
+
+	if (camera.GetEditorRole())
+	{
+		EnsureEditorReadback(*newGraph->GetRHI());
 	}
 
 	RHIRenderTargetPtr newOutput{};
@@ -650,7 +662,7 @@ FrameGraphPtr Renderer::ResolveCameraGraph(WorldPtr world, const CameraData& cam
 	pEntry->m_configRevision = configRevision;
 	pEntry->m_targetRevision = targetRevision;
 	pEntry->m_resolvedQuality = resolvedQuality;
-	pEntry->m_resolutionFactor = profile.m_resolutionFactor;
+	pEntry->m_resolutionFactor = resolutionFactor;
 	pEntry->m_outputExtent = outputExtent;
 	pEntry->m_msaaSamples = actualMsaa;
 	pEntry->m_lastSeenEpoch = epoch;
@@ -719,18 +731,7 @@ bool Renderer::EnsureFrameGraph()
 	m_bFrameGraphOutdated = false;
 	if (m_frameGraph)
 	{
-		auto graph = m_frameGraph->GetRHI();
-		auto readback = Framegraph::EditorReadbackNode::Find(*graph);
-#if defined(__APPLE__) || defined(__linux__)
-		// Mac and GTK hosts consume completed CPU frames; Windows copies the image on GPU.
-		if (App::HasEditor() && !readback)
-		{
-			readback = TRefPtr<Framegraph::EditorReadbackNode>::Make();
-			readback->SetTag("EditorReadback"_h);
-			graph->GetGraph().Add(readback);
-		}
-#endif
-		m_bHasEditorReadback = readback.IsValid();
+		m_bHasEditorReadback = EnsureEditorReadback(*m_frameGraph->GetRHI());
 	}
 	return m_frameGraph.IsValid();
 }
@@ -839,9 +840,7 @@ bool Renderer::PushFrame(const Sailor::FrameState& frame)
 		pass.m_output = outOutput;
 		pass.m_renderExtent = outExtent;
 
-		// Resolve quality from App project settings, not cached graph mutable state
-		const auto defaultTier = bIsEditorRole ? App::GetActiveGraphicsQuality() : App::GetGraphicsSettings().m_defaultQuality;
-		pass.m_quality = Settings::ResolveQualitySelection(cameraData.GetQualityPreset(), defaultTier);
+		pass.m_quality = cameraData.ResolveQuality();
 		pass.m_qualityProfile = App::GetGraphicsSettings().GetProfile(pass.m_quality);
 
 		// Copy sky parameters once from world LightingECS
@@ -895,14 +894,13 @@ bool Renderer::PushFrame(const Sailor::FrameState& frame)
 	{
 		RefreshGpuTimings();
 		m_editorReadback.Clear();
+		m_bHasEditorReadback = Framegraph::EditorReadbackNode::Find(*primaryGraph->GetRHI()).IsValid();
 		++m_frameGraphResourceGeneration;
 	}
 
 	m_frameGraph = primaryGraph;
 	submission->m_frameGraph = primaryPass.m_frameGraph;
 	submission->m_frameGraphResourceGeneration = m_frameGraphResourceGeneration;
-
-	m_bHasEditorReadback = Framegraph::EditorReadbackNode::Find(*submission->m_frameGraph).IsValid();
 
 	CaptureSceneView(*submission, frame);
 
@@ -942,7 +940,7 @@ bool Renderer::PushFrame(const Sailor::FrameState& frame)
 			const bool bAcquired = AcquireSubmission(*current);
 			if (bAcquired)
 			{
-				PrepareSceneView(*current);
+				PrepareSceneView(current->m_sceneView, current->m_context);
 				if (current->m_reflections)
 				{
 					current->m_reflections->Poll(current->m_frameGraph);
@@ -976,14 +974,7 @@ bool Renderer::PushFrame(const Sailor::FrameState& frame)
 
 					// Bind BackBuffer if needed
 					pass.m_bUsesNativeOutput = pass.m_bWantsPresent && current->m_bHasSwapchainImage && (!m_pViewport || !m_pViewport->IsIconic());
-					if (pass.m_bUsesNativeOutput)
-					{
-						pass.m_frameGraph->SetRenderTarget("BackBuffer"_h, m_driverInstance->GetBackBuffer());
-					}
-					else
-					{
-						pass.m_frameGraph->SetRenderTarget("BackBuffer"_h, pass.m_output);
-					}
+					pass.m_frameGraph->BindCameraOutput(pass.m_bUsesNativeOutput ? m_driverInstance->GetBackBuffer() : pass.m_output);
 
 					// Prepare graph
 					auto passTasks = pass.m_frameGraph->Prepare(current->m_sceneView, pass.m_cameraIndex);
@@ -1112,6 +1103,7 @@ void Renderer::CaptureSceneView(FrameSubmission& submission, const Sailor::Frame
 		if (pass.m_cameraIndex < cameraCount)
 		{
 			rhiSceneView->m_cameraRenderExtents[pass.m_cameraIndex] = pass.m_renderExtent;
+			rhiSceneView->m_cameras[pass.m_cameraIndex].SetLocalShadowsEnabled(pass.m_frameGraph->AreLocalShadowsEnabled());
 		}
 	}
 
@@ -1150,6 +1142,10 @@ void Renderer::CaptureSceneView(FrameSubmission& submission, const Sailor::Frame
 	if (rhiSceneView->m_cameras.Num() > firstCaptureCamera)
 	{
 		rhiSceneView->m_firstShadowCamera = firstCaptureCamera;
+		for (size_t i = firstCaptureCamera; i < rhiSceneView->m_cameras.Num(); ++i)
+		{
+			rhiSceneView->m_cameras[i].SetLocalShadowsEnabled(submission.m_frameGraph->AreLocalShadowsEnabled());
+		}
 	}
 	const uint32_t shadowSlot = static_cast<uint32_t>(
 		(submission.m_submissionId - 1u) % m_submissionContexts.Num());
@@ -1196,13 +1192,8 @@ bool Renderer::AcquireSubmission(FrameSubmission& submission)
 	if (bAcquired &&
 		flightSlot < m_submissionContexts.Num())
 	{
-		auto context = m_submissionContexts[flightSlot];
-		context->BeginSubmission(
-			submission.m_submissionId,
-			flightSlot,
-			submission.m_materialRevision,
-			submission.m_frameGraphResourceGeneration);
-		submission.m_context = std::move(context);
+		submission.m_context = BeginSubmission(submission.m_submissionId, flightSlot,
+			submission.m_materialRevision, submission.m_frameGraphResourceGeneration);
 	}
 	else
 	{
@@ -1216,11 +1207,19 @@ bool Renderer::AcquireSubmission(FrameSubmission& submission)
 	return static_cast<bool>(submission.m_context);
 }
 
-void Renderer::PrepareSceneView(FrameSubmission& submission)
+#endif
+
+RHIRenderSubmissionContextPtr Renderer::BeginSubmission(uint64_t id, uint32_t flightSlot,
+	uint64_t materialRevision, uint64_t resourceGeneration)
 {
-	auto& rhiSceneView = submission.m_sceneView;
+	auto context = m_submissionContexts[flightSlot];
+	context->BeginSubmission(id, flightSlot, materialRevision, resourceGeneration);
+	return context;
+}
+
+void Renderer::PrepareSceneView(RHISceneViewPtr& rhiSceneView, RHIRenderSubmissionContextPtr& context)
+{
 	SAILOR_PROFILE_SCOPE("Prepare flight-local scene view");
-	auto& context = submission.m_context;
 	for (const auto& spatialVersion : rhiSceneView->m_sceneVersions)
 	{
 		if (!spatialVersion || !spatialVersion->m_scene ||
@@ -1241,6 +1240,7 @@ void Renderer::PrepareSceneView(FrameSubmission& submission)
 	rhiSceneView->SetSubmissionContext(context);
 }
 
+#if !defined(SAILOR_WEBGPU)
 void Renderer::RecordAndSubmitFrame(FrameSubmission& submission, const Sailor::FrameState& frame)
 {
 	auto& rhiSceneView = submission.m_sceneView;
@@ -1608,6 +1608,8 @@ void Renderer::ReturnSceneView(RHISceneViewPtr& rhiSceneView)
 
 	m_cachedSceneViews.Unlock(rhiSceneView->m_world);
 }
+
+#endif
 
 void Renderer::WaitIdle()
 {

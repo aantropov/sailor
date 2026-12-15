@@ -16,38 +16,24 @@ using namespace Sailor::Workspace;
 
 bool AssetRegistry::ValidateContentForPackaging(std::string& diagnostic) const
 {
-	diagnostic.clear();
-	const auto discovery = DiscoverAssetMountFiles(m_contentMounts);
-	if (discovery.HasFatalErrors())
+	if (m_workspaceContext.IsPackaged())
 	{
-		diagnostic = "Asset content mounts are invalid.";
-		return false;
+		// Only the build validator probes every payload. Normal startup reads
+		// the catalogs and leaves streamed content untouched.
+		for (const auto& entry : m_loadedAssetInfo)
+		{
+			const auto path = (*entry.m_second)->GetAssetFilepath();
+			std::error_code error;
+			if (!std::filesystem::is_regular_file(FileSystem::Status(PathFromUtf8(path), error)) || error)
+			{
+				diagnostic = "Missing package asset " + entry.m_first.ToString() + " at " + path;
+				return false;
+			}
+		}
+		return true;
 	}
-	for (const auto& file : discovery.m_files)
-	{
-		if (Extension(file.m_virtualPath) != MetaFileExtension)
-		{
-			continue;
-		}
-		std::string id;
-		std::string filename;
-		std::string type;
-		std::string error;
-		if (!ReadMetadataIdentity(file.m_physicalPath, id, filename, type, error))
-		{
-			diagnostic = "Invalid asset metadata '" + PathToUtf8(file.m_physicalPath) + "': " + error;
-			return false;
-		}
-		const auto source = file.m_physicalPath.parent_path() / PathFromUtf8(filename);
-		std::error_code statusError;
-		if (!std::filesystem::is_regular_file(FileSystem::Status(source, statusError)) || statusError)
-		{
-			diagnostic = "Asset metadata '" + PathToUtf8(file.m_physicalPath) +
-				"' references missing source '" + PathToUtf8(source) + "'.";
-			return false;
-		}
-	}
-	return true;
+	AssetSourceIndex index;
+	return BuildPackageIndex(m_source->m_contentMounts, index, diagnostic);
 }
 
 bool AssetRegistry::ScanContentFolder()
@@ -60,8 +46,8 @@ bool AssetRegistry::ScanContentFolder()
 	}
 	bool bPendingScan = false;
 	{
-		std::lock_guard<std::mutex> lock(m_assetProcessingMutex);
-		bPendingScan = m_scanProcessingTasks.ContainsIf([](const auto& task) { return task && !task->IsFinished(); });
+		std::lock_guard<std::mutex> lock(m_source->m_assetProcessingMutex);
+		bPendingScan = m_source->m_scanProcessingTasks.ContainsIf([](const auto& task) { return task && !task->IsFinished(); });
 	}
 	if (bPendingScan)
 	{
@@ -72,8 +58,8 @@ bool AssetRegistry::ScanContentFolder()
 	bool bHasLazyIndex = false;
 	if (g_bUseLazyAssetInfoLoading)
 	{
-		std::lock_guard<std::mutex> cacheLock(m_assetCache.m_cacheMutex);
-		bHasLazyIndex = m_assetCache.m_cache.m_assets.Num() > 0;
+		std::lock_guard<std::mutex> cacheLock(m_source->m_assetCache.m_cacheMutex);
+		bHasLazyIndex = m_source->m_assetCache.m_cache.m_assets.Num() > 0;
 	}
 	if (bHasLazyIndex)
 	{
@@ -83,14 +69,14 @@ bool AssetRegistry::ScanContentFolder()
 	AssetScanSourceRevisionCache sourceRevisionCache;
 	AssetScanSourceRevisionScope sourceRevisionScope(sourceRevisionCache);
 	{
-		std::lock_guard<std::mutex> lock(m_assetProcessingMutex);
-		m_scanProcessingTasks.Clear();
-		m_bCollectScanProcessingTasks = false;
-		m_bScanProcessingActive = false;
-		m_bScanProcessingFailed = false;
+		std::lock_guard<std::mutex> lock(m_source->m_assetProcessingMutex);
+		m_source->m_scanProcessingTasks.Clear();
+		m_source->m_bCollectScanProcessingTasks = false;
+		m_source->m_bScanProcessingActive = false;
+		m_source->m_bScanProcessingFailed = false;
 	}
 
-	const AssetMountDiscoveryResult discovery = DiscoverAssetMountFiles(m_contentMounts);
+	const AssetMountDiscoveryResult discovery = DiscoverAssetMountFiles(m_source->m_contentMounts);
 	for (const AssetMountDiagnostic& diagnostic : discovery.m_diagnostics)
 	{
 		if (diagnostic.m_code == EAssetMountDiagnosticCode::InvalidMountRoot ||
@@ -283,7 +269,7 @@ bool AssetRegistry::ScanContentFolder()
 	}
 
 	TMap<std::string, std::string> effectiveContentChanges;
-	for (const auto& previousWinner : m_contentFileWinners)
+	for (const auto& previousWinner : m_source->m_contentFileWinners)
 	{
 		const auto stagedWinner = stagedContentWinners.Find(previousWinner.m_first);
 		if (stagedWinner == stagedContentWinners.end() ||
@@ -294,8 +280,8 @@ bool AssetRegistry::ScanContentFolder()
 	}
 	for (const auto& stagedWinner : stagedContentWinners)
 	{
-		const auto previousWinner = m_contentFileWinners.Find(stagedWinner.m_first);
-		if (previousWinner == m_contentFileWinners.end() ||
+		const auto previousWinner = m_source->m_contentFileWinners.Find(stagedWinner.m_first);
+		if (previousWinner == m_source->m_contentFileWinners.end() ||
 			!SameEffectiveContent(previousWinner.Value(), *stagedWinner.m_second))
 		{
 			effectiveContentChanges[stagedWinner.m_first] = stagedWinner.m_second->m_virtualPath;
@@ -539,9 +525,9 @@ bool AssetRegistry::ScanContentFolder()
 	TMap<FileId, AssetInfoPtr> previousAssetInfos = std::move(m_loadedAssetInfo);
 	m_loadedAssetInfo = std::move(stagedAssetInfos);
 	m_fileIds = std::move(stagedFileIds);
-	m_physicalFileIds = std::move(stagedPhysicalFileIds);
-	m_contentMounts = discovery.m_mounts;
-	m_contentFileWinners = std::move(stagedContentWinners);
+	m_source->m_physicalFileIds = std::move(stagedPhysicalFileIds);
+	m_source->m_contentMounts = discovery.m_mounts;
+	m_source->m_contentFileWinners = std::move(stagedContentWinners);
 	DeleteAssetInfos(previousAssetInfos);
 	// Listener callbacks can change a source. Start a fresh commit snapshot so
 	// cache acknowledgements still inspect each shared source once and only record
@@ -571,7 +557,7 @@ bool AssetRegistry::ScanContentFolder()
 			continue;
 		}
 
-		for (IAssetRegistryContentListener* listener : m_contentListeners)
+		for (IAssetRegistryContentListener* listener : m_source->m_contentListeners)
 		{
 			if (listener != nullptr)
 			{
@@ -585,9 +571,9 @@ bool AssetRegistry::ScanContentFolder()
 		liveAssetIds.Insert(loadedAsset.m_first);
 	}
 	{
-		std::lock_guard<std::mutex> lock(m_assetProcessingMutex);
+		std::lock_guard<std::mutex> lock(m_source->m_assetProcessingMutex);
 		TVector<FileId> staleProcessingStates;
-		for (const auto& processingState : m_assetProcessingStates)
+		for (const auto& processingState : m_source->m_assetProcessingStates)
 		{
 			if (!liveAssetIds.Contains(processingState.m_first))
 			{
@@ -596,10 +582,10 @@ bool AssetRegistry::ScanContentFolder()
 		}
 		for (const FileId& staleFileId : staleProcessingStates)
 		{
-			m_assetProcessingStates.Remove(staleFileId);
+			m_source->m_assetProcessingStates.Remove(staleFileId);
 		}
 	}
-	m_assetCache.Prune(liveAssetIds);
+	m_source->m_assetCache.Prune(liveAssetIds);
 	FinishScanProcessing();
 	return true;
 }

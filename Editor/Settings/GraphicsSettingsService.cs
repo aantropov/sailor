@@ -931,6 +931,7 @@ static class GraphicsSettingsEquality
         GraphicsQualityPresetSettings left,
         GraphicsQualityPresetSettings right)
         => left.ResolutionFactor.Equals(right.ResolutionFactor) &&
+            left.MaxResolution == right.MaxResolution &&
             left.FpsCap == right.FpsCap &&
             left.MsaaSamples == right.MsaaSamples &&
             left.ShadowQuality == right.ShadowQuality &&

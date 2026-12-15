@@ -14,8 +14,6 @@ namespace Sailor::Framegraph
 		const uint32_t EnvCubemapSize = 256u;
 		static constexpr uint32_t EnvCubemapFaceCount = 6u;
 		const uint32_t SunResolution = 32u;
-		static constexpr uint32_t CloudsNoiseHighResolution = 32u;
-		static constexpr uint32_t CloudsNoiseLowResolution = 128u;
 		static constexpr float CloudsVisibilityEpsilon = 0.0001f;
 
 		struct BrighStarCatalogue_Header
@@ -143,8 +141,6 @@ namespace Sailor::Framegraph
 		SAILOR_API static TVector<uint8_t> LoadCloudsNoise(
 			const std::string& path, uint32_t resolution,
 			TVector<uint8_t> (*generate)());
-		static TVector<uint8_t> GenerateCloudsNoiseLow();
-		static TVector<uint8_t> GenerateCloudsNoiseHigh();
 
 		uint32_t m_ditherPatternIndex = 0;
 		// Capture the faces first, then generate mipmaps. The next step is idle.

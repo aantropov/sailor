@@ -26,8 +26,8 @@ bool AssetRegistry::ResolveDirectLoadPath(std::string_view requestedPath, AssetR
 			!workspaceError && IsInside(m_workspaceContext.GetContent(), workspaceCandidate))
 		{
 			const std::string virtualPath = PathToUtf8(PathFromUtf8(requestedPath));
-			const auto winner = m_contentFileWinners.Find(VirtualPathKey(virtualPath));
-			if (winner == m_contentFileWinners.end() || winner.Value().m_mountKind == EAssetMountKind::Engine ||
+			const auto winner = m_source->m_contentFileWinners.Find(VirtualPathKey(virtualPath));
+			if (winner == m_source->m_contentFileWinners.end() || winner.Value().m_mountKind == EAssetMountKind::Engine ||
 				PathKey(winner.Value().m_physicalPath) == PathKey(workspaceCandidate))
 			{
 				outLocation = AssetReadLocation{workspaceCandidate, virtualPath, EAssetMountKind::Workspace,
@@ -50,19 +50,19 @@ bool AssetRegistry::ResolveDirectLoadPath(std::string_view requestedPath, AssetR
 		return false;
 	}
 
-	for (const AssetMountDescriptor& mount : m_contentMounts)
+	for (const AssetMountDescriptor& mount : m_source->m_contentMounts)
 	{
 		if (IsInside(mount.m_root, candidate))
 		{
 			const std::string virtualPath = PathToUtf8(candidate.lexically_relative(mount.m_root));
-			const auto winner = m_contentFileWinners.Find(VirtualPathKey(virtualPath));
-			if (winner != m_contentFileWinners.end() && PathKey(winner.Value().m_physicalPath) == PathKey(candidate))
+			const auto winner = m_source->m_contentFileWinners.Find(VirtualPathKey(virtualPath));
+			if (winner != m_source->m_contentFileWinners.end() && PathKey(winner.Value().m_physicalPath) == PathKey(candidate))
 			{
 				outLocation = winner.Value();
 				return true;
 			}
 			if (mount.m_kind != EAssetMountKind::Workspace || !mount.m_bWritable ||
-				(winner != m_contentFileWinners.end() && winner.Value().m_mountKind == EAssetMountKind::Workspace))
+				(winner != m_source->m_contentFileWinners.end() && winner.Value().m_mountKind == EAssetMountKind::Workspace))
 			{
 				return false;
 			}
@@ -102,9 +102,9 @@ void AssetRegistry::RequestAssetUpdate(const FileId& fileId)
 	}
 
 	{
-		std::lock_guard<std::mutex> lock(m_assetProcessingMutex);
-		if (m_pendingAssetUpdates.Contains(fileId)) return;
-		m_pendingAssetUpdates.Insert(fileId);
+		std::lock_guard<std::mutex> lock(m_source->m_assetProcessingMutex);
+		if (m_source->m_pendingAssetUpdates.Contains(fileId)) return;
+		m_source->m_pendingAssetUpdates.Insert(fileId);
 	}
 
 	// Main may be waiting for this caller. Enqueue without entering App's
@@ -112,8 +112,8 @@ void AssetRegistry::RequestAssetUpdate(const FileId& fileId)
 	auto update = Tasks::CreateTask("Reload requested asset"_h, [this, fileId]()
 		{
 			{
-				std::lock_guard<std::mutex> lock(m_assetProcessingMutex);
-				m_pendingAssetUpdates.Remove(fileId);
+				std::lock_guard<std::mutex> lock(m_source->m_assetProcessingMutex);
+				m_source->m_pendingAssetUpdates.Remove(fileId);
 			}
 			App::UpdateAsset(fileId.ToString().c_str());
 		}, EThreadType::Main);
@@ -130,8 +130,12 @@ const FileId& AssetRegistry::LoadFile(std::string_view requestedPath)
 		return FileId::Invalid;
 	}
 
-	auto physicalId = m_physicalFileIds.Find(PathKey(location.m_physicalPath));
-	if (physicalId != m_physicalFileIds.end())
+	auto physicalId = m_source->m_physicalFileIds.Find(PathKey(location.m_physicalPath));
+	if (m_workspaceContext.IsPackaged())
+	{
+		return physicalId != m_source->m_physicalFileIds.end() ? physicalId.Value() : FileId::Invalid;
+	}
+	if (physicalId != m_source->m_physicalFileIds.end())
 	{
 		AssetInfoPtr loadedInfo = GetAssetInfoPtr_Internal(physicalId.Value());
 		if (loadedInfo != nullptr && !loadedInfo->m_bPendingUpdateNotification &&
@@ -212,7 +216,7 @@ const FileId& AssetRegistry::LoadFile(std::string_view requestedPath)
 		delete assetInfo;
 		if (bSamePhysicalAsset)
 		{
-			m_physicalFileIds[PathKey(location.m_physicalPath)] = fileId;
+			m_source->m_physicalFileIds[PathKey(location.m_physicalPath)] = fileId;
 			return existingAssetInfo.Value()->GetFileId();
 		}
 
@@ -223,16 +227,16 @@ const FileId& AssetRegistry::LoadFile(std::string_view requestedPath)
 
 	m_loadedAssetInfo[fileId] = assetInfo;
 	{
-		std::lock_guard<std::recursive_mutex> lazyLock(m_lazyAssetInfoMutex);
-		m_lazyAssetInfos.Remove(fileId);
+		std::lock_guard<std::recursive_mutex> lazyLock(m_source->m_lazyAssetInfoMutex);
+		m_source->m_lazyAssetInfos.Remove(fileId);
 	}
-	m_physicalFileIds[PathKey(location.m_physicalPath)] = fileId;
+	m_source->m_physicalFileIds[PathKey(location.m_physicalPath)] = fileId;
 	if (IsSafeVirtualPath(location.m_virtualPath))
 	{
 		const std::string virtualPathKey = VirtualPathKey(location.m_virtualPath);
 		Utils::TryGetFileRevision(PathToUtf8(location.m_physicalPath), location.m_revision);
 		m_fileIds[virtualPathKey] = fileId;
-		m_contentFileWinners[virtualPathKey] = location;
+		m_source->m_contentFileWinners[virtualPathKey] = location;
 	}
 	handler->NotifyRegisterAsset(assetInfo);
 	if (bImported)
@@ -241,13 +245,6 @@ const FileId& AssetRegistry::LoadFile(std::string_view requestedPath)
 	}
 	CacheAsset(assetInfo);
 	return m_loadedAssetInfo.Find(fileId).Value()->GetFileId();
-}
-
-TObjectPtr<Object> AssetRegistry::LoadAsset(IAssetInfoHandler* assetInfoHandler, const FileId& id, bool bImmediate)
-{
-	TObjectPtr<Object> result;
-	assetInfoHandler->GetFactory()->LoadAsset(id, result, bImmediate);
-	return result;
 }
 
 AssetInfoPtr AssetRegistry::GetAssetInfoPtr_Internal(FileId uid) const
@@ -264,19 +261,19 @@ AssetInfoPtr AssetRegistry::GetAssetInfoPtr_Internal(FileId uid) const
 
 AssetInfoPtr AssetRegistry::MaterializeLazyAssetInfo(FileId uid) const
 {
-	std::lock_guard<std::recursive_mutex> lazyLock(m_lazyAssetInfoMutex);
+	std::lock_guard<std::recursive_mutex> lazyLock(m_source->m_lazyAssetInfoMutex);
 	auto loaded = m_loadedAssetInfo.Find(uid);
 	if (loaded != m_loadedAssetInfo.end())
 	{
 		return loaded.Value();
 	}
 
-	auto lazy = m_lazyAssetInfos.Find(uid);
-	if (lazy == m_lazyAssetInfos.end())
+	auto lazy = m_source->m_lazyAssetInfos.Find(uid);
+	if (lazy == m_source->m_lazyAssetInfos.end())
 	{
 		return nullptr;
 	}
-	const LazyAssetInfoRecord record = lazy.Value();
+	const Source::LazyAssetInfoRecord record = lazy.Value();
 	if (record.m_metadataFilename.empty() || record.m_assetInfoType.empty())
 	{
 		return nullptr;
@@ -307,7 +304,7 @@ AssetInfoPtr AssetRegistry::MaterializeLazyAssetInfo(FileId uid) const
 		resolvedAssetInfoType = std::move(assetInfoType);
 	}
 	const AssetMountDescriptor* metadataMount = nullptr;
-	for (const AssetMountDescriptor& mount : m_contentMounts)
+	for (const AssetMountDescriptor& mount : m_source->m_contentMounts)
 	{
 		if (IsInside(mount.m_root, metadataPath))
 		{
@@ -345,18 +342,18 @@ AssetInfoPtr AssetRegistry::MaterializeLazyAssetInfo(FileId uid) const
 	}
 
 	registry->m_loadedAssetInfo[uid] = info;
-	registry->m_lazyAssetInfos.Remove(uid);
+	registry->m_source->m_lazyAssetInfos.Remove(uid);
 	info->m_bPendingWasExpired |= bMetadataChanged;
 	info->m_bPendingUpdateNotification = false;
 	if (bPrimary)
 	{
 		const std::string virtualSourcePath = PathToUtf8(PathFromUtf8(PathKey(sourcePath)).lexically_relative(mountRootKey));
 		const std::string virtualSourcePathKey = VirtualPathKey(virtualSourcePath);
-		const auto effectiveWinner = registry->m_contentFileWinners.Find(virtualSourcePathKey);
-		if (effectiveWinner != registry->m_contentFileWinners.end() &&
+		const auto effectiveWinner = registry->m_source->m_contentFileWinners.Find(virtualSourcePathKey);
+		if (effectiveWinner != registry->m_source->m_contentFileWinners.end() &&
 			PathKey(effectiveWinner.Value().m_physicalPath) == PathKey(sourcePath))
 		{
-			registry->m_physicalFileIds[PathKey(PathFromUtf8(record.m_sourcePath))] = uid;
+			registry->m_source->m_physicalFileIds[PathKey(PathFromUtf8(record.m_sourcePath))] = uid;
 			registry->m_fileIds[virtualSourcePathKey] = uid;
 		}
 	}
@@ -368,8 +365,8 @@ AssetInfoPtr AssetRegistry::MaterializeLazyAssetInfo(FileId uid) const
 void AssetRegistry::GetLazyAssetInfoIds(std::string_view assetInfoType, TVector<FileId>& outIds) const
 {
 	outIds.Clear();
-	std::lock_guard<std::recursive_mutex> lazyLock(m_lazyAssetInfoMutex);
-	for (const auto& lazy : m_lazyAssetInfos)
+	std::lock_guard<std::recursive_mutex> lazyLock(m_source->m_lazyAssetInfoMutex);
+	for (const auto& lazy : m_source->m_lazyAssetInfos)
 	{
 		if (lazy.m_second->m_assetInfoType == assetInfoType)
 		{
@@ -395,8 +392,8 @@ void AssetRegistry::GetAssetInfoIdsByTypeAndSource(std::string_view assetInfoTyp
 		}
 	}
 	{
-		std::lock_guard<std::recursive_mutex> lazyLock(m_lazyAssetInfoMutex);
-		for (const auto& lazy : m_lazyAssetInfos)
+		std::lock_guard<std::recursive_mutex> lazyLock(m_source->m_lazyAssetInfoMutex);
+		for (const auto& lazy : m_source->m_lazyAssetInfos)
 		{
 			if (lazy.m_second->m_assetInfoType == assetInfoType &&
 				PathKey(PathFromUtf8(lazy.m_second->m_sourcePath)) == sourcePathKey)
@@ -426,8 +423,8 @@ AssetInfoPtr AssetRegistry::GetAssetInfoPtr_Internal(std::string_view assetFilep
 	AssetReadLocation location;
 	if (ResolveDirectLoadPath(assetFilepath, location))
 	{
-		auto physicalId = m_physicalFileIds.Find(PathKey(location.m_physicalPath));
-		if (physicalId != m_physicalFileIds.end())
+		auto physicalId = m_source->m_physicalFileIds.Find(PathKey(location.m_physicalPath));
+		if (physicalId != m_source->m_physicalFileIds.end())
 		{
 			return GetAssetInfoPtr_Internal(physicalId.Value());
 		}
