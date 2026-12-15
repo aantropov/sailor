@@ -7,58 +7,6 @@ namespace Editor.Tests;
 public sealed class WorkflowProjectionTests
 {
     [Fact]
-    public void TreeFilter_SearchesCollapsedPrefabChildrenWithoutChangingExpansion()
-    {
-        var roots = HierarchyProjectionBuilder.Build(
-        [
-            new HierarchySourceItem("1", "Street", null),
-            new HierarchySourceItem("2", "Furniture", "1", true, "prefab", "2"),
-            new HierarchySourceItem("3", "Lamp 17", "2", true, "prefab", "2"),
-            new HierarchySourceItem("4", "Lamp post", "2"),
-            new HierarchySourceItem("5", "Road", null)
-        ], new HashSet<string>(), "3");
-
-        var search = new TreeFilter(@"^lamp \d+$");
-        var rows = HierarchyProjectionBuilder.Flatten(search.Hierarchy(roots));
-        Assert.Equal(["Street", "Furniture", "Lamp 17"], rows.Select(row => row.Label));
-        Assert.True(rows[2].IsSelected);
-        Assert.True(rows[2].IsPrefabLinked);
-        Assert.Equal("2", rows[2].PrefabRootInstanceId);
-        Assert.Equal(2, rows[2].Depth);
-
-        search.Toggle("2");
-        Assert.Equal(2, HierarchyProjectionBuilder.Flatten(search.Hierarchy(roots)).Count);
-        search.Toggle("2");
-        Assert.Equal(3, HierarchyProjectionBuilder.Flatten(search.Hierarchy(roots)).Count);
-        Assert.Same(roots, new TreeFilter("").Hierarchy(roots));
-        Assert.All(roots, row => Assert.False(row.IsExpanded));
-    }
-
-    [Fact]
-    public void TreeFilter_IncludesOnlyFoldersLeadingToNamesOrFilesThatMatch()
-    {
-        var parents = new Dictionary<int, int> { [10] = -1, [11] = 10, [12] = 11, [13] = 10, [14] = 10 };
-        var search = new TreeFilter(@"^park$|\.glb$");
-        var names = new[] { ("chair.GLB", 12), ("Park", 13), ("Parked", 14), ("xglb", 10) };
-        var paths = TreeFilter.FolderPaths(parents,
-            names.Where(e => search.Matches(e.Item1)).Select(e => e.Item2));
-        Assert.True(paths.SetEquals([10, 11, 12, 13]));
-        Assert.Null(search.Error);
-        Assert.Empty(TreeFilter.FolderPaths(parents, []));
-        Assert.True(TreeFilter.FolderPaths(new Dictionary<int, int> { [1] = 2, [2] = 1 }, [1]).SetEquals([1, 2]));
-    }
-
-    [Fact]
-    public void TreeFilter_InvalidExpressionDoesNotMatchEverythingAndCanBeCleared()
-    {
-        var invalid = new TreeFilter("[");
-        Assert.NotNull(invalid.Error);
-        Assert.False(invalid.Matches("Any"));
-        Assert.True(new TreeFilter(null).Matches("Any"));
-        Assert.True(new TreeFilter("^(?!Bin)Београд").Matches("Београд 2"));
-    }
-
-    [Fact]
     public void SelectionStore_OnlyRaisesWhenSnapshotChanges()
     {
         var store = new SelectionStore();

@@ -227,7 +227,6 @@
     <Compile Include="..\Editor\McpBridge\McpBridgeOptions.cs" Link="McpBridge\McpBridgeOptions.cs" />
     <Compile Include="..\Editor\McpBridge\McpBridgeRunner.cs" Link="McpBridge\McpBridgeRunner.cs" />
     <Compile Include="..\Editor\Workflow\WorkflowProjections.cs" Link="Workflow\WorkflowProjections.cs" />
-    <Compile Include="..\Editor\Workflow\TreeFilter.cs" Link="Workflow\TreeFilter.cs" />
     <Compile Include="..\Editor\Workflow\InspectorAutoCommitController.cs" Link="Workflow\InspectorAutoCommitController.cs" />
     <Compile Include="..\Editor\Workflow\InspectorPendingEditCoordinator.cs" Link="Workflow\InspectorPendingEditCoordinator.cs" />
     <Compile Include="..\Editor\Workflow\InspectorSaveCommitGate.cs" Link="Workflow\InspectorSaveCommitGate.cs" />

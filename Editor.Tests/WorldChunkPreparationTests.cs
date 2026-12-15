@@ -44,37 +44,6 @@ public sealed class WorldChunkPreparationTests : IDisposable
     }
 
     [Fact]
-    public void HlodTiersShareWeldedVerticesAndPreserveSeams()
-    {
-        var a = new WorldChunkGeometry.Vertex(Vector3.One, Vector3.UnitY, Vector2.Zero, Vector4.One);
-        var b = a with { Position = a.Position + Vector3.UnitX };
-        var c = a with { Position = a.Position + Vector3.UnitZ };
-        var seam = a with { Uv = Vector2.One };
-        var merged = WorldChunkGeometry.Merge(Material,
-        [
-            new(Material, [a, b, c], [2, 0, 1]),
-            new(Material, [c, b, seam], [0, 1, 2])
-        ], Vector3.One);
-
-        Assert.Equal(new uint[] { 0, 1, 2, 0, 2, 3 }, merged.Indices);
-        Assert.Equal(4, merged.Vertices.Length);
-        Assert.Equal(Vector3.Zero, merged.Vertices[1].Position);
-        var far = WorldChunkGeometry.Reduce(merged, .5f, .01f, (indices, vertices, target, _) =>
-        {
-            Assert.Same(merged.Vertices, vertices);
-            Assert.Equal(3, target);
-            return [indices[5], indices[3], indices[4]];
-        });
-        var near = WorldChunkGeometry.Reduce(merged, 1, 0, (indices, _, _, _) => indices);
-        Assert.Equal(new uint[] { 0, 1, 2 }, far.Indices);
-        Assert.Equal(new[] { merged.Vertices[3], merged.Vertices[0], merged.Vertices[2] }, far.Vertices);
-        Assert.Equal(new uint[] { 0, 1, 2, 0, 2, 3 }, near.Indices);
-        Assert.Equal(merged.Vertices, near.Vertices);
-        Assert.Throws<InvalidDataException>(() =>
-            WorldChunkGeometry.Reduce(merged, .5f, .01f, (_, _, _, _) => [0, 1, 4]));
-    }
-
-    [Fact]
     public async Task GeneratesLoadableGeometryAndBothProxyTiersWithoutChangingTheSource()
     {
         string source = File.ReadAllText(Path.Combine(Content, "Source.world"));

@@ -83,6 +83,12 @@ A click or key press may be needed for sound.
   with their instance overrides. Keep the imported sidecars alongside the
   source content. The exporter reads glTF and GLB meshes, material overrides,
   textures and referenced audio clips. Instances share geometry and index LODs.
+  For authored mesh LODs, declare `MSFT_lod` and select a glTF scene.
+  Reference the lower-detail nodes from the base node only. A lower-detail
+  node cannot also be visible in the scene or shared between LOD chains.
+  Enable material batching and keep the base transform, skin and material
+  assignments compatible across levels. Parts omitted at a coarser level
+  disappear from colour, depth and shadow passes together.
   When the model requests generated LODs, the shared C++ importer and
   meshoptimizer build them on first use. Each camera uses the engine's
   screen coverage thresholds.

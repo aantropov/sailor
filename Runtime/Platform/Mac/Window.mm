@@ -584,21 +584,7 @@ bool Window::Create(const char* title, const char*, int32_t inWidth, int32_t inH
 		if (!bRunsInsideEditor)
 		{
 			[window makeKeyAndOrderFront:nil];
-			// We pump events manually. Finish launching once the player window
-			// is visible and the main event loop is ready to accept focus.
-			dispatch_async(dispatch_get_main_queue(), ^{
-				static bool didFinishLaunching = false;
-				if (!didFinishLaunching)
-				{
-					didFinishLaunching = true;
-					[NSApp finishLaunching];
-				}
-				if (window.visible)
-				{
-					[NSApp activateIgnoringOtherApps:YES];
-					[window makeKeyAndOrderFront:nil];
-				}
-			});
+			[NSApp activateIgnoringOtherApps:YES];
 			m_bIsShown = true;
 		}
 		else
