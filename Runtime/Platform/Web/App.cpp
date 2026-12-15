@@ -14,6 +14,7 @@
 #include "Components/SkyComponent.h"
 #include "Components/RigidBodyComponent.h"
 #include "Components/CollisionShapeComponent.h"
+#include "Components/ConvexCollisionComponent.h"
 #include "Components/BuoyancyComponent.h"
 #include "Components/UnknownComponent.h"
 #include "ECS/TransformECS.h"

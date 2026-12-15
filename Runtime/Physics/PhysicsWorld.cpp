@@ -22,6 +22,7 @@
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
+#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/Collision/CastResult.h>
@@ -35,8 +36,7 @@ using namespace Sailor;
 
 namespace
 {
-	constexpr JPH::ObjectLayer c_nonMovingLayerBase = 0;
-	constexpr JPH::ObjectLayer c_movingLayerBase = 16;
+	constexpr auto c_movingLayerBase = Physics::MakeObjectLayer(Physics::ERigidBodyMotionType::Dynamic, 0);
 	constexpr uint8_t c_numCollisionLayers = 16;
 	constexpr float c_minShapeExtent = 0.001f;
 
@@ -90,17 +90,6 @@ namespace
 			value.GetX(),
 			value.GetY(),
 			value.GetZ()));
-	}
-
-	JPH::ObjectLayer MakeObjectLayer(
-		Physics::ERigidBodyMotionType motionType,
-		uint8_t collisionLayer)
-	{
-		const JPH::ObjectLayer localLayer =
-			static_cast<JPH::ObjectLayer>(collisionLayer & 0x0f);
-		return motionType == Physics::ERigidBodyMotionType::Static
-			? c_nonMovingLayerBase + localLayer
-			: c_movingLayerBase + localLayer;
 	}
 
 	class BroadPhaseLayerInterface final : public JPH::BroadPhaseLayerInterface
@@ -282,9 +271,29 @@ namespace
 				std::max(0.0f, totalHeight * 0.5f - radius),
 				radius);
 		}
+		case Physics::ECollisionShapeType::ConvexHull:
+		{
+			if (desc.m_vertices.Num() < 4)
+			{
+				return {};
+			}
+			JPH::ConvexHullShapeSettings hull;
+			hull.mPoints.reserve(desc.m_vertices.Num());
+			for (const auto& vertex : desc.m_vertices)
+			{
+				const glm::vec3 point = vertex * bodyScale;
+				if (!Math::AllFinite(point))
+				{
+					return {};
+				}
+				hull.mPoints.push_back(ToJolt(point));
+			}
+			auto result = hull.Create();
+			return result.HasError() ? JPH::ShapeRefC{} : result.Get();
+		}
 		case Physics::ECollisionShapeType::TriangleMesh:
 		{
-			if (desc.m_vertices.IsEmpty() || desc.m_indices.Num() < 3u)
+			if (desc.m_vertices.IsEmpty() || desc.m_indices.Num() < 3u || desc.m_indices.Num() % 3u != 0u)
 			{
 				return {};
 			}
@@ -296,6 +305,10 @@ namespace
 			for (const glm::vec3& vertex : desc.m_vertices)
 			{
 				const glm::vec3 scaled = vertex * signedScale;
+				if (!Math::AllFinite(scaled))
+				{
+					return {};
+				}
 				vertices.emplace_back(scaled.x, scaled.y, scaled.z);
 			}
 
@@ -307,10 +320,11 @@ namespace
 				const uint32_t i0 = desc.m_indices[index];
 				const uint32_t i1 = desc.m_indices[index + 1u];
 				const uint32_t i2 = desc.m_indices[index + 2u];
-				if (i0 < desc.m_vertices.Num() && i1 < desc.m_vertices.Num() && i2 < desc.m_vertices.Num())
+				if (i0 >= desc.m_vertices.Num() || i1 >= desc.m_vertices.Num() || i2 >= desc.m_vertices.Num())
 				{
-					triangles.emplace_back(i0, bMirrored ? i2 : i1, bMirrored ? i1 : i2, 0u);
+					return {};
 				}
+				triangles.emplace_back(i0, bMirrored ? i2 : i1, bMirrored ? i1 : i2, 0u);
 			}
 			if (triangles.empty())
 			{
@@ -332,6 +346,17 @@ namespace
 		if (desc.m_shapes.IsEmpty())
 		{
 			return {};
+		}
+
+		if (desc.m_motionType != Physics::ERigidBodyMotionType::Static)
+		{
+			for (const auto& shape : desc.m_shapes)
+			{
+				if (shape.m_type == Physics::ECollisionShapeType::TriangleMesh)
+				{
+					return {};
+				}
+			}
 		}
 
 		if (desc.m_shapes.Num() == 1)
@@ -643,9 +668,10 @@ bool Physics::PhysicsWorld::CreateBody(
 	}
 
 	auto& bodyInterface = m_pImpl->m_physicsSystem.GetBodyInterface();
-	const JPH::BodyID bodyId = bodyInterface.CreateAndAddBody(
-		settings,
-		motionType == JPH::EMotionType::Static
+	const bool startAsleep = motionType == JPH::EMotionType::Dynamic && desc.m_bStartAsleep &&
+		desc.m_bAllowSleeping && desc.m_linearVelocity == glm::vec3(0) && desc.m_angularVelocity == glm::vec3(0);
+	const JPH::BodyID bodyId = bodyInterface.CreateAndAddBody(settings,
+		motionType == JPH::EMotionType::Static || startAsleep
 			? JPH::EActivation::DontActivate
 			: JPH::EActivation::Activate);
 	if (bodyId.IsInvalid())
@@ -655,7 +681,7 @@ bool Physics::PhysicsWorld::CreateBody(
 
 	outBodyId = bodyId.GetIndexAndSequenceNumber();
 	m_pImpl->m_bodyMetadata[outBodyId] = { desc.m_instanceId, desc.m_bSensor };
-	if (motionType != JPH::EMotionType::Static)
+	if (motionType != JPH::EMotionType::Static && !startAsleep)
 	{
 		bodyInterface.SetLinearAndAngularVelocity(
 			bodyId,
@@ -1198,8 +1224,10 @@ bool Physics::PhysicsWorld::GetBodyPose(
 	bodyInterface.GetPositionAndRotation(id, position, rotation);
 	outPose.m_position = FromJoltVector(position);
 	outPose.m_rotation = FromJoltQuat(rotation);
-	outPose.m_linearVelocity = FromJoltVector(bodyInterface.GetLinearVelocity(id));
-	outPose.m_angularVelocity = FromJoltVector(bodyInterface.GetAngularVelocity(id));
+	JPH::Vec3 linear, angular;
+	bodyInterface.GetLinearAndAngularVelocity(id, linear, angular);
+	outPose.m_linearVelocity = FromJoltVector(linear);
+	outPose.m_angularVelocity = FromJoltVector(angular);
 	outPose.m_bActive = bodyInterface.IsActive(id);
 	return true;
 }
@@ -1256,6 +1284,11 @@ bool Physics::PhysicsWorld::AddForceAtPosition(
 		ToJoltPosition(position),
 		JPH::EActivation::Activate);
 	return true;
+}
+
+JPH::PhysicsSystem& Physics::PhysicsWorld::GetJoltSystem()
+{
+	return m_pImpl->m_physicsSystem;
 }
 
 bool Physics::PhysicsWorld::Step(float deltaTime)

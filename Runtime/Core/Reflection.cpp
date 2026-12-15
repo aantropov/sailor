@@ -637,7 +637,9 @@ YAML::Node Reflection::ExportEngineTypes()
 	nodes.Add(ReflectEnumValues<ELightShadowFilter>());
 	nodes.Add(ReflectEnumValues<EAnimationPlayMode>());
 	nodes.Add(ReflectEnumValues<Physics::ERigidBodyMotionType>());
-	nodes.Add(ReflectEnumValues<Physics::ECollisionShapeType>());
+	// Mesh shapes have their own component and require a model reference.
+	using Shape = Physics::ECollisionShapeType;
+	nodes.Add(ReflectEnumValues<Shape, Shape::Box, Shape::Sphere, Shape::Capsule>());
 	nodes.Add(ReflectEnumValues<RHI::EFormat>());
 	nodes.Add(ReflectEnumValues<RHI::ETextureFiltration>());
 	nodes.Add(ReflectEnumValues<RHI::ETextureClamping>());

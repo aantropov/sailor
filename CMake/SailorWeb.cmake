@@ -65,6 +65,7 @@ add_library(SailorWebRuntime STATIC
   Runtime/Components/ReflectionProbeComponent.cpp
   Runtime/Components/SkyComponent.cpp
   Runtime/Components/CollisionShapeComponent.cpp
+  Runtime/Components/ConvexCollisionComponent.cpp
   Runtime/Components/RigidBodyComponent.cpp
   Runtime/Components/BuoyancyComponent.cpp
   Runtime/Core/FileRevision.cpp

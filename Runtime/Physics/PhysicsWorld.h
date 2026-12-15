@@ -4,6 +4,11 @@
 #include "Physics/PhysicsTypes.h"
 #include "Physics/SoftBodyTypes.h"
 
+namespace JPH
+{
+	class PhysicsSystem;
+}
+
 namespace Sailor::Tasks
 {
 	class Scheduler;
@@ -69,6 +74,7 @@ namespace Sailor::Physics
 			uint32_t bodyId,
 			const glm::vec3& force,
 			const glm::vec3& position);
+		SAILOR_API JPH::PhysicsSystem& GetJoltSystem();
 		SAILOR_API bool Step(float deltaTime);
 		SAILOR_API bool Raycast(
 			const glm::vec3& origin,

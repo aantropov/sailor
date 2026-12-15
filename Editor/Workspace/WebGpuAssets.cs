@@ -520,6 +520,15 @@ internal sealed partial class WebGpuAssets(string output, string content, string
             case "Sailor::WorldStreamingComponent":
                 _streamRequests.Add(Text(properties, "manifestPath"));
                 return true;
+            case "Sailor::ConvexCollisionComponent":
+                if (Reference(properties, "collisionMesh") is { } shapeId)
+                {
+                    var shape = Resolve(shapeId, "Model");
+                    shape.Metadata.Children["bShouldKeepCpuBuffers"] = "true";
+                    IncludeGeometry(shapeId, shape, onDemand: false);
+                    NormalizeReference(properties, "collisionMesh");
+                }
+                return true;
             case "Sailor::MeshRendererComponent":
                 if (Reference(properties, "model") != null)
                 {

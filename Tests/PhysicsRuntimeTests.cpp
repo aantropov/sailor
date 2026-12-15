@@ -1,6 +1,7 @@
 #include "Support/TaskTestApp.h"
 #include "Tasks/Tasks.h"
 #include "Components/CollisionShapeComponent.h"
+#include "Components/ConvexCollisionComponent.h"
 #include "Components/BuoyancyComponent.h"
 #include "Components/RigidBodyComponent.h"
 #include "Components/LandscapeComponent.h"
@@ -1030,6 +1031,11 @@ namespace
 				rigidBodyType.PropertyRanges()["collisionLayer"].m_max == 15.0,
 			"collision layer should export the supported layer range");
 
+		CollisionShapeComponent primitive;
+		primitive.SetShapeType(Physics::ECollisionShapeType::Capsule);
+		primitive.SetShapeType(Physics::ECollisionShapeType::TriangleMesh);
+		Require(primitive.GetShapeType() == Physics::ECollisionShapeType::Capsule,
+			"primitive colliders must not switch to a mesh without geometry");
 		const TypeInfo& shapeType = TypeInfo::Get<CollisionShapeComponent>();
 		Require(
 			shapeType.Name() == "Sailor::CollisionShapeComponent" &&
@@ -1819,6 +1825,83 @@ namespace
 		}
 	}
 
+	void TestMeshColliders()
+	{
+		Tests::TaskTestApp app;
+		auto& scheduler = app.GetScheduler();
+		scheduler.Initialize();
+		PhysicsComponentTestWorld world(TUniquePtr<Physics::PhysicsWorld>::Make(scheduler), scheduler);
+		auto* physics = world.GetECS<PhysicsECS>();
+		const auto& type = TypeInfo::Get<ConvexCollisionComponent>();
+		Require(!type.Properties()["collisionMesh"].empty() && type.Properties()["convex"] == "bool",
+			"the inspector needs a mesh reference and a convex switch");
+
+		auto floor = world.Instantiate("Collision floor");
+		auto floorBody = floor->AddComponent<RigidBodyComponent>();
+		floorBody->SetMotionType(Physics::ERigidBodyMotionType::Static);
+		auto surface = floor->AddComponent<ConvexCollisionComponent>();
+		surface->SetConvex(false);
+		auto model = TObjectPtr<WorldUpdateTestModel>::Make(world.GetAllocator());
+		auto& ground = model->GetCpuMeshes();
+		ground.Add(Model::MeshCpuData{});
+		for (const auto& p : { glm::vec3(-5, 0, -5), glm::vec3(-5, 0, 5), glm::vec3(5, 0, -5), glm::vec3(5, 0, 5) })
+		{
+			RHI::VertexP3N3T3B3UV2C4I4W4 vertex{};
+			vertex.m_position = p;
+			ground[0].m_vertices.Add(vertex);
+		}
+		ground[0].m_indices = { 0, 1, 2, 2, 1, 3 };
+		surface->SetCollisionMesh(model);
+		world.TickPhysics(0.0f);
+		auto id = [&](const auto& body)
+		{
+			return physics->GetComponentData(body->GetComponentIndex()).m_bodyId;
+		};
+		Require(id(floorBody) == RigidBodyData::InvalidBodyId, "a pending mesh cannot create a partial collider");
+		model->Flush();
+		world.TickPhysics(0.0f);
+		Require(id(floorBody) != RigidBodyData::InvalidBodyId, "a published mesh should register on the next tick");
+
+		auto prop = world.Instantiate("Convex prop");
+		prop->GetTransformComponent().SetPosition(glm::vec3(0, 3, 0));
+		auto body = prop->AddComponent<RigidBodyComponent>();
+		body->SetStartAsleep(true);
+		auto collider = prop->AddComponent<ConvexCollisionComponent>();
+		auto hull = TObjectPtr<WorldUpdateTestModel>::Make(world.GetAllocator());
+		Model::MeshCpuData mesh;
+		for (int i = 0; i < 8; ++i)
+		{
+			RHI::VertexP3N3T3B3UV2C4I4W4 vertex{};
+			vertex.m_position = glm::vec3(i & 1 ? 0.5f : -0.5f, i & 2 ? 0.5f : -0.5f, i & 4 ? 0.5f : -0.5f);
+			mesh.m_vertices.Add(vertex);
+		}
+		hull->GetCpuMeshes().Add(std::move(mesh));
+		hull->Flush();
+		collider->SetCollisionMesh(hull);
+		world.TickPhysics(c_fixedDeltaTime);
+		const auto& sleeping = physics->GetComponentData(body->GetComponentIndex()).m_currentPose;
+		Require(!sleeping.m_bActive && sleeping.m_position.y == 3.0f, "an authored sleeping prop should stay at its placement");
+		body->SetLinearVelocity(glm::vec3(0, -1, 0));
+		for (int i = 0; i < 180; ++i)
+		{
+			world.TickPhysics(c_fixedDeltaTime);
+		}
+		const auto& data = physics->GetComponentData(body->GetComponentIndex());
+		Require(id(body) != RigidBodyData::InvalidBodyId && std::abs(data.m_currentPose.m_position.y - 0.5f) < 0.06f,
+			"a dynamic convex hull should settle on the authored mesh");
+		Require(!data.m_currentPose.m_bActive &&
+			glm::distance(glm::vec3(prop->GetTransformComponent().GetPosition()), data.m_currentPose.m_position) < 0.0001f,
+			"sleep must publish the final pose even if the previous step was interpolated");
+		body->SetLinearVelocity(glm::vec3(0, 2, 0));
+		world.TickPhysics(c_fixedDeltaTime);
+		world.TickPhysics(c_fixedDeltaTime);
+		Require(data.m_currentPose.m_bActive && prop->GetTransformComponent().GetPosition().y > 0.51f,
+			"an impulse must wake a settled hull and advance the rendered transform");
+		collider->SetCollisionMesh({});
+		world.TickPhysics(0.0f);
+		Require(id(body) == RigidBodyData::InvalidBodyId, "clearing the mesh should remove its Jolt body");
+	}
+
 	void TestStaticTriangleMeshSupportsDynamicBodies()
 	{
 		Physics::PhysicsWorld world;
@@ -1880,6 +1963,7 @@ int main()
 		{ "ThinScaledBoxPreservesCollisionExtent", TestThinScaledBoxPreservesCollisionExtent },
 		{ "SameBuildRepeatability", TestSameBuildRepeatability },
 		{ "WorldPoseToLocalForTransformedParent", TestWorldPoseToLocalForTransformedParent },
+		{ "MeshColliders", TestMeshColliders },
 		{ "ReflectedPhysicsAuthoringContract", TestReflectedPhysicsAuthoringContract },
 		{ "InitialVelocityAuthoringStaysSeparateFromRuntimeCommands", TestInitialVelocityAuthoringStaysSeparateFromRuntimeCommands },
 		{ "PendingVelocityCommandsAndLiveBodyReconstruction", TestPendingVelocityCommandsAndLiveBodyReconstruction },

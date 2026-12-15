@@ -842,16 +842,17 @@ namespace Sailor
 
 		friend class Workspace::WorkspaceModuleManager;
 
-		template<typename TEnum>
+		template<typename TEnum, TEnum... allowed>
 		static YAML::Node ReflectEnumValues()
 		{
 			YAML::Node res;
 			TVector<std::string_view> values;
-			constexpr auto enumValues = magic_enum::enum_names<TEnum>();
-
-			for (const auto& value : enumValues)
+			for (const auto& [value, name] : magic_enum::enum_entries<TEnum>())
 			{
-				values.Add(value);
+				if (sizeof...(allowed) == 0 || ((value == allowed) || ...))
+				{
+					values.Add(name);
+				}
 			}
 
 			std::string enumName = TypeInfo::GetReflectedEnumTypeName<TEnum>();

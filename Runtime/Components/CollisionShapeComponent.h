@@ -5,13 +5,23 @@
 
 namespace Sailor
 {
-	class CollisionShapeComponent final : public Component
+	class CollisionComponent : public Component
+	{
+	public:
+		SAILOR_API void Initialize() override;
+		SAILOR_API void EndPlay() override;
+		virtual Physics::CollisionShapeDesc BuildDesc() const = 0;
+		virtual bool TryGetWorldBounds(const glm::mat4& world, Math::AABB& bounds) const = 0;
+
+	protected:
+		SAILOR_API void NotifyRigidBody();
+	};
+
+	class CollisionShapeComponent final : public CollisionComponent
 	{
 		SAILOR_REFLECTABLE(CollisionShapeComponent)
 
 	public:
-		SAILOR_API void Initialize() override;
-		SAILOR_API void EndPlay() override;
 		SAILOR_API void OnGizmo() override;
 
 		SAILOR_API Physics::ECollisionShapeType GetShapeType() const { return m_shapeType; }
@@ -27,14 +37,12 @@ namespace Sailor
 		SAILOR_API float GetHeight() const { return m_height; }
 		SAILOR_API void SetHeight(float value);
 
-		SAILOR_API Physics::CollisionShapeDesc BuildDesc() const;
+		SAILOR_API Physics::CollisionShapeDesc BuildDesc() const override;
 		SAILOR_API bool TryGetWorldBounds(
 			const glm::mat4& ownerWorldMatrix,
-			Math::AABB& outBounds) const;
+			Math::AABB& outBounds) const override;
 
 	private:
-		void NotifyRigidBody();
-
 		Physics::ECollisionShapeType m_shapeType =
 			Physics::ECollisionShapeType::Box;
 		glm::vec3 m_center{};
