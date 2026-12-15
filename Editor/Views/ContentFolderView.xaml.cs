@@ -32,6 +32,7 @@ namespace SailorEditor.Views
         readonly InspectorPendingEditCoordinator inspectorPendingEditCoordinator;
         readonly ObservableCollection<ContentListRow> visibleRows = [];
         readonly HashSet<int> expandedFolderIds = [];
+        CancellationTokenSource? searchLoad;
         readonly Dictionary<string, object> rowModelsById = new(StringComparer.Ordinal);
         readonly SelectionService selectionService;
         readonly HashSet<Border> rowBorders = [];
@@ -59,6 +60,8 @@ namespace SailorEditor.Views
                 contentStore.SetFilter(string.Empty);
             }
 
+            Search.Changed += OnSearchChanged;
+            Unloaded += (_, _) => searchLoad?.Cancel();
             ContentList.ItemsSource = visibleRows;
             ContentList.ItemTemplate = CreateItemTemplate();
 
@@ -712,8 +715,60 @@ namespace SailorEditor.Views
             }
         }
 
+        async void OnSearchChanged()
+        {
+            var filter = Search.Filter;
+            if (!filter.Active || filter.Error is not null)
+            {
+                searchLoad?.Cancel();
+                PopulateRows(contentStore.Projection);
+                return;
+            }
+
+            if (searchLoad is { IsCancellationRequested: false })
+            {
+                PopulateRows(contentStore.Projection);
+                return;
+            }
+
+            using var request = new CancellationTokenSource();
+            searchLoad = request;
+            try
+            {
+                PopulateRows(contentStore.Projection);
+                await service.LoadSearchFoldersAsync(request.Token);
+            }
+            catch (OperationCanceledException) when (request.IsCancellationRequested)
+            {
+            }
+            catch (Exception exception)
+            {
+                Console.Error.WriteLine($"Content search failed: {exception}");
+                if (searchLoad == request)
+                {
+                    searchLoad = null;
+                    Search.ShowStatus("Could not finish searching folders");
+                }
+            }
+            finally
+            {
+                if (searchLoad == request)
+                {
+                    searchLoad = null;
+                    PopulateRows(contentStore.Projection);
+                }
+            }
+        }
+
         async Task ToggleFolder(ContentListRow row)
         {
+            if (Search.Filter.Active)
+            {
+                Search.Filter.Toggle(row.Id);
+                PopulateRows(contentStore.Projection);
+                return;
+            }
+
             if (row.Id == RootRowId)
             {
                 isRootExpanded = !isRootExpanded;
@@ -744,6 +799,7 @@ namespace SailorEditor.Views
             if (contentWorkspaceEpoch != contentStore.WorkspaceEpoch)
             {
                 contentWorkspaceEpoch = contentStore.WorkspaceEpoch;
+                Search.ClearQuery();
                 selectedContentIds.Clear();
                 selectionAnchorId = null;
             }
@@ -806,15 +862,36 @@ namespace SailorEditor.Views
             }
 
             var foldersById = service.Folders.ToDictionary(x => x.Id);
+            var filter = Search.Filter;
             var assetsByFolder = service.Files
-                .Where(x => x.FileId is not null && !x.FileId.IsEmpty())
+                .Where(x => x.FileId is not null && !x.FileId.IsEmpty() && filter.Matches(x.DisplayName))
                 .GroupBy(x => x.FolderId)
                 .ToDictionary(x => x.Key, x => x.OrderBy(asset => asset.DisplayName, StringComparer.OrdinalIgnoreCase).ToArray());
-            var foldersByParent = service.Folders
+            IEnumerable<AssetFolder> folders = service.Folders;
+            if (filter.Active)
+            {
+                var paths = TreeFilter.FolderPaths(
+                    service.Folders.ToDictionary(folder => folder.Id, folder => folder.ParentFolderId),
+                    assetsByFolder.Keys.Concat(service.Folders.Where(folder => filter.Matches(folder.Name)).Select(folder => folder.Id)));
+                folders = folders.Where(folder => paths.Contains(folder.Id));
+            }
+
+            var foldersByParent = folders
                 .GroupBy(x => x.ParentFolderId)
                 .ToDictionary(x => x.Key, x => x.OrderBy(folder => folder.Name, StringComparer.OrdinalIgnoreCase).ToArray());
 
+            bool expanded = filter.Active ? filter.Expanded(RootRowId) : isRootExpanded;
             var rows = new List<ContentListRow>();
+            if (filter.Error is not null)
+            {
+                Search.ShowStatus(null);
+                ContentRowReconciler.Reconcile(visibleRows, rows, row => row.Id);
+                return;
+            }
+
+            Search.ShowStatus(!filter.Active ? null :
+                searchLoad is not null ? "Searching folders…" :
+                foldersByParent.Count == 0 && assetsByFolder.Count == 0 ? "No matching files or folders" : null);
             if (projection.IsRootVisible)
             {
                 rowModelsById[RootRowId] = projection.Root;
@@ -824,10 +901,10 @@ namespace SailorEditor.Views
                     projection.Root.Name,
                     "folder_open_24.png",
                     HasChildren(foldersByParent, assetsByFolder, -1),
-                    isRootExpanded,
+                    expanded,
                     selectedContentIds.Contains(RootRowId)));
 
-                if (isRootExpanded)
+                if (expanded)
                 {
                     AppendChildren(rows, foldersByParent, assetsByFolder, foldersById, -1, projection.TopLevelDepth, projection);
                 }
@@ -870,7 +947,7 @@ namespace SailorEditor.Views
                 foreach (var folder in folders)
                 {
                     var id = FolderRowId(folder.Id);
-                    var isExpanded = expandedFolderIds.Contains(folder.Id);
+                    var isExpanded = Search.Filter.Active ? Search.Filter.Expanded(id) : expandedFolderIds.Contains(folder.Id);
                     rowModelsById[id] = folder;
                     rows.Add(new ContentListRow(
                         id,
@@ -878,7 +955,7 @@ namespace SailorEditor.Views
                         folder.Name,
                         folder.IsReadOnly ? "lock_24.png" : isExpanded ? "folder_open_24.png" : "folder_24.png",
                         HasChildren(foldersByParent, assetsByFolder, folder.Id) ||
-                            (!folder.IsLoaded && folder.HasChildren),
+                            (!Search.Filter.Active && !folder.IsLoaded && folder.HasChildren),
                         isExpanded,
                         selectedContentIds.Contains(id)));
 
