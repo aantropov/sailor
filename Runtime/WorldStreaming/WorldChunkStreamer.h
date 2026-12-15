@@ -4,6 +4,8 @@
 #include "Engine/Types.h"
 #include "Memory/UniquePtr.hpp"
 
+namespace Sailor::Math { struct Frustum; }
+
 namespace Sailor::WorldStreaming
 {
 	struct Statistics final
@@ -30,7 +32,7 @@ namespace Sailor::WorldStreaming
 		WorldChunkStreamer(const WorldChunkStreamer&) = delete;
 		WorldChunkStreamer& operator=(const WorldChunkStreamer&) = delete;
 		SAILOR_API void SetManifest(Manifest manifest);
-		SAILOR_API void Update(const glm::vec3& observer);
+		SAILOR_API void Update(const glm::vec3& observer, const Math::Frustum* view = nullptr);
 		SAILOR_API void Clear();
 		SAILOR_API Statistics GetStatistics() const;
 		SAILOR_API const std::string& GetDiagnostic() const;
