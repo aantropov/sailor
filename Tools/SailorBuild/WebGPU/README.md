@@ -20,8 +20,8 @@ driver. The editor and the command line use the same exporter.
 
 The first build configures a separate wasm32 vcpkg manifest. It installs the
 native shader tools and target libraries. Emscripten downloads its EmDawnWebGPU
-port on first use. The Node.js bundled with emsdk runs the shader compiler and
-validates the exported world. The site needs no build tools.
+port on first use. The Node.js bundled with emsdk runs the engine to collect resource
+requests, compiles shaders and validates the exported world. The site needs no build tools.
 
 ## Export and run
 
@@ -79,15 +79,13 @@ A click or key press may be needed for sound.
   independently of render resolution. The WebGPU overlay supports the default
   font atlas and built-in widgets. Custom GPU textures and draw callbacks are
   unsupported.
-- Desktop and HTTP builds use the same startup scene preparation in
-  `Editor/Workspace/GameAssets`. It resolves project assets before engine assets,
-  applies linked prefab overrides, checks chunk and material dependencies and
-  retains CPU data for collision meshes. Desktop builds do this in the private
-  staging copy before packing and retain files that scripts open by path.
-  HTTP builds publish a virtual file table and individual downloadable resources.
-  Keep the imported sidecars alongside the
-  source content. The exporter reads glTF and GLB meshes, material overrides,
-  textures and referenced audio clips. Instances share geometry and index LODs.
+- Desktop builds stage the content folders and run the native asset registry.
+  The HTTP build runs the engine under Node.js. The engine inspects the startup
+  world, linked sources and overrides to request resources, including CPU data
+  for collisions and terrain. This step runs without creating gameplay objects.
+  The packager uses these requests to write a virtual file table and downloadable
+  resources. Keep the imported sidecars alongside the source content.
+  Instances share geometry and index LODs.
   For authored mesh LODs, declare `MSFT_lod` and select a glTF scene.
   Reference the lower-detail nodes from the base node only. A lower-detail
   node cannot also be visible in the scene or shared between LOD chains.
@@ -123,9 +121,14 @@ A click or key press may be needed for sound.
 
 ## Scene and package layout
 
-`scene.world` contains the world name and prefabs. Components refer to assets by
-`FileId`. Changing the order or size of packaged data leaves these references
-intact. `assets.yaml` stores the read-only catalog, graphics settings
+`scene.world`, streamed `.world` files and referenced `.prefab` files are
+byte-for-byte copies of their sources. A linked instance keeps its source
+`FileId`, identity map and overrides in the world. At startup, `WorldPrefab`
+resolves each source and reconciles its IDs. `World::Instantiate` creates
+independent gameplay objects and resolves references inside each hierarchy.
+Only the editor keeps authoring links on live objects.
+
+Asset references use `FileId` regardless of package order. `assets.yaml` stores the read-only catalog, graphics settings
 and streaming metadata. The registry creates typed metadata before loading
 prefabs. Components and game code use the usual asset factories. A normal
 unload request runs during garbage collection. The `Force` variant waits for

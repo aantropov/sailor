@@ -7,13 +7,12 @@ using Sequence = YamlDotNet.RepresentationModel.YamlSequenceNode;
 
 namespace SailorEditor.Workspace;
 
-// The .world keeps the engine's prefab, instance ID and component semantics.
-// Bind side data by owner or FileId, independently of prefab order.
+// Serialize the resource requests emitted by the engine into an HTTP package.
 internal sealed partial class GameAssets(string content, string engineContent,
-    Action<string> report, CancellationToken token, string? httpDirectory = null)
+    Action<string> report, CancellationToken token, string output)
 {
     readonly string[] _contentRoots = [content, engineContent];
-    sealed record Asset(string Path, Map Metadata, string Sidecar);
+    sealed record Asset(string Path, Map Metadata);
     sealed record Part(int MeshIndex, int Slot, bool Skinned);
     sealed record Mesh(Guid FileId, string File, Part[] Parts);
     sealed record Model(int Geometry, int MeshIndex, int[] Materials, string[] Overrides);
@@ -42,33 +41,9 @@ internal sealed partial class GameAssets(string content, string engineContent,
     Map _presets = new();
     bool _cloudsDithering, _contactShadows;
 
-    // Native packages retain all files for dynamic path lookups. HTTP packages additionally
-    // need an addressable file table and shader permutations for the selected render graphs.
-    readonly HashSet<Guid> _collisionModels = [];
-    readonly HashSet<Guid?> _renderers = [];
-    readonly HashSet<Guid> _targets = [];
     readonly Dictionary<Guid, bool> _cpuTextures = [];
     readonly Dictionary<Guid, string> _sources = [];
     readonly HashSet<Guid> _clips = [];
-    readonly List<ModelRequest> _renderModels = [];
-
-    public static void PrepareStaged(string content, string engineContent, string scene,
-        Action<string> report, CancellationToken token)
-    {
-        var assets = new GameAssets(content, engineContent, report, token);
-        var world = assets.Collect(scene);
-        assets.CollectStreams();
-        foreach (var id in assets._collisionModels)
-        {
-            var asset = assets.Resolve(id, "Model");
-            WriteYaml(asset.Sidecar, asset.Metadata);
-        }
-        // Only rewrite linked scenes. Keep ordinary native worlds and script-loaded content verbatim.
-        if (assets._expandedLinks)
-        {
-            WriteYaml(WorkspacePathPolicy.ResolveOwnedPath(content, scene, "Startup scene"), world);
-        }
-    }
 
     static void WriteYaml(string path, Map data)
     {
@@ -89,7 +64,7 @@ internal sealed partial class GameAssets(string content, string engineContent,
             }
             string name = Text(meta, "filename", Path.GetFileNameWithoutExtension(sidecar));
             var path = WorkspacePathPolicy.ResolveOwnedPath(Path.GetDirectoryName(sidecar)!, name, "Asset filename");
-            _assets.Add(id, new(path, meta, sidecar));
+            _assets.Add(id, new(path, meta));
             if (Text(meta, "assetInfoType") == "Sailor::ShaderAssetInfo")
             {
                 _shaderIds.TryAdd(path, id);
@@ -121,147 +96,100 @@ internal sealed partial class GameAssets(string content, string engineContent,
         throw new InvalidDataException("Invalid content path for " + Path.GetFileName(path));
     }
 
-    bool _expandedLinks;
+    static IEnumerable<Guid> Ids(Map requests, string field) =>
+        Items(requests, field).Select(item => AssetId(item, field) ??
+            throw new InvalidDataException("Missing asset ID in " + field)).Distinct();
 
-    Map Collect(string scene)
+    void WriteInputs(string scene)
     {
-        Index(content);
-        if (!WorkspacePathPolicy.IsSamePath(content, engineContent) && Directory.Exists(engineContent))
+        var prefabs = new Map();
+        var mounts = new Dictionary<string, string>();
+        var worlds = new Dictionary<string, string>();
+        foreach (var (id, asset) in _assets)
         {
-            Index(engineContent);
-        }
-        var world = Read(WorkspacePathPolicy.ResolveOwnedPath(content, scene, "Startup scene"));
-        var records = Items(world, "prefabs");
-        _expandedLinks = records.Cast<Map>().Any(record => Reference(record, "fileId") != null);
-        var prefabs = ExpandPrefabs(records);
-        world.Children["prefabs"] = prefabs;
-        foreach (Map prefab in prefabs)
-        {
-            token.ThrowIfCancellationRequested();
-            var original = Items(prefab, "components");
-            var runtime = new Sequence();
-            foreach (Map obj in Items(prefab, "gameObjects"))
+            switch (Text(asset.Metadata, "assetInfoType"))
             {
-                var indices = new Sequence();
-                foreach (var item in Items(obj, "components"))
-                {
-                    if (!int.TryParse(item.ToString(), out int index) || (uint)index >= original.Children.Count)
-                    {
-                        throw new InvalidDataException("Invalid component index on " + Text(obj, "name"));
-                    }
-                    var component = (Map)original[index];
-                    var properties = Mapping(component, "overrideProperties");
-                    var type = Text(component, "typename");
-                    if (PrepareComponent(type, properties, Text(obj, "instanceId")))
-                    {
-                        indices.Add(runtime.Children.Count.ToString(CultureInfo.InvariantCulture));
-                        runtime.Add(component);
-                    }
-                }
-                obj.Children["components"] = indices;
-                _objectCount++;
+                case "Sailor::PrefabAssetInfo":
+                    prefabs.Add(id.ToString(), CatalogAsset("prefab", asset));
+                    mounts[ContentPath(asset.Path)] = asset.Path;
+                    break;
+                case "Sailor::WorldPrefabAssetInfo":
+                    worlds[id.ToString("D").ToUpperInvariant()] = asset.Path;
+                    break;
             }
-            prefab.Children["components"] = runtime;
         }
-
-        return world;
+        WriteYaml(Path.Combine(output, "prefabs.yaml"), prefabs);
+        File.WriteAllText(Path.Combine(output, "inputs.json"), System.Text.Json.JsonSerializer.Serialize(new { mounts, worlds, content }));
+        File.Copy(WorkspacePathPolicy.ResolveOwnedPath(content, scene, "Startup scene"), Path.Combine(output, "scene.world"), true);
     }
 
-    bool PrepareComponent(string type, Map properties, string owner)
+    void ReadRequests(Map requests)
     {
-        switch (type)
+        _objectCount = Integer(requests, "objects", 0);
+        _hasCamera = Bool(requests, "camera");
+        _hasReflectionProbes = Bool(requests, "probes");
+        _shadows = Bool(requests, "shadows");
+        foreach (var id in Ids(requests, "prefabs"))
         {
-            case "Sailor::EditorComponent":
-                return false;
-            case "Sailor::CameraComponent":
-                var config = Reference(properties, "rendererConfig");
-                _renderers.Add(config);
-                if (config is { } renderer)
-                {
-                    Resolve(renderer, "FrameGraph");
-                    properties.Children["rendererConfig"] = renderer.ToString("B");
-                }
-                if (Reference(properties, "renderTarget") is { } target)
-                {
-                    Resolve(target, "Texture");
-                    _targets.Add(target);
-                    NormalizeReference(properties, "renderTarget");
-                }
-                else
-                {
-                    _hasCamera = true;
-                }
-                return true;
-            case "Sailor::ReflectionProbeComponent":
-                _hasReflectionProbes = true;
-                if (Reference(properties, "reflectionMap") is { } panorama)
-                {
-                    CollectTexture(panorama, true);
-                    NormalizeReference(properties, "reflectionMap");
-                }
-                return true;
-            case "Sailor::LandscapeComponent":
-                AddLandscape(properties, owner);
-                return true;
-            case "Sailor::WorldStreamingComponent":
-                _streamRequests.Add(Text(properties, "manifestPath"));
-                return true;
-            case "Sailor::ConvexCollisionComponent":
-                if (Reference(properties, "collisionMesh") is { } shapeId)
-                {
-                    var shape = Resolve(shapeId, "Model");
-                    shape.Metadata.Children["bShouldKeepCpuBuffers"] = "true";
-                    _collisionModels.Add(shapeId);
-                    NormalizeReference(properties, "collisionMesh");
-                }
-                return true;
-            case "Sailor::MeshRendererComponent":
-                if (Reference(properties, "model") != null)
-                {
-                    _renderModels.Add(CollectModel(properties));
-                }
-                NormalizeReference(properties, "model");
-                return true;
-            case "Sailor::AnimatorComponent":
-                AddAnimator(properties);
-                NormalizeReference(properties, "animation");
-                NormalizeReference(properties, "controller");
-                NormalizeReference(properties, "animationSet");
-                return true;
-            case "Sailor::LightComponent":
-                if (Text(properties, "shadowType", "PCF") != "None")
-                {
-                    _shadows = true;
-                }
-                return true;
-            case "Sailor::AudioSourceComponent":
-                if (Reference(properties, "clip") is { } clip)
-                {
-                    Resolve(clip, "Audio");
-                    _sources.TryAdd(clip, "audio");
-                    NormalizeReference(properties, "clip");
-                }
-                return true;
-            default:
-                // A script can switch a camera to a different renderer during play.
-                foreach (var value in properties.Children.Values)
-                {
-                    var fileId = value is Map reference ? Text(reference, "fileId") : (value as YamlScalarNode)?.Value;
-                    if (Guid.TryParse(fileId, out var id) && _assets.TryGetValue(id, out var asset) &&
-                        Text(asset.Metadata, "assetInfoType") == "Sailor::FrameGraphAssetInfo")
-                    {
-                        _renderers.Add(id);
-                    }
-                }
-                return true;
+            _package.Add(id.ToString(), SourceAsset("prefab", Resolve(id, "Prefab")));
         }
-    }
-
-    static void NormalizeReference(Map properties, string name)
-    {
-        if (Get(properties, name) is YamlScalarNode value)
+        foreach (var file in Items(requests, "files"))
         {
-            properties.Children[name] = new Map { { "fileId", value }, { "instanceId", "NullInstanceId" } };
+            var path = WorkspacePathPolicy.ResolveOwnedPath(content, file.ToString(), "Package resource");
+            _contentFiles.TryAdd(ContentPath(path), new { text = File.ReadAllText(path) });
+        }
+        var renderers = Items(requests, "renderers").Select(item => AssetId(item, "renderers")).ToHashSet();
+        foreach (var item in Items(requests, "references"))
+        {
+            if (Guid.TryParse(item.ToString(), out var id) && _assets.TryGetValue(id, out var asset) &&
+                Text(asset.Metadata, "assetInfoType") == "Sailor::FrameGraphAssetInfo")
+            {
+                renderers.Add(id);
+            }
+        }
+        foreach (var config in renderers)
+        {
+            IncludeRenderer(config);
+        }
+        foreach (var target in Ids(requests, "targets"))
+        {
+            AddTarget(target);
+        }
+        foreach (var id in Ids(requests, "cpuTextures"))
+        {
+            CollectTexture(id);
+        }
+        foreach (var id in Ids(requests, "panoramas"))
+        {
+            CollectTexture(id, true);
+        }
+        foreach (var id in Ids(requests, "cpuModels"))
+        {
+            var model = Resolve(id, "Model");
+            model.Metadata.Children["bShouldKeepCpuBuffers"] = "true";
+            IncludeGeometry(id, model, onDemand: false);
+        }
+        foreach (var id in Ids(requests, "audio"))
+        {
+            Resolve(id, "Audio");
+            _sources.TryAdd(id, "audio");
+        }
+        _clips.UnionWith(Ids(requests, "clips"));
+        foreach (var id in Ids(requests, "controllers"))
+        {
+            Resolve(id, "AnimationController");
+            _sources.TryAdd(id, "controller");
+        }
+        foreach (var id in Ids(requests, "sets"))
+        {
+            _sources.TryAdd(id, "set");
+            foreach (Map item in Items(Read(Resolve(id, "AnimationSet").Path), "clips"))
+            {
+                if (Reference(item, "animation") is { } clip)
+                {
+                    _clips.Add(clip);
+                }
+            }
         }
     }
 

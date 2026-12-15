@@ -11,10 +11,8 @@ namespace SailorEditor.Workspace;
 
 internal sealed partial class GameAssets
 {
-    string output => httpDirectory ?? throw new InvalidOperationException("No HTTP output directory.");
-
-    public static bool ExportHttp(string content, string engineContent, string scene, string output, string jobFile,
-        Action<string> report, CancellationToken token, string? workspace = null)
+    public static async Task<bool> ExportHttp(string content, string engineContent, string scene, string output, string jobFile,
+        Action<string> report, CancellationToken token, Func<Task> collect, string? workspace = null)
     {
         try
         {
@@ -44,8 +42,20 @@ internal sealed partial class GameAssets
                     }
                 }
             }
-            var world = exporter.Collect(scene);
-            exporter.WriteHttpPackage(world);
+            exporter.Index(content);
+            if (!WorkspacePathPolicy.IsSamePath(content, engineContent) && Directory.Exists(engineContent))
+            {
+                exporter.Index(engineContent);
+            }
+            exporter.WriteInputs(scene);
+            await collect().ConfigureAwait(false);
+            var requests = Read(Path.Combine(output, "requests.yaml"));
+            foreach (string temporary in new[] { "requests.yaml", "prefabs.yaml", "inputs.json" })
+            {
+                File.Delete(Path.Combine(output, temporary));
+            }
+            exporter.ReadRequests(requests);
+            exporter.WriteHttpPackage(requests);
             File.WriteAllText(jobFile, JsonSerializer.Serialize(exporter._jobs, JsonSerializerOptions.Web));
             return exporter._clouds != null;
         }
@@ -87,28 +97,16 @@ internal sealed partial class GameAssets
         return CatalogAsset(type, asset);
     }
 
-    void WriteHttpPackage(Map world)
+    void WriteHttpPackage(Map requests)
     {
         if (!_hasCamera)
         {
             throw new InvalidDataException("The startup scene needs a game camera.");
         }
-        string name = Text(world, "name", "Sailor");
-        foreach (var config in _renderers)
-        {
-            IncludeRenderer(config);
-        }
-        foreach (var target in _targets)
-        {
-            AddTarget(target);
-        }
+        string name = Text(requests, "name", "Sailor");
         foreach (var (id, panorama) in _cpuTextures)
         {
             IncludeCpuTexture(id, panorama);
-        }
-        foreach (var id in _collisionModels)
-        {
-            IncludeGeometry(id, Resolve(id, "Model"), onDemand: false);
         }
         foreach (var clip in _clips)
         {
@@ -123,12 +121,18 @@ internal sealed partial class GameAssets
             }
             _package.Add(id.ToString(), SourceAsset(type, asset));
         }
-        foreach (var renderer in _renderModels)
+        foreach (Map renderer in Items(requests, "models"))
         {
-            AddModel(renderer);
+            AddModel(CollectModel(renderer));
         }
-        WriteLandscapes();
-        CollectStreams(WriteChunk);
+        foreach (Map terrain in Items(requests, "landscapes"))
+        {
+            WriteLandscape(terrain);
+        }
+        foreach (Map chunk in Items(requests, "chunks"))
+        {
+            WriteChunk(chunk);
+        }
         IncludeRuntimeModels();
         var materials = _materialIds.OrderBy(pair => pair.Value)
             .Select(pair => Material(pair.Key.Id, pair.Key.Skinned, pair.Key.Landscape, _particleMaterials.Contains(pair.Value))).ToArray();
@@ -167,7 +171,6 @@ internal sealed partial class GameAssets
             shaders.Add(ContentPath(path), metadata);
         }
         // Repacking or reordering resources must leave the world and its FileIds intact.
-        WriteYaml(Path.Combine(output, "scene.world"), new Map { { "name", name }, { "prefabs", Items(world, "prefabs") } });
         WriteYaml(Path.Combine(output, "assets.yaml"), new Map
         {
             { "version", "1" }, { "assets", _package }, { "shaders", shaders },

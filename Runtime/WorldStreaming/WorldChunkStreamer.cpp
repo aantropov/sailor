@@ -372,12 +372,12 @@ namespace Sailor::WorldStreaming
 				}
 				const auto& properties = components[0].GetProperties();
 				const YAML::Node* model = nullptr;
-				if (!properties.Find("model", model) || !model->IsMap() || !(*model)["fileId"].IsScalar())
+				if (!properties.Find("model", model))
 				{
 					Fail(index, "chunk world requires a model asset reference");
 					return false;
 				}
-				const FileId modelId((*model)["fileId"].Scalar());
+				const auto modelId = model->as<FileId>(FileId::Invalid);
 				const auto& representation = Representation(index, instance.m_loading);
 				if (!modelId || !representation.m_models.Contains(modelId))
 				{

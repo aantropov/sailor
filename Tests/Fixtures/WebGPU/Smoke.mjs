@@ -170,11 +170,28 @@ function publishProbes(scene, original) {
         writeFileSync(join(content, name + ".asset"), stringify({ filename: name, fileId,
             assetInfoType: "Sailor::" + type + "AssetInfo" }));
     }
+    // A saved editor camera must also load as-is in the player.
+    const camera = world.prefabs[0];
+    camera.gameObjects[0].components.push(camera.components.length);
+    camera.components.push({ typename: "Sailor::EditorComponent", overrideProperties: {
+        instanceId: "AD5D86376D9458238088D8CF80BA0E60_" + camera.gameObjects[0].instanceId
+    } });
+    const child = "D7AE394560FFAABB4321";
+    box.gameObjects.push({ ...box.gameObjects[0], name: "Source child", instanceId: child, parentIndex: 0, components: [] });
+    box.gameObjects[0].components.push(1);
+    const check = "AD5D86376D9458238088D8CF80BA0E62_" + sourceId;
+    box.components.push({ typename: "WebProbe::LinkedChild", overrideProperties: {
+        instanceId: check, marker: 7,
+        target: { fileId: "NullFileId", instanceId: child }
+    } });
     file("Box.prefab", "Prefab", prefabId, stringify(box));
     file("Green.hdr", "Texture", panorama, Buffer.concat([Buffer.from("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 2\n"),
         Buffer.from([0,128,0,129, 0,128,0,129])]));
     world.prefabs[1] = { fileId: prefabId, instanceIds: { [sourceId]: "AE5CDA2A3CC64BB7B98D" },
-        gameObjectOverrides: { [sourceId]: { position: [0,0,0,1] } } };
+        gameObjectOverrides: { [sourceId]: { name: "First", position: [0,0,0,1] } }, componentOverrides: {} };
+    world.prefabs.push({ fileId: prefabId, instanceIds: { [sourceId]: "AE5CDA2A3CC64BB7B98E" },
+        gameObjectOverrides: { [sourceId]: { name: "Second" } },
+        componentOverrides: { [check]: { typename: "WebProbe::LinkedChild", overrideProperties: { marker: 11 } } } });
     for (const [i, updateMode] of ["OnLoad", "Static"].entries())
     {
         const instanceId = "CAFEBABE01234567890" + i;
@@ -184,7 +201,7 @@ function publishProbes(scene, original) {
         {
             properties.reflectionMap = panorama;
         }
-        world.prefabs.push({ gameObjects: [{ ...world.prefabs[0].gameObjects[0], instanceId, name: updateMode }],
+        world.prefabs.push({ gameObjects: [{ ...camera.gameObjects[0], instanceId, name: updateMode, components: [0] }],
             components: [{ typename: "Sailor::ReflectionProbeComponent", overrideProperties: properties }] });
     }
     writeFileSync(scene, stringify(world));
@@ -202,6 +219,10 @@ function publishProbes(scene, original) {
   }
 `);
     const output = publish("probes");
+    assert.deepEqual(readFileSync(join(output, "scene.world")), readFileSync(scene));
+    const manifest = JSON.parse(readFileSync(join(output, "game.json")));
+    assert.equal(manifest.objects, 7);
+    assert.deepEqual(readFileSync(join(output, manifest.files["Box.prefab"])), readFileSync(join(content, "Box.prefab")));
     writeFileSync(scene, saved);
     writeFileSync(source, original);
     for (const name of files)
@@ -280,7 +301,7 @@ function publishStreaming(scene) {
     assert.ok(!existsSync(join(site, "geometry.bin")));
     assert.ok(!readdirSync(site).some(file => file.endsWith(".mesh")));
     write("full.world", readFileSync(join(content, "full.world"), "utf8").replace("Static", "Dynamic"));
-    publish("dynamic-chunk", /only static objects/);
+    publish("dynamic-chunk", /Non-static object in chunk/);
     writeFileSync(scene, original);
     for (const file of new Set(files))
     {

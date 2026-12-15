@@ -50,6 +50,7 @@ add_library(SailorWebRuntime STATIC
   Runtime/AssetRegistry/Prefab/PrefabAssetInfo.cpp
   Runtime/AssetRegistry/World/WorldPrefabAssetInfo.cpp
   Runtime/AssetRegistry/World/WorldPrefabImporter.cpp
+  Runtime/AssetRegistry/World/WorldDependencies.cpp
   Runtime/GlobalIllumination/GISettings.cpp
   Runtime/AssetRegistry/Prefab/PrefabImporter.cpp
   Runtime/AssetRegistry/Prefab/PrefabInstance.cpp
@@ -61,6 +62,7 @@ add_library(SailorWebRuntime STATIC
   Runtime/Components/MeshRendererComponent.cpp
   Runtime/Components/CameraComponent.cpp
   Runtime/Components/LandscapeComponent.cpp
+  Runtime/Components/EditorComponent.cpp
   Runtime/Components/LightComponent.cpp
   Runtime/Components/ReflectionProbeComponent.cpp
   Runtime/Components/SkyComponent.cpp
@@ -176,6 +178,7 @@ add_executable(SailorWeb
   Runtime/GraphicsDriver/WebGPU/WebGPUPipelines.cpp
   Runtime/GraphicsDriver/WebGPU/WebGPUTextures.cpp
   Runtime/Platform/Web/App.cpp
+  Runtime/Platform/Web/Build.cpp
   Runtime/Platform/Web/Render.cpp
   Runtime/Platform/Web/Package.cpp
   Runtime/Platform/Web/Stream.cpp

@@ -356,29 +356,4 @@ internal sealed partial class GameAssets
         entry.Children["path"] = IncludeModelSource(id, asset, onDemandModel);
         _package.Add(id.ToString(), entry);
     }
-
-    void AddAnimator(Map properties)
-    {
-        if (Reference(properties, "animation") is { } clip)
-        {
-            Resolve(clip, "Animation");
-            _clips.Add(clip);
-        }
-        if (Reference(properties, "controller") is { } controller && _sources.TryAdd(controller, "controller"))
-        {
-            Resolve(controller, "AnimationController");
-        }
-        if (Reference(properties, "animationSet") is { } set && _sources.TryAdd(set, "set"))
-        {
-            var asset = Resolve(set, "AnimationSet");
-            foreach (Map item in Items(Read(asset.Path), "clips"))
-            {
-                if (Reference(item, "animation") is { } slot)
-                {
-                    Resolve(slot, "Animation");
-                    _clips.Add(slot);
-                }
-            }
-        }
-    }
 }

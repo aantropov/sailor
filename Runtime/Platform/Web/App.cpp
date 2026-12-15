@@ -7,6 +7,7 @@
 #include "Engine/GameObject.h"
 #include "Components/CameraComponent.h"
 #include "Components/WorldStreamingComponent.h"
+#include "Components/EditorComponent.h"
 #include "Components/LandscapeComponent.h"
 #include "Components/AnimatorComponent.h"
 #include "Components/MeshRendererComponent.h"
@@ -196,11 +197,14 @@ namespace
 
 	void LoadWorld(const YAML::Node& scene)
 	{
-		TVector<TPair<GameObjectPtr, InstanceId>> parents;
-		for (const auto& record : scene["prefabs"])
+		WorldPrefab level(FileId::Invalid);
+		level.Deserialize(scene);
+		if (!level.IsReady())
 		{
-			auto prefab = PrefabPtr::Make(world->GetAllocator(), FileId::Invalid);
-			prefab->Deserialize(record);
+			throw std::runtime_error(level.GetLoadDiagnostic());
+		}
+		for (const auto& prefab : level.GetGameObjects())
+		{
 			for (const auto& component : prefab->GetComponents())
 			{
 				if (!component.IsValid())
@@ -208,46 +212,26 @@ namespace
 					throw std::runtime_error("Unregistered component " + component.GetTypeName());
 				}
 			}
-			auto root = world->Instantiate(prefab, EPrefabInstanceIdPolicy::RequireExact);
-			if (!root)
+			if (!world->Instantiate(prefab, EPrefabInstanceIdPolicy::RequireExact))
 			{
 				throw std::runtime_error("Cannot instantiate browser scene.");
 			}
-			if (const auto parent = record["parentInstanceId"].as<InstanceId>(InstanceId::Invalid))
-			{
-				parents.Add({ root, parent });
-			}
-			for (const auto& source : prefab->GetGameObjects())
-			{
-				auto object = world->GetObjectByInstanceId(source.m_instanceId).DynamicCast<GameObject>();
-				if (!object || object->GetComponent<UnknownComponent>())
-				{
-					throw std::runtime_error("Cannot load object " + source.m_name);
-				}
-				if (auto stream = object->GetComponent<WorldStreamingComponent>())
-				{
-					if (!stream->PrepareManifest())
-					{
-						throw std::runtime_error("Invalid world chunk manifest " + stream->GetManifestPath());
-					}
-					streams.Add(std::move(stream));
-				}
-				++objectCount;
-			}
-			prefab.ForcelyDestroyObject();
 		}
-		for (auto& pair : parents)
+		for (auto& object : world->GetGameObjects())
 		{
-			const auto parent = world->GetObjectByInstanceId(pair.m_second).DynamicCast<GameObject>();
-			if (!parent || pair.m_first == parent)
+			if (object->GetComponent<UnknownComponent>())
 			{
-				throw std::runtime_error("Invalid prefab parent " + pair.m_second.ToString());
+				throw std::runtime_error("Cannot load object " + object->GetName());
 			}
-			pair.m_first->SetParent(parent);
-			if (pair.m_first->GetParent() != parent)
+			if (auto stream = object->GetComponent<WorldStreamingComponent>())
 			{
-				throw std::runtime_error("Cannot attach prefab to " + pair.m_second.ToString());
+				if (!stream->PrepareManifest())
+				{
+					throw std::runtime_error("Invalid world chunk manifest " + stream->GetManifestPath());
+				}
+				streams.Add(std::move(stream));
 			}
+			++objectCount;
 		}
 		world->ResolveExternalDependencies();
 	}

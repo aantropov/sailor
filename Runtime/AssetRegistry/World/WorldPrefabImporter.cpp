@@ -199,15 +199,19 @@ void WorldPrefab::Deserialize(const YAML::Node& inData)
 			}
 		}
 
-		PrefabPtr expandedPrefab = App::GetSubmodule<PrefabImporter>()->Create();
-		expandedPrefab->Deserialize(prefabNode);
+		// A compact link needs only stable IDs and overrides. Authoring
+		// snapshots may additionally contain detached children.
 		PrefabInstance::Snapshot expanded;
-		if (!expanded.Build(expandedPrefab, m_loadDiagnostic))
+		if (prefabNode["gameObjects"] || prefabNode["components"])
 		{
-			m_loadDiagnostic = "expanded linked prefab " +
-				std::to_string(prefabIndex) + " is invalid: " +
-				m_loadDiagnostic;
-			return;
+			auto snapshot = App::GetSubmodule<PrefabImporter>()->Create();
+			snapshot->Deserialize(prefabNode);
+			if (!expanded.Build(snapshot, m_loadDiagnostic))
+			{
+				m_loadDiagnostic = "expanded linked prefab " +
+					std::to_string(prefabIndex) + " is invalid: " + m_loadDiagnostic;
+				return;
+			}
 		}
 
 		TMap<InstanceId, InstanceId> savedSourceToInstanceIds;
@@ -280,8 +284,8 @@ void WorldPrefab::Deserialize(const YAML::Node& inData)
 			return;
 		}
 
-		if (!linkedPrefab->AppendDetachedSupplementalHierarchy(
-				expandedPrefab,
+		if (expanded.m_prefab && !linkedPrefab->AppendDetachedSupplementalHierarchy(
+				expanded.m_prefab,
 				m_loadDiagnostic))
 		{
 			m_loadDiagnostic =

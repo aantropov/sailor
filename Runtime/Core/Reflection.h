@@ -590,16 +590,13 @@ namespace Sailor
 
 		outHasReference = false;
 		TPropertyType v{};
-		if (node["fileId"])
+		if (FileId fileId = FileId::FromReference(node))
 		{
-			if (FileId fileId = node["fileId"].as<FileId>())
-			{
-				outHasReference = true;
-				v = ResolveAssetDependency(fileId, bImmediate).DynamicCast<ElementType>();
-			}
+			outHasReference = true;
+			v = ResolveAssetDependency(fileId, bImmediate).DynamicCast<ElementType>();
 		}
 
-		if (node["instanceId"])
+		if (node.IsMap() && node["instanceId"])
 		{
 			InstanceId instanceId = node["instanceId"].as<InstanceId>();
 

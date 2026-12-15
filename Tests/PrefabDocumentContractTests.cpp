@@ -2,6 +2,7 @@
 #include "AssetRegistry/AssetRegistry.h"
 #include "AssetRegistry/Material/MaterialImporter.h"
 #include "AssetRegistry/World/WorldPrefabImporter.h"
+#include "AssetRegistry/World/WorldDependencies.h"
 #include "Components/MeshRendererComponent.h"
 #include "Submodules/Editor.h"
 #include "Support/TempDirectory.h"
@@ -15,6 +16,7 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <sstream>
 #include <utility>
 
 using namespace Sailor;
@@ -244,6 +246,41 @@ namespace
 			m_bIsReady.store(false, std::memory_order_release);
 		}
 	};
+
+	void TestWorldDependencyCollection()
+	{
+		PrefabTestWorld world;
+		Tests::ScopeExit cleanup([&]() { world.Clear(); });
+		const FileId model = FileId::CreateNewFileId();
+		const FileId collision = FileId::CreateNewFileId();
+		const FileId height = FileId::CreateNewFileId();
+		YAML::Node renderer, shape, landscape, components;
+		renderer["model"]["fileId"] = model;
+		renderer["meshIndex"] = 2;
+		shape["collisionMesh"] = collision;
+		landscape["heightmapTexture"]["fileId"] = height;
+		components.push_back(MakeReflectedComponent("1111111111111111_10010010010010010000",
+			renderer, true, "Sailor::MeshRendererComponent"));
+		components.push_back(MakeReflectedComponent("2222222222222222_10010010010010010000",
+			shape, true, "Sailor::ConvexCollisionComponent"));
+		components.push_back(MakeReflectedComponent("3333333333333333_10010010010010010000",
+			landscape, true, "Sailor::LandscapeComponent"));
+		WorldPrefabDocumentFixture document;
+		document.AddPrefab(DeserializePrefab(world, MakeComponentPrefabNode(components)));
+		const auto before = YAML::Dump(document.Serialize());
+		std::ostringstream output;
+		CollectWorldDependencies(document, [](const std::string&) -> std::string {
+			throw std::runtime_error("Unexpected external dependency");
+		}, output);
+		const auto requests = YAML::Load(output.str());
+		Require(requests["models"][0]["model"].as<FileId>() == model &&
+			requests["models"][0]["meshIndex"].as<int>() == 2 &&
+			requests["cpuModels"][0].as<FileId>() == collision &&
+			requests["cpuTextures"][0].as<FileId>() == height,
+			"the engine must distinguish render assets from CPU resources");
+		Require(world.GetGameObjects().IsEmpty() && before == YAML::Dump(document.Serialize()),
+			"collecting dependencies must leave the world and its source document untouched");
+	}
 
 	void TestEditorModelInstanceCreatesHierarchyOrFlatRenderer()
 	{
@@ -2864,6 +2901,7 @@ int main()
 {
 	const std::pair<const char*, std::function<void()>> tests[] = {
 		{ "UndefinedComponentsPreserveSceneData", TestUndefinedComponentsPreserveSceneData },
+		{ "WorldDependencyCollection", TestWorldDependencyCollection },
 		{ "EditorModelInstanceCreatesHierarchyOrFlatRenderer", TestEditorModelInstanceCreatesHierarchyOrFlatRenderer },
 		{ "PreferredEditorInstanceIdsArePreserved", TestPreferredEditorInstanceIdsArePreserved },
 		{ "GameObjectMobilityHierarchyAndPersistence", TestGameObjectMobilityHierarchyAndPersistence },
