@@ -7,6 +7,8 @@
 
 namespace Sailor
 {
+	class Material;
+
 	// One zero-initialized block per reflected binding, shared by cooked and live materials.
 	class MaterialUniforms
 	{
@@ -20,6 +22,8 @@ namespace Sailor
 			RHI::RHIShaderBindingSet::ParseParameter(parameter, binding, variable);
 			Write(binding, variable, value);
 		}
+
+		void Set(const Material& material);
 
 		void SetSampler(StringHash name, uint32_t slot)
 		{

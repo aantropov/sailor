@@ -286,26 +286,20 @@ void Material::SynchronizeUniformValues(const Material& source)
 	CommitUniforms();
 }
 
-void Material::UpdateUniforms(RHI::RHICommandListPtr cmdList, RHI::RHIShaderBindingSetPtr bindings)
+void MaterialUniforms::Set(const Material& material)
 {
-	if (!bindings)
+	for (const auto& uniform : material.GetUniformsVec4())
 	{
-		return;
+		Set(uniform.m_first, uniform.m_second);
 	}
-	MaterialUniforms uniforms(std::move(bindings));
-	for (const auto& uniform : m_uniformsVec4)
+	for (const auto& uniform : material.GetUniformsFloat())
 	{
-		uniforms.Set(uniform.m_first, uniform.m_second);
-	}
-	for (const auto& uniform : m_uniformsFloat)
-	{
-		uniforms.Set(uniform.m_first, uniform.m_second);
+		Set(uniform.m_first, uniform.m_second);
 	}
 	auto* textures = App::GetSubmodule<TextureImporter>();
-	for (const auto& sampler : m_samplers)
+	for (const auto& sampler : material.GetSamplers())
 	{
-		uniforms.SetSampler(sampler.m_first, sampler.m_second ?
+		SetSampler(sampler.m_first, sampler.m_second ?
 			static_cast<uint32_t>(textures->GetTextureIndex(sampler.m_second->GetFileId())) : 0u);
 	}
-	uniforms.Upload(cmdList);
 }

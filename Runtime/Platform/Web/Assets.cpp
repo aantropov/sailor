@@ -7,6 +7,7 @@
 #include "Platform/Web/Assets.h"
 #include "Platform/Web/Package.h"
 #include "AssetRegistry/Material/MaterialImporter.h"
+#include "AssetRegistry/Material/MaterialUniforms.h"
 #include "AssetRegistry/Texture/RenderTextureDescriptor.h"
 #include "AssetRegistry/Texture/TextureStreamingInternal.h"
 #include "Math/Math.h"
@@ -280,12 +281,21 @@ void Material::CommitUniforms()
 			return;
 		}
 	}
+	UpdateUniforms({});
+	m_bIsDirty = false;
+}
+
+void Material::UpdateUniforms(RHI::RHICommandListPtr cmdList)
+{
+	auto& package = Package::Get();
+	// Different shader permutations can share vertex attributes but have distinct layouts.
 	for (auto index : package.m_materialsById[GetFileId()])
 	{
-		UpdateUniforms({}, package.m_materials[index].rhi->GetBindings());
+		MaterialUniforms uniforms(package.m_materials[index].rhi->GetBindings());
+		uniforms.Set(*this);
+		uniforms.Upload(cmdList);
 		package.RefreshMaterial(index, *this);
 	}
-	m_bIsDirty = false;
 }
 
 RHI::RHIMaterialPtr Material::GetOrAddRHI(RHI::RHIVertexDescriptionPtr description)

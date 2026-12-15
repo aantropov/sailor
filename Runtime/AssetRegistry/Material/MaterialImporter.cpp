@@ -1,4 +1,5 @@
 #include "AssetRegistry/Material/MaterialImporter.h"
+#include "AssetRegistry/Material/MaterialUniforms.h"
 #include "RHI/RenderQueue.h"
 #include "Memory/ObjectPtr.hpp"
 #include "AssetRegistry/FileId.h"
@@ -57,7 +58,7 @@ MaterialPtr Material::CreateInstance(WorldPtr world, const MaterialPtr& material
 	newMaterial->m_bIsDirty = true;
 
 	newMaterial->UpdateRHIResource();
-	newMaterial->UpdateUniforms(world->GetCommandList(), newMaterial->m_commonShaderBindings);
+	newMaterial->UpdateUniforms(world->GetCommandList());
 
 	return newMaterial;
 }
@@ -185,6 +186,16 @@ void Material::UpdateRHIResource()
 	m_bIsInitialized.store(true, std::memory_order_release);
 }
 
+void Material::UpdateUniforms(RHI::RHICommandListPtr cmdList)
+{
+	if (m_commonShaderBindings)
+	{
+		MaterialUniforms uniforms(m_commonShaderBindings);
+		uniforms.Set(*this);
+		uniforms.Upload(cmdList);
+	}
+}
+
 void Material::CommitUniforms()
 {
 	if (!m_commonShaderBindings)
@@ -208,7 +219,7 @@ void Material::CommitUniforms()
 		cmdList = RHI::Renderer::GetDriver()->CreateCommandList(false, RHI::ECommandListQueue::Transfer);
 		RHI::Renderer::GetDriver()->SetDebugName(cmdList, "Commit material uniforms"_h);
 		RHI::Renderer::GetDriverCommands()->BeginCommandList(cmdList, true);
-		UpdateUniforms(cmdList, m_commonShaderBindings);
+		UpdateUniforms(cmdList);
 		RHI::Renderer::GetDriverCommands()->EndCommandList(cmdList);
 	}
 

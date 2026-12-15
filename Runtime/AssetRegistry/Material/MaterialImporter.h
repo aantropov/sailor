@@ -87,7 +87,7 @@ namespace Sailor
 		void AdvanceRenderMetadataRevision();
 		void UpdateRenderMetadata();
 		void CommitUniforms();
-		void UpdateUniforms(RHI::RHICommandListPtr cmdList, RHI::RHIShaderBindingSetPtr bindings);
+		void UpdateUniforms(RHI::RHICommandListPtr cmdList);
 
 		// Publishes initial CPU state; GPU readiness is checked separately.
 		std::atomic<bool> m_bIsInitialized{ false };
