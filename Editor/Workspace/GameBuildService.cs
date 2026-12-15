@@ -300,6 +300,14 @@ public sealed class GameBuildService(IWorkspaceProcessRunner runner)
             {
                 await RunTarget(executable, ["--prepare-game-assets", "--workspace", staging], staging);
             }
+            if (startupScene.Length != 0)
+            {
+                // Resolve generated sidecars in the private copy before either folder or archive publication.
+                var content = Path.Combine(staging, roots[0].Root);
+                var engineContent = Path.Combine(staging, roots[^1].Root);
+                await Task.Run(() => GameAssets.PrepareStaged(content, engineContent, startupScene, Report,
+                    cancellationToken), cancellationToken);
+            }
             foreach (var cache in new[] { Path.Combine(staging, "Cache"), Path.Combine(staging, "Engine", "Cache") })
             {
                 if (Directory.Exists(cache))

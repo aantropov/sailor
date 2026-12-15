@@ -202,7 +202,7 @@ internal static class WebGpuBuild
         }
         report("Preparing WebGPU models, materials and audio");
         var jobs = Path.Combine(staging, "shader-sources.json");
-        var hasSky = await Task.Run(() => WebGpuAssets.Export(content, Path.Combine(engine, "Content"), scene, staging,
+        var hasSky = await Task.Run(() => GameAssets.ExportHttp(content, Path.Combine(engine, "Content"), scene, staging,
             jobs, report, cancellationToken, workspace), cancellationToken);
         if (hasSky)
         {

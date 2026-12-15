@@ -79,8 +79,13 @@ A click or key press may be needed for sound.
   independently of render resolution. The WebGPU overlay supports the default
   font atlas and built-in widgets. Custom GPU textures and draw callbacks are
   unsupported.
-- Export resolves project assets before engine assets and expands linked prefabs
-  with their instance overrides. Keep the imported sidecars alongside the
+- Desktop and HTTP builds use the same startup scene preparation in
+  `Editor/Workspace/GameAssets`. It resolves project assets before engine assets,
+  applies linked prefab overrides, checks chunk and material dependencies and
+  retains CPU data for collision meshes. Desktop builds do this in the private
+  staging copy before packing and retain files that scripts open by path.
+  HTTP builds publish a virtual file table and individual downloadable resources.
+  Keep the imported sidecars alongside the
   source content. The exporter reads glTF and GLB meshes, material overrides,
   textures and referenced audio clips. Instances share geometry and index LODs.
   For authored mesh LODs, declare `MSFT_lod` and select a glTF scene.

@@ -177,7 +177,7 @@ public sealed class GameBuildServiceTests : IDisposable
         const string scene = "Levels/Первый ' остров.world";
         var sceneFile = Path.Combine(Workspace, "Content", scene);
         Directory.CreateDirectory(Path.GetDirectoryName(sceneFile)!);
-        File.WriteAllText(sceneFile, "scene");
+        File.WriteAllText(sceneFile, "prefabs: []");
         var executable = "SailorEngine-" + configuration + (OperatingSystem.IsWindows() ? ".exe" : "");
         File.WriteAllText(Path.Combine(Engine, "bin", executable), "runtime");
         var result = await new GameBuildService(runner).BuildAsync(Request() with

@@ -7,7 +7,7 @@ using Sequence = YamlDotNet.RepresentationModel.YamlSequenceNode;
 
 namespace SailorEditor.Workspace;
 
-internal sealed partial class WebGpuAssets
+internal sealed partial class GameAssets
 {
     // Gameplay instances keep live identities and hierarchy, but no authoring links.
     // Resolve the current source before collecting models, clips and materials.

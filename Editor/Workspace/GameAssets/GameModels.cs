@@ -6,21 +6,16 @@ using Map = YamlDotNet.RepresentationModel.YamlMappingNode;
 
 namespace SailorEditor.Workspace;
 
-internal sealed partial class WebGpuAssets
+internal sealed partial class GameAssets
 {
     readonly Dictionary<string, string> _glbs = new(StringComparer.Ordinal);
 
-    int AddModel(Map properties, bool onDemand = false)
+    sealed record ModelRequest(Guid Id, int Mesh, Guid?[] Overrides, List<string> Materials, string Key);
+    readonly Dictionary<Guid, (string Text, Map Data)> _materials = [];
+    readonly Dictionary<string, ModelRequest> _requests = [];
+
+    static List<string> MaterialSlots(Asset asset, Guid?[] overrides)
     {
-        var id = Reference(properties, "model") ?? throw new InvalidDataException("A streamed mesh needs a model.");
-        var asset = Resolve(id, "Model");
-        int mesh = Integer(properties, "meshIndex", -1);
-        var overrides = Items(properties, "overrideMaterials").Select(item => AssetId(item, "overrideMaterials")).ToArray();
-        string key = $"{id}/{mesh}/" + string.Join("/", overrides);
-        if (_modelIds.TryGetValue(key, out int source))
-        {
-            return source;
-        }
         var materials = Items(asset.Metadata, "materials").Select(item => item.ToString()).ToList();
         for (int slot = 0; slot < overrides.Length; ++slot)
         {
@@ -32,6 +27,70 @@ internal sealed partial class WebGpuAssets
             {
                 materials[slot] = material.ToString();
             }
+        }
+        return materials;
+    }
+
+    ModelRequest CollectModel(Map properties)
+    {
+        var id = Reference(properties, "model") ?? throw new InvalidDataException("A streamed mesh needs a model.");
+        var overrides = Items(properties, "overrideMaterials").Select(item => AssetId(item, "overrideMaterials")).ToArray();
+        int mesh = Integer(properties, "meshIndex", -1);
+        string key = $"{id}/{mesh}/" + string.Join("/", overrides);
+        if (_requests.TryGetValue(key, out var request))
+        {
+            return request;
+        }
+        var asset = Resolve(id, "Model");
+        var materials = MaterialSlots(asset, overrides);
+        foreach (var slot in materials)
+        {
+            if (Guid.TryParse(slot, out var material) && material != Guid.Empty)
+            {
+                CollectMaterial(material);
+            }
+        }
+        foreach (var node in Items(asset.Metadata, "animations"))
+        {
+            if (AssetId(node, "animations") is { } clip)
+            {
+                Resolve(clip, "Animation");
+            }
+        }
+        return _requests[key] = new(id, mesh, overrides, materials, key);
+    }
+
+    (string Text, Map Data) CollectMaterial(Guid id)
+    {
+        if (_materials.TryGetValue(id, out var material))
+        {
+            return material;
+        }
+        var path = Resolve(id, "Material").Path;
+        var text = File.ReadAllText(path);
+        using var reader = new StringReader(text);
+        var data = ReadMapping(path, reader);
+        if (Reference(data, "shaderUid") is { } shader)
+        {
+            Resolve(shader, "Shader");
+        }
+        foreach (var (name, sampler) in Mapping(data, "samplers").Children)
+        {
+            if (AssetId(sampler, name.ToString()) is { } texture)
+            {
+                Resolve(texture, "Texture");
+            }
+        }
+        return _materials[id] = (text, data);
+    }
+
+    int AddModel(ModelRequest request, bool onDemand = false)
+    {
+        var (id, mesh, overrides, materials, key) = request;
+        var asset = _assets[id];
+        if (_modelIds.TryGetValue(key, out int source))
+        {
+            return source;
         }
         // Mesh selection and material overrides share a single request and upload per FileId.
         int buffer = IncludeGeometry(id, asset, onDemand);
@@ -302,21 +361,22 @@ internal sealed partial class WebGpuAssets
     {
         if (Reference(properties, "animation") is { } clip)
         {
-            AddClip(clip);
+            Resolve(clip, "Animation");
+            _clips.Add(clip);
         }
-        if (Reference(properties, "controller") is { } controller && !_package.Children.ContainsKey(controller.ToString()))
+        if (Reference(properties, "controller") is { } controller && _sources.TryAdd(controller, "controller"))
         {
-            _package.Add(controller.ToString(), SourceAsset("controller", Resolve(controller, "AnimationController")));
+            Resolve(controller, "AnimationController");
         }
-        if (Reference(properties, "animationSet") is { } set && !_package.Children.ContainsKey(set.ToString()))
+        if (Reference(properties, "animationSet") is { } set && _sources.TryAdd(set, "set"))
         {
             var asset = Resolve(set, "AnimationSet");
-            _package.Add(set.ToString(), SourceAsset("set", asset));
             foreach (Map item in Items(Read(asset.Path), "clips"))
             {
                 if (Reference(item, "animation") is { } slot)
                 {
-                    AddClip(slot);
+                    Resolve(slot, "Animation");
+                    _clips.Add(slot);
                 }
             }
         }

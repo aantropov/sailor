@@ -7,7 +7,7 @@ using Map = YamlDotNet.RepresentationModel.YamlMappingNode;
 
 namespace SailorEditor.Workspace;
 
-internal sealed partial class WebGpuAssets
+internal sealed partial class GameAssets
 {
     sealed record Mip(string File, int Width, int Height);
     readonly Dictionary<string, List<Mip>> _images = [];

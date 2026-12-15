@@ -5,7 +5,7 @@ using Map = YamlDotNet.RepresentationModel.YamlMappingNode;
 
 namespace SailorEditor.Workspace;
 
-internal sealed partial class WebGpuAssets
+internal sealed partial class GameAssets
 {
     readonly HashSet<string> _streamRequests = new(StringComparer.Ordinal);
 
@@ -29,11 +29,14 @@ internal sealed partial class WebGpuAssets
                 continue;
             }
             token.ThrowIfCancellationRequested();
-            AddModel(new Map { { "model", id.ToString() } }, onDemand: true);
+            AddModel(CollectModel(new Map { { "model", id.ToString() } }), onDemand: true);
         }
     }
 
-    void WriteStreams()
+    // Process one representation at a time. A city may contain thousands of independent worlds.
+    delegate void ChunkWriter(Guid id, Asset asset, Map world, List<ModelRequest> models);
+
+    void CollectStreams(ChunkWriter? publish = null)
     {
         foreach (string relative in _streamRequests)
         {
@@ -44,24 +47,27 @@ internal sealed partial class WebGpuAssets
             foreach (Map chunk in chunks)
             {
                 token.ThrowIfCancellationRequested();
-                ExportChunk(Mapping(chunk, "proxy"));
-                ExportChunk(Mapping(chunk, "full"));
-                ExportChunk(Mapping(chunk, "proxyFar"));
+                CollectChunk(Mapping(chunk, "proxy"), publish);
+                CollectChunk(Mapping(chunk, "full"), publish);
+                CollectChunk(Mapping(chunk, "proxyFar"), publish);
             }
-            report($"WebGPU prepared {chunks.Children.Count} world chunks from {relative}.");
+            report($"Prepared {chunks.Children.Count} world chunks from {relative}.");
         }
     }
 
-    void ExportChunk(Map representation)
+    readonly HashSet<Guid> _worlds = [];
+
+    void CollectChunk(Map representation, ChunkWriter? publish)
     {
         // Include the entire dependency list, even slots with no surviving triangles in this HLOD.
         foreach (var item in Items(representation, "materials"))
         {
             var material = AssetId(item, "materials") ?? throw new InvalidDataException("Missing chunk material.");
+            CollectMaterial(material);
             _materialIds.TryAdd((material, false, -1), _materialIds.Count);
         }
         var id = Reference(representation, "world") ?? throw new InvalidDataException("Missing chunk world.");
-        if (_package.Children.ContainsKey(id.ToString()))
+        if (!_worlds.Add(id))
         {
             return;
         }
@@ -70,7 +76,7 @@ internal sealed partial class WebGpuAssets
         var world = Read(path);
         var prefabs = Items(world, "prefabs");
         var models = Items(representation, "models").Select(item => AssetId(item, "models")).ToHashSet();
-        bool hasGeometry = false;
+        var requests = new List<ModelRequest>();
         foreach (Map prefab in prefabs)
         {
             if (Reference(prefab, "fileId") != null || Items(prefab, "gameObjects").Cast<Map>()
@@ -86,24 +92,31 @@ internal sealed partial class WebGpuAssets
                 {
                     throw new InvalidDataException($"Unexpected component or undeclared model in {path}.");
                 }
-                int source = AddModel(properties);
-                if (_meshes[_models[source].Geometry].Parts.Any(part => part.Skinned))
-                {
-                    throw new InvalidDataException($"Skinned models cannot be streamed as static world chunks. {path}");
-                }
-                hasGeometry = true;
+                requests.Add(CollectModel(properties));
                 NormalizeReference(properties, "model");
             }
         }
-        if (!hasGeometry)
+        if (requests.Count == 0)
         {
             throw new InvalidDataException($"Empty world chunk {path}.");
+        }
+        publish?.Invoke(id, asset, world, requests);
+    }
+
+    void WriteChunk(Guid id, Asset asset, Map world, List<ModelRequest> models)
+    {
+        foreach (var model in models)
+        {
+            int source = AddModel(model);
+            if (_meshes[_models[source].Geometry].Parts.Any(part => part.Skinned))
+            {
+                throw new InvalidDataException($"Skinned models cannot be streamed as static world chunks. {asset.Path}");
+            }
         }
         string file = id.ToString("N") + ".world";
         var entry = CatalogAsset("world", asset);
         entry.Add("file", file);
         _package.Add(id.ToString(), entry);
-        using var writer = File.CreateText(Path.Combine(output, file));
-        new YamlStream(new YamlDocument(world)).Save(writer, false);
+        WriteYaml(Path.Combine(output, file), world);
     }
 }

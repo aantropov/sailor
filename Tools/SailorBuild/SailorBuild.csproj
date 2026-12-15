@@ -10,6 +10,7 @@
     <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="2.88.7" Condition="$([MSBuild]::IsOSPlatform('Linux'))" />
     <PackageReference Include="YamlDotNet" Version="15.1.1" />
     <Compile Include="../../Editor/Workspace/WebGpu*.cs" Link="%(Filename)%(Extension)" />
+    <Compile Include="../../Editor/Workspace/GameAssets/*.cs" Link="%(Filename)%(Extension)" />
     <Compile Include="../../Editor/Workspace/WorkspaceManifest.cs" Link="WorkspaceManifest.cs" />
     <Compile Include="../../Editor/Workspace/WorkspaceYamlVersionProbe.cs" Link="WorkspaceYamlVersionProbe.cs" />
     <Compile Include="../../Editor/Workspace/WorldChunkGeometry.cs" Link="WorldChunkGeometry.cs" />

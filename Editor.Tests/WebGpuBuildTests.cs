@@ -89,7 +89,7 @@ public sealed class WebGpuBuildTests : IDisposable
     }
 
     void Export(string engine, CancellationToken token = default) =>
-        WebGpuAssets.Export(Content, engine, "Probe.world", Output, Jobs, _ => { }, token);
+        GameAssets.ExportHttp(Content, engine, "Probe.world", Output, Jobs, _ => { }, token);
 
     [Fact]
     public void ExporterCanReadEveryEngineShader()
@@ -98,7 +98,7 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.NotEmpty(files);
         foreach (var file in files)
         {
-            var shader = WebGpuAssets.ReadShader(file);
+            var shader = GameAssets.ReadShader(file);
             Assert.True(shader.Children.ContainsKey("glslCompute") ||
                 shader.Children.ContainsKey("glslVertex") && shader.Children.ContainsKey("glslFragment"), file);
         }
@@ -197,6 +197,13 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.Equal(shared ? 1 : 2, manifest.RootElement.GetProperty("meshes").GetArrayLength());
         Assert.Single(manifest.RootElement.GetProperty("models").EnumerateArray());
         Assert.Equal("true", ReadCatalog()["assets"][id.ToString()]["metadata"]["bShouldKeepCpuBuffers"].ToString());
+        if (!shared)
+        {
+            var sidecar = Path.Combine(Content, "Surface.gltf.asset");
+            Assert.DoesNotContain("bShouldKeepCpuBuffers", File.ReadAllText(sidecar));
+            GameAssets.PrepareStaged(Content, engine, "Probe.world", _ => { }, default);
+            Assert.Contains("bShouldKeepCpuBuffers: true", File.ReadAllText(sidecar));
+        }
     }
 
     [Theory]
@@ -427,7 +434,7 @@ public sealed class WebGpuBuildTests : IDisposable
         File.WriteAllText(material, File.ReadAllText(material).Replace("D6731B68-EFC1-43F7-AD03-AF253166BAD2", logo));
         File.WriteAllText(Path.Combine(root, "ProjectSettings.yaml"),
             $"graphics:\n  presets:\n    High:\n      textureStreamingBudgetMiB: {budget}\n");
-        WebGpuAssets.Export(Content, engine, "Probe.world", Output, Jobs, _ => { }, default, root);
+        GameAssets.ExportHttp(Content, engine, "Probe.world", Output, Jobs, _ => { }, default, root);
 
         using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(Output, "game.json")));
         var game = manifest.RootElement;
@@ -456,7 +463,7 @@ public sealed class WebGpuBuildTests : IDisposable
                 High: { textureStreamingBudgetMiB: 32, textureStreamingHysteresisMiB: 32 }
             """);
         var error = Assert.Throws<InvalidDataException>(() =>
-            WebGpuAssets.Export(Content, engine, "Probe.world", Output, Jobs, _ => { }, default, root));
+            GameAssets.ExportHttp(Content, engine, "Probe.world", Output, Jobs, _ => { }, default, root));
         Assert.Contains("textureStreamingHysteresisMiB", error.Message);
     }
 
@@ -482,7 +489,7 @@ public sealed class WebGpuBuildTests : IDisposable
         File.WriteAllText(Path.Combine(directory, "таблица.txt"), "sample");
         File.WriteAllText(Path.Combine(Content, "level.bin"), "level");
         File.WriteAllText(Path.Combine(Content, "private.txt"), "ignore");
-        WebGpuAssets.Export(Content, engine, "Probe.world", Output, Jobs, _ => { }, default, root);
+        GameAssets.ExportHttp(Content, engine, "Probe.world", Output, Jobs, _ => { }, default, root);
 
         using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(Output, "game.json")));
         var game = manifest.RootElement;
@@ -521,7 +528,7 @@ public sealed class WebGpuBuildTests : IDisposable
         var directory = Directory.CreateDirectory(Path.Combine(Content, "StreamingAssets")).FullName;
         string Export()
         {
-            WebGpuAssets.Export(Content, engine, "Probe.world", Output, Jobs, _ => { }, default, root);
+            GameAssets.ExportHttp(Content, engine, "Probe.world", Output, Jobs, _ => { }, default, root);
             using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(Output, "game.json")));
             return manifest.RootElement.GetProperty("files").GetRawText();
         }
@@ -632,6 +639,8 @@ public sealed class WebGpuBuildTests : IDisposable
         Directory.CreateDirectory(Output);
         Export(engine);
         Assert.Equal(child, ReadWorld()["prefabs"][1]["gameObjects"][1]["instanceId"].ToString());
+        GameAssets.PrepareStaged(Content, engine, "Probe.world", _ => { }, default);
+        Assert.Equal(File.ReadAllText(Path.Combine(Output, "scene.world")), File.ReadAllText(scene));
     }
 
     [Fact]
@@ -731,7 +740,10 @@ public sealed class WebGpuBuildTests : IDisposable
         var engine = PrepareProbe();
         var path = Path.Combine(Content, "Probe.mat");
         File.WriteAllText(path, File.ReadAllText(path).Replace("D6731B68", "invalid"));
-        Assert.Contains("baseColorSampler", Assert.Throws<InvalidDataException>(() => Export(engine)).Message);
+        var native = Assert.Throws<InvalidDataException>(() =>
+            GameAssets.PrepareStaged(Content, engine, "Probe.world", _ => { }, default));
+        Assert.Contains("baseColorSampler", native.Message);
+        Assert.Equal(native.Message, Assert.Throws<InvalidDataException>(() => Export(engine)).Message);
         Assert.False(File.Exists(Jobs));
     }
 
