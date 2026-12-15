@@ -1,4 +1,5 @@
 #include "WorldStreamingComponent.h"
+#include "AssetRegistry/World/WorldDependencies.h"
 #include "Math/Bounds.h"
 #include "AssetRegistry/AssetRegistry.h"
 #include "Engine/GameObject.h"
@@ -135,4 +136,9 @@ namespace Sailor
 	{
 		return m_streaming && m_streaming->m_streamer ? m_streaming->m_streamer->GetStatistics() : WorldStreaming::Statistics{};
 	}
+}
+
+void Sailor::WorldStreamingComponent::CollectDependencies(const YAML::Node& props, WorldDependencies& out)
+{
+	out.manifests.Insert(props["manifestPath"].as<std::string>());
 }

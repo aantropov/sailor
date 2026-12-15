@@ -11,6 +11,8 @@ namespace Sailor
 		SAILOR_REFLECTABLE(WorldStreamingComponent)
 
 	public:
+		SAILOR_API static void CollectDependencies(const YAML::Node& props, WorldDependencies& out);
+
 		SAILOR_API WorldStreamingComponent();
 		SAILOR_API ~WorldStreamingComponent() override;
 		SAILOR_API void Tick(float deltaTime) override;

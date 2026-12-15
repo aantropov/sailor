@@ -218,7 +218,7 @@ public sealed class WebGpuBuildTests : IDisposable
         File.WriteAllText(Path.Combine(Content, "Probe.world"),
             autoPlay ? sample : sample.Replace("autoPlay: true", "autoPlay: false"));
 
-        Export(engine, extra: $"audio: [{id}]");
+        Export(engine, extra: $"required: [{id}]");
 
         var prefabs = ReadWorld()["prefabs"];
         Assert.Equal("Sailor::AudioListenerComponent", prefabs[0]["components"][1]["typename"].ToString());
@@ -756,6 +756,18 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.Equal("Tonemapping.shader FILM FILM_NEAR_DOF FILM_LENS_DIRT",
             jobs.RootElement.EnumerateObject().Where(e => e.Name != "$validation").Select(entry => entry.Value.GetProperty("name").GetString())
                 .Single(name => name!.StartsWith("Tonemapping.shader", StringComparison.Ordinal)));
+    }
+
+    [PackageFact]
+    public void DuplicateIdsAcrossProjectAndEngineFailBeforePublication()
+    {
+        var engine = PrepareProbe();
+        File.WriteAllText(Path.Combine(Content, "Other.mat"), "{}");
+        File.WriteAllText(Path.Combine(Content, "Other.mat.asset"),
+            $"assetInfoType: Sailor::MaterialAssetInfo\nfilename: Other.mat\nfileId: '{BoxModel.ToLowerInvariant()}'\n");
+        var error = Assert.Throws<InvalidDataException>(() => Export(engine));
+        Assert.Contains("duplicate FileId", error.Message);
+        Assert.False(File.Exists(Jobs));
     }
 
     [PackageFact]

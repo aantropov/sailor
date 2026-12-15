@@ -106,6 +106,7 @@ namespace Sailor::RHI
 namespace Sailor
 {
 	struct ReflectedTypeCatalog;
+	struct WorldDependencies;
 	namespace Workspace
 	{
 		class WorkspaceModuleManager;
@@ -159,6 +160,7 @@ namespace Sailor
 		YAML::Node SerializeAssetType() const;
 		void AppendValueTypes(YAML::Node& catalog, TSet<std::string>& types, TSet<std::string>& enums) const;
 		const YAML::Node* GetDefaultValues() const;
+		void CollectDependencies(const YAML::Node& properties, WorldDependencies& out) const;
 		bool HasAmbiguousProperties() const { return m_bHasAmbiguousProperties; }
 
 		// instances can be obtained only through calls to Get()
@@ -283,6 +285,43 @@ namespace Sailor
 			}
 
 			return std::string(typeName);
+		}
+
+		using DependencyReader = void (*)(const YAML::Node&, WorldDependencies&);
+		DependencyReader m_collectDependencies = nullptr;
+		TMap<std::string, DependencyReader> m_assetProperties;
+
+		static void CollectReference(const YAML::Node& value, WorldDependencies& out);
+
+		template<typename T>
+		static constexpr DependencyReader DependencyReaderFor()
+		{
+			if constexpr (std::is_same_v<T, FileId> || IsObjectPtr<T>)
+			{
+				return &CollectReference;
+			}
+			else if constexpr (Internal::TReflectedVector<T>::value)
+			{
+				using Element = typename Internal::TReflectedVector<T>::ElementType;
+				if constexpr (DependencyReaderFor<Element>() != nullptr)
+				{
+					return [](const YAML::Node& values, WorldDependencies& out)
+					{
+						for (const auto& value : values)
+						{
+							DependencyReaderFor<Element>()(value, out);
+						}
+					};
+				}
+			}
+			else if constexpr (refl::trait::is_reflectable_v<T> && !std::is_same_v<T, InstanceId> && !IsBaseOf<IReflectable, T>)
+			{
+				return [](const YAML::Node& value, WorldDependencies& out)
+				{
+					Get<T>().CollectDependencies(value, out);
+				};
+			}
+			return nullptr;
 		}
 
 		std::string m_name;
@@ -437,6 +476,10 @@ namespace Sailor
 		TypeInfo(refl::type_descriptor<T> td)
 			: m_name(td.name)
 		{
+			if constexpr (requires(const YAML::Node& properties, WorldDependencies& out) { T::CollectDependencies(properties, out); })
+			{
+				m_collectDependencies = &T::CollectDependencies;
+			}
 			m_size = sizeof(T);
 			m_alignment = alignof(T);
 			m_bHasAmbiguousProperties = HasAmbiguousPropertyDeclarations<T>();
@@ -497,6 +540,14 @@ namespace Sailor
 							using PropertyType = ::refl::trait::remove_qualifiers_t<decltype(get_reader(member)(*empty))>;
 
 							m_props[displayName] = GetReflectedPropertyTypeName<PropertyType>();
+							if constexpr (!refl::descriptor::has_attribute<Attributes::Transient>(member) &&
+								!refl::descriptor::has_attribute<Attributes::Transient>(get_reader(member)))
+							{
+								if (auto read = DependencyReaderFor<PropertyType>())
+								{
+									m_assetProperties[displayName] = read;
+								}
+							}
 
 							if constexpr (is_readable(member))
 							{

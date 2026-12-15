@@ -17,6 +17,8 @@ namespace Sailor
 		SAILOR_REFLECTABLE(CameraComponent)
 
 	public:
+		SAILOR_API static void CollectDependencies(const YAML::Node& props, WorldDependencies& out);
+
 
 		SAILOR_API virtual void Initialize() override;
 		SAILOR_API virtual void BeginPlay() override;

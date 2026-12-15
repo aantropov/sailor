@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AssetRegistry/World/WorldDependencies.h"
+#include "AssetRegistry/AssetSourceIndex.h"
 #include "AssetRegistry/FileId.h"
 #include "Containers/Map.h"
 #include "Containers/Set.h"
@@ -15,12 +16,7 @@ namespace Sailor::Packaging
 	using Node = YAML::Node;
 	using Strings = TVector<std::string>;
 
-	struct Source
-	{
-		Path path;
-		std::string name;
-		Node metadata;
-	};
+	using Source = AssetSourceIndex::Source;
 
 	std::string Read(const Path& path);
 	void Write(const Path& path, std::string_view bytes);
@@ -42,7 +38,7 @@ namespace Sailor::Packaging
 		const Source& Get(const std::string& id, const std::string& type) const;
 
 	private:
-		void Index(const Path& root);
+		void PublishReference(const std::string& id);
 		Node Record(const std::string& id, const std::string& type, const Source& asset);
 		std::string Include(const Source& source);
 		std::string FileIdAt(const std::string& path) const;
@@ -84,7 +80,7 @@ namespace Sailor::Packaging
 		void Finish(const Node& request);
 
 		Path project, engine, output;
-		TMap<std::string, Source> assets;
+		AssetSourceIndex sources;
 		TMap<std::string, Node> catalog, shaders;
 		TVector<std::string> runtimeModels;
 		TSet<std::string> nodes, generatedDepth, screens;

@@ -125,17 +125,6 @@ bool App::HasEditor() { return false; }
 bool App::IsShutdownRequested() { return !GetMainWindow()->IsRunning(); }
 void App::Stop() { GetMainWindow()->SetRunning(false); }
 
-EAppInitializationResult App::Initialize(const char**, int32_t)
-{
-	s_pInstance = new App();
-	GetMainWindow() = TUniquePtr<Platform::NativeWindow>::Make();
-	AddSubmodule(TSubmodule<Tasks::Scheduler>::Make());
-	RegisterAssetModules(false, [](const FileId& id, RHI::RHIFrameGraph& graph) { Web::Package::Get().BindSamplers(id, graph); });
-	AddSubmodule(TSubmodule<Physics::JoltRuntime>::Make());
-	s_pInstance->m_initializationResult = EAppInitializationResult::Ready;
-	return s_pInstance->m_initializationResult;
-}
-
 #if defined(SAILOR_WORKSPACE_MODULE)
 extern "C" const Workspace::WorkspaceModuleApiV1* SailorGetWorkspaceModuleApiV1() noexcept;
 #endif
@@ -250,6 +239,20 @@ namespace
 
 }
 
+EAppInitializationResult App::Initialize(const char**, int32_t)
+{
+	s_pInstance = new App();
+	GetMainWindow() = TUniquePtr<Platform::NativeWindow>::Make();
+	AddSubmodule(TSubmodule<Tasks::Scheduler>::Make());
+	RegisterAssetModules(false, [](const FileId& id, RHI::RHIFrameGraph& graph) { Web::Package::Get().BindSamplers(id, graph); });
+	AddSubmodule(TSubmodule<Physics::JoltRuntime>::Make());
+#if defined(SAILOR_WORKSPACE_MODULE)
+	RegisterProject();
+#endif
+	s_pInstance->m_initializationResult = EAppInitializationResult::Ready;
+	return s_pInstance->m_initializationResult;
+}
+
 extern "C" EMSCRIPTEN_KEEPALIVE int SailorStartPackage(const char* data, size_t length, int width, int height,
 	const char* catalog, size_t catalogLength)
 {
@@ -264,9 +267,6 @@ extern "C" EMSCRIPTEN_KEEPALIVE int SailorStartPackage(const char* data, size_t 
 		App::Initialize();
 		App::GetMainWindow()->SetRenderArea({ width, height });
 		overlay.Initialize();
-#if defined(SAILOR_WORKSPACE_MODULE)
-		RegisterProject();
-#endif
 		const auto scene = YAML::Load(std::string(data, length));
 		const auto name = scene["name"].as<std::string>("Sailor");
 		EM_ASM({ Module.worldName = UTF8ToString($0); }, name.c_str());

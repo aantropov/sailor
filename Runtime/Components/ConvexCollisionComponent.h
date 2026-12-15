@@ -9,6 +9,8 @@ namespace Sailor
 		SAILOR_REFLECTABLE(ConvexCollisionComponent)
 
 	public:
+		SAILOR_API static void CollectDependencies(const YAML::Node& props, WorldDependencies& out);
+
 		SAILOR_API const ModelPtr& GetCollisionMesh() const { return m_collisionMesh; }
 		SAILOR_API void SetCollisionMesh(const ModelPtr& mesh);
 		SAILOR_API bool IsConvex() const { return m_bConvex; }

@@ -1,4 +1,5 @@
 #include "Components/ConvexCollisionComponent.h"
+#include "AssetRegistry/World/WorldDependencies.h"
 #include "AssetRegistry/AssetRegistry.h"
 #include "ECS/TransformECS.h"
 #include "Engine/GameObject.h"
@@ -118,4 +119,9 @@ void ConvexCollisionComponent::OnGizmo()
 	{
 		owner->GetWorld()->GetDebugContext()->DrawAABB(bounds, glm::vec4(0.2f, 1.0f, 0.35f, 1.0f));
 	}
+}
+
+void Sailor::ConvexCollisionComponent::CollectDependencies(const YAML::Node& props, WorldDependencies& out)
+{
+	out.Add("cpuModels", FileId::FromReference(props["collisionMesh"]));
 }

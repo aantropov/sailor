@@ -243,7 +243,8 @@ mount under separate roots such as `Bundles/District1` and `Bundles/District2`.
 Each archive and mount root must stay inside the package.
 
 Run `SailorEngine-Release --validate-asset-catalog --workspace /package --world Startup.world`
-to check the assembled catalogs and world without opening a window. Older
+to check every catalog entry for a matching file and validate the selected
+world without opening a window. This extra payload check runs at build time. Older
 packages that lack the catalogs require a rebuild. The editor and ordinary
 project launches continue to scan content and discover new files.
 

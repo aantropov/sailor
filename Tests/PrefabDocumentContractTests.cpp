@@ -21,6 +21,30 @@
 using namespace Sailor;
 using namespace Sailor::Tests;
 
+namespace Sailor::Tests
+{
+	struct Outfit
+	{
+		TVector<FileId> m_materials;
+	};
+
+	struct SpawnSettings
+	{
+		FileId m_prefab;
+		TVector<Outfit> m_outfits;
+		std::string m_label;
+		InstanceId m_owner;
+
+		static void CollectDependencies(const YAML::Node& props, WorldDependencies& out)
+		{
+			out.Require(FileId::FromReference(props["runtimeOnly"]));
+		}
+	};
+}
+
+REFL_AUTO(type(Sailor::Tests::Outfit), field(m_materials))
+REFL_AUTO(type(Sailor::Tests::SpawnSettings), field(m_prefab), field(m_outfits), field(m_label), field(m_owner))
+
 namespace
 {
 	void TestUndefinedComponentsPreserveSceneData()
@@ -245,6 +269,27 @@ namespace
 			m_bIsReady.store(false, std::memory_order_release);
 		}
 	};
+
+	void TestReflectedAssetDependencies()
+	{
+		const auto prefab = FileId::CreateNewFileId();
+		const auto material = FileId::CreateNewFileId();
+		const auto runtime = FileId::CreateNewFileId();
+		const auto unrelated = FileId::CreateNewFileId();
+		YAML::Node properties;
+		properties["prefab"]["fileId"] = prefab;
+		properties["outfits"][0]["materials"].push_back(material.ToString());
+		properties["outfits"][1]["materials"].push_back(material.ToString());
+		properties["outfits"][1]["materials"].push_back("NullFileId");
+		properties["runtimeOnly"] = runtime;
+		properties["label"] = unrelated.ToString();
+		properties["owner"] = unrelated.ToString();
+		WorldDependencies result;
+		TypeInfo::Get<SpawnSettings>().CollectDependencies(properties, result);
+		Require(result.required.Num() == 3 && result.required.Contains(prefab) &&
+			result.required.Contains(material) && result.required.Contains(runtime),
+			"Only typed references and explicit dependencies belong in the package");
+	}
 
 	void TestWorldDependencyCollection()
 	{
@@ -2899,6 +2944,7 @@ int main()
 {
 	const std::pair<const char*, std::function<void()>> tests[] = {
 		{ "UndefinedComponentsPreserveSceneData", TestUndefinedComponentsPreserveSceneData },
+		{ "ReflectedAssetDependencies", TestReflectedAssetDependencies },
 		{ "WorldDependencyCollection", TestWorldDependencyCollection },
 		{ "EditorModelInstanceCreatesHierarchyOrFlatRenderer", TestEditorModelInstanceCreatesHierarchyOrFlatRenderer },
 		{ "PreferredEditorInstanceIdsArePreserved", TestPreferredEditorInstanceIdsArePreserved },

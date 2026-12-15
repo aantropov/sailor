@@ -1,4 +1,5 @@
 #include "Components/CameraComponent.h"
+#include "AssetRegistry/World/WorldDependencies.h"
 #include "Engine/GameObject.h"
 #include "ECS/CameraECS.h"
 #include "RHI/RenderTarget.h"
@@ -177,4 +178,15 @@ void CameraComponent::EndPlay()
 {
 	GetOwner()->GetWorld()->GetECS<CameraECS>()->UnregisterComponent(m_handle);
 	m_handle = ECS::InvalidIndex;
+}
+
+void Sailor::CameraComponent::CollectDependencies(const YAML::Node& props, WorldDependencies& out)
+{
+	const auto target = FileId::FromReference(props["renderTarget"]);
+	if (!target)
+	{
+		out.startup["camera"] = true;
+	}
+	out.Add("targets", target);
+	out.startup["renderers"].push_back(FileId::FromReference(props["rendererConfig"]).ToString());
 }

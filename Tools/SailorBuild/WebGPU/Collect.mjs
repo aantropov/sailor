@@ -12,7 +12,10 @@ fs.mkdirTree("/Cache");
 for (const [path, directory] of [["/Project", project], ["/Engine", engine], ["/Output", output]])
 {
     fs.mkdirTree(path);
-    fs.mount(builder.NODEFS, { root: realpathSync(directory) }, path);
+    if (path !== "/Engine" || realpathSync(engine) !== realpathSync(project))
+    {
+        fs.mount(builder.NODEFS, { root: realpathSync(directory) }, path);
+    }
 }
 if (existsSync(settings))
 {

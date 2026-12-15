@@ -139,9 +139,9 @@ namespace Sailor::Packaging
 		auto& file = glbs[key];
 		if (file.empty())
 		{
-			Path meta = source.path;
-			meta += ".asset";
-			file = Filename(std::filesystem::exists(meta) ? Id(Load(meta)["fileId"]) : id) + ".glb";
+			const auto primary = sources.primary.Find(source.name);
+			file = Filename(primary != sources.primary.end() && sources.assets[primary.Value()].path == source.path ?
+				FileIdAt(source.name) : id) + ".glb";
 			Write(output / file, Assemble(source.path));
 		}
 		return file;
@@ -267,10 +267,14 @@ namespace Sailor::Packaging
 		{
 			const auto& source = Get(id, "Model");
 			const auto slots = source.metadata["materials"];
+			if (!slots || !slots.IsSequence())
+			{
+				continue;
+			}
 			bool available = slots.size() > 0;
 			for (const auto& slot : slots)
 			{
-				available &= assets.ContainsKey(Id(slot));
+				available &= sources.assets.ContainsKey(FileId::FromReference(slot));
 			}
 			if (available)
 			{

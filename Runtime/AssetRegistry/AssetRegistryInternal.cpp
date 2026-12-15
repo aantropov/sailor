@@ -3,7 +3,6 @@
 
 #include "AssetRegistry/AssetScanSourceRevisionCache.h"
 #include "Core/Utils.h"
-#include "YamlExceptionBoundary.h"
 
 #include <algorithm>
 #include <cctype>
@@ -49,23 +48,6 @@ namespace Sailor::AssetRegistryInternal
 		return path;
 	}
 
-	bool IsSafeVirtualPath(std::string_view path)
-	{
-		if (path.empty() || path.find('\0') != std::string::npos)
-		{
-			return false;
-		}
-
-		const auto value = PathFromUtf8(path);
-		if (value.is_absolute() || value.has_root_name() || value.has_root_directory())
-		{
-			return false;
-		}
-
-		return std::none_of(
-			value.begin(), value.end(), [](const std::filesystem::path& component) { return component == ".."; });
-	}
-
 	bool IsInside(const std::filesystem::path& root, const std::filesystem::path& candidate)
 	{
 		const std::string rootKey = PathKey(root);
@@ -108,88 +90,6 @@ namespace Sailor::AssetRegistryInternal
 		return PathKey(left.m_physicalPath) == PathKey(right.m_physicalPath) &&
 			   VirtualPathKey(left.m_virtualPath) == VirtualPathKey(right.m_virtualPath) &&
 			   left.m_mountKind == right.m_mountKind && left.m_revision == right.m_revision;
-	}
-
-	bool ReadMetadataIdentity(const std::filesystem::path& metaPath,
-		std::string& outFileId,
-		std::string& outFilename,
-		std::string& outAssetInfoType,
-		std::string& outError)
-	{
-		outFileId.clear();
-		outFilename.clear();
-		outAssetInfoType.clear();
-		outError.clear();
-
-		auto inputOwner = FileSystem::OpenRead(metaPath);
-		if (!inputOwner)
-		{
-			outError = "Cannot open asset metadata: " + PathToUtf8(metaPath);
-			return false;
-		}
-		std::istream& input = *inputOwner;
-
-		bool bSuccess = false;
-		std::string yamlDiagnostic;
-		if (!External::GuardYamlExceptions(
-				[&]()
-				{
-					const YAML::Node metadata = YAML::Load(input);
-					if (!metadata.IsMap())
-					{
-						outError = "metadata root must be a map";
-						return;
-					}
-
-					const YAML::Node fileId = metadata["fileId"];
-					const YAML::Node filename = metadata["filename"];
-					if (!fileId.IsScalar() || !filename.IsScalar())
-					{
-						outError = "metadata requires scalar fileId and filename";
-						return;
-					}
-
-					outFileId = fileId.as<std::string>();
-					FileId canonicalFileId;
-					canonicalFileId.Deserialize(YAML::Node(outFileId));
-					outFileId = canonicalFileId.ToString();
-					outFilename = filename.as<std::string>();
-					YAML::Node assetInfoType(YAML::NodeType::Undefined);
-					for (const auto& field : metadata)
-					{
-						if (field.first.IsScalar() && field.first.Scalar() == "assetInfoType")
-						{
-							assetInfoType = field.second;
-							break;
-						}
-					}
-					if (assetInfoType.IsDefined() && !assetInfoType.IsNull() && !assetInfoType.IsScalar())
-					{
-						outError = "metadata assetInfoType must be scalar when present";
-						return;
-					}
-					if (assetInfoType.IsScalar())
-					{
-						outAssetInfoType = assetInfoType.as<std::string>();
-					}
-					if (outFileId.empty() || outFilename.empty() ||
-						!IsSafeVirtualPath(outFilename))
-					{
-						outError = "metadata contains an empty FileId or unsafe filename";
-						return;
-					}
-
-					bSuccess = true;
-				},
-				yamlDiagnostic))
-		{
-			outFileId.clear();
-			outFilename.clear();
-			outAssetInfoType.clear();
-			outError = std::move(yamlDiagnostic);
-			return false;
-		}
-		return bSuccess;
 	}
 
 	FileId ParseFileId(std::string_view value)

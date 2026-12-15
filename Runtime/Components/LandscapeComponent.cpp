@@ -1,4 +1,5 @@
 #include "Components/LandscapeComponent.h"
+#include "AssetRegistry/World/WorldDependencies.h"
 #include "Engine/GameObject.h"
 
 #include <algorithm>
@@ -117,4 +118,29 @@ void LandscapeComponent::SetSaveVegetation(bool value)
 			data->RequestSaveVegetation();
 		}
 	}
+}
+
+void Sailor::LandscapeComponent::CollectDependencies(const YAML::Node& props, WorldDependencies& out)
+{
+	YAML::Node terrain;
+	terrain["material"] = FileId::FromReference(props["material"]).ToString();
+	terrain["vegetation"] = FileId::FromReference(props["vegetation"]).ToString();
+	out.Add("cpuTextures", FileId::FromReference(props["heightmapTexture"]));
+	for (const auto& mask : props["materialMasks"])
+	{
+		out.Add("cpuTextures", FileId::FromReference(mask));
+	}
+	for (const auto& layer : props["layerTextures"])
+	{
+		terrain["layers"].push_back(FileId::FromReference(layer).ToString());
+	}
+	for (const auto& profile : props["vegetationProfiles"])
+	{
+		YAML::Node binding;
+		binding["model"] = FileId::FromReference(profile["modelFileId"]).ToString();
+		binding["meshIndex"] = profile["meshIndex"].as<int>(-1);
+		binding["material"] = FileId::FromReference(profile["materialFileId"]).ToString();
+		terrain["bindings"].push_back(binding);
+	}
+	out.startup["landscapes"].push_back(terrain);
 }

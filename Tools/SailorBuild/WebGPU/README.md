@@ -131,6 +131,20 @@ A click or key press may be needed for sound.
   are mounted in the WASM file system under `Content/`. Local writes live
   only for the page session. Avoid placing private files in these locations.
 
+## Declaring game dependencies
+
+Desktop and WebGPU builds use the same read-only source index in
+`AssetRegistry`. Both register the game module before collecting dependencies.
+Reflected `FileId` and asset object references are discovered recursively in
+value types and lists. A string containing a GUID is still a string.
+
+A component can declare additional dependencies using a public static
+`void CollectDependencies(const YAML::Node& props, Sailor::WorldDependencies& out)`
+method. Include `AssetRegistry/World/WorldDependencies.h` in the implementation.
+Use `out.Require(id)` for assets selected by code. The build runs the hook on
+serialized properties without creating a live gameplay object. The hook
+supplements the references found by reflection.
+
 ## Scene and package layout
 
 `scene.world`, streamed `.world` files and referenced `.prefab` files are

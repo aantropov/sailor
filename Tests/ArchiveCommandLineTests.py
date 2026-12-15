@@ -128,6 +128,25 @@ class ArchiveCommandLineTests(unittest.TestCase):
             self.assertNotEqual(duplicate.returncode, 0)
             self.assertIn("Duplicate FileId", duplicate.stdout + duplicate.stderr)
 
+    def test_validation_catches_a_missing_streamed_payload(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="sailor-incomplete-") as temporary:
+            root = Path(temporary)
+            content = root / "Source" / "Content"
+            content.mkdir(parents=True)
+            for name in ("Start.world", "Later.world"):
+                (content / name).write_text("name: Scene\nprefabs: []\n", encoding="utf-8")
+            prepared = self.run_engine("--prepare-game-assets", "--write-asset-catalog", "--workspace", content.parent)
+            self.assertEqual(prepared.returncode, 0, prepared.stdout + prepared.stderr)
+            (content / "Later.world").unlink()
+            packed = self.run_engine("--pack-assets", content, root / "Content.bundle", "balanced")
+            self.assertEqual(packed.returncode, 0, packed.stdout + packed.stderr)
+            (root / "GamePackage.json").write_text(json.dumps({"packageVersion": 1, "packageId": uuid.uuid4().hex,
+                "archives": [{"root": "Content", "file": "Content.bundle"}], "initialCache": None}), encoding="utf-8")
+            result = self.run_engine("--validate-asset-catalog", "--workspace", root, "--world", "Start.world")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Missing package asset", result.stdout + result.stderr)
+            self.assertIn("Later.world", result.stdout + result.stderr)
+
     def test_catalog_is_required_only_in_a_package(self) -> None:
         with tempfile.TemporaryDirectory(prefix="sailor-loose-") as temporary:
             root = Path(temporary)

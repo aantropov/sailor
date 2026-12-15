@@ -34,6 +34,8 @@ namespace Sailor
 			const std::string& virtualPath) = 0;
 	};
 
+	struct AssetSourceIndex;
+
 	class AssetRegistry final : public TSubmodule<AssetRegistry>
 	{
 	public:
@@ -89,6 +91,7 @@ namespace Sailor
 			Tasks::Scheduler* scheduler);
 		SAILOR_API virtual ~AssetRegistry() override;
 		const Workspace::WorkspaceContext& GetWorkspaceContext() const { return m_workspaceContext; }
+		SAILOR_API static bool BuildPackageIndex(const TVector<AssetMountDescriptor>& mounts, AssetSourceIndex& index, std::string& diagnostic);
 		SAILOR_API bool ValidateContentForPackaging(std::string& diagnostic) const;
 
 		template<typename TBinaryType, typename TFilepath>

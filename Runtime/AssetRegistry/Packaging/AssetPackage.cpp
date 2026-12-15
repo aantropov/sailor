@@ -1,4 +1,5 @@
 #include "AssetPackage.h"
+#include "AssetRegistry/AssetRegistry.h"
 #include <algorithm>
 #include <cctype>
 #include <fstream>
@@ -108,63 +109,48 @@ namespace Sailor::Packaging
 	AssetPackage::AssetPackage(Path projectRoot, Path engineRoot, Path destination)
 		: project(std::move(projectRoot)), engine(std::move(engineRoot)), output(std::move(destination))
 	{
-		Index(project);
+		TVector<AssetMountDescriptor> mounts{ { project, EAssetMountKind::Workspace, 100, false } };
 		if (engine != project)
 		{
-			Index(engine);
+			mounts.Add({ engine, EAssetMountKind::Engine, 0, false });
+		}
+		std::string diagnostic;
+		if (!AssetRegistry::BuildPackageIndex(mounts, sources, diagnostic))
+		{
+			throw std::runtime_error(diagnostic);
+		}
+		for (const auto& file : sources.files)
+		{
+			const auto& path = file.m_virtualPath;
+			if (file.m_mount.m_kind == EAssetMountKind::Workspace &&
+				(path.starts_with("StreamingAssets/") || (path.ends_with(".bin") &&
+				!fs::exists(Path(file.m_physicalPath).replace_extension(".gltf")))))
+			{
+				Include({ file.m_physicalPath, path, {} });
+			}
+		}
+		sources.files.Clear();
+		for (const auto& pair : sources.assets)
+		{
+			const auto& asset = *pair.m_second;
+			if (asset.mount == EAssetMountKind::Workspace && Text(asset.metadata, "assetInfoType") == "Sailor::ModelAssetInfo" &&
+				(asset.name.ends_with(".gltf") || asset.name.ends_with(".glb")) && !asset.name.ends_with(".hlod.glb"))
+			{
+				runtimeModels.Add(Id(Node(pair.m_first.ToString())));
+			}
 		}
 		runtimeModels.Sort();
-	}
-
-	void AssetPackage::Index(const Path& root)
-	{
-		Strings paths;
-		for (const auto& item : fs::recursive_directory_iterator(root))
-		{
-			if (!item.is_symlink() && item.is_regular_file())
-			{
-				paths.Add(PathToUtf8(item.path().lexically_relative(root)));
-			}
-		}
-		paths.Sort();
-		for (const auto& path : paths)
-		{
-			const auto file = root / PathFromUtf8(path);
-			if (!path.ends_with(".asset"))
-			{
-				if (root == project && (path.starts_with("StreamingAssets/") ||
-					(path.ends_with(".bin") && !fs::exists(Path(file).replace_extension(".gltf")))))
-				{
-					Include({ file, path, {} });
-				}
-				continue;
-			}
-			auto meta = Load(file);
-			const auto id = Id(meta["fileId"], path);
-			if (id.empty() || assets.ContainsKey(id))
-			{
-				continue;
-			}
-			const auto source = Resolve(file.parent_path(), Text(meta, "filename", PathToUtf8(file.stem())));
-			const auto name = PathToUtf8(source.lexically_relative(root));
-			assets[id] = Source{ source, name, meta };
-			if (root == project && Text(meta, "assetInfoType") == "Sailor::ModelAssetInfo" &&
-				(name.ends_with(".gltf") || name.ends_with(".glb")) && !name.ends_with(".hlod.glb"))
-			{
-				runtimeModels.Add(id);
-			}
-		}
 	}
 
 	Node AssetPackage::Prefabs() const
 	{
 		Node package(YAML::NodeType::Map);
-		for (const auto& entry : assets)
+		for (const auto& entry : sources.assets)
 		{
 			const auto& asset = *entry.m_second;
 			if (Text(asset.metadata, "assetInfoType") == "Sailor::PrefabAssetInfo")
 			{
-				auto record = package[entry.m_first];
+				auto record = package[entry.m_first.ToString()];
 				record["metadata"] = asset.metadata;
 				record["path"] = asset.name;
 				record["type"] = "prefab";
@@ -176,7 +162,7 @@ namespace Sailor::Packaging
 	const Source& AssetPackage::Get(const std::string& id, const std::string& type) const
 	{
 		const Source* asset = nullptr;
-		if (!assets.Find(id, asset) || Text(asset->metadata, "assetInfoType") != "Sailor::" + type + "AssetInfo" ||
+		if (!sources.assets.Find(FileId(id), asset) || Text(asset->metadata, "assetInfoType") != "Sailor::" + type + "AssetInfo" ||
 			!fs::is_regular_file(asset->path))
 		{
 			throw std::runtime_error("Missing " + type + " asset " + id);
@@ -200,7 +186,12 @@ namespace Sailor::Packaging
 
 	std::string AssetPackage::FileIdAt(const std::string& path) const
 	{
-		return Id(Load(Find(path + ".asset"))["fileId"], path);
+		const auto entry = sources.primary.Find(path);
+		if (entry == sources.primary.end())
+		{
+			throw std::runtime_error("Missing asset metadata for " + path);
+		}
+		return Id(Node(entry.Value().ToString()));
 	}
 
 	Node AssetPackage::Record(const std::string& id, const std::string& type, const Source& asset)
@@ -275,6 +266,77 @@ namespace Sailor::Packaging
 		}
 	}
 
+	void AssetPackage::PublishReference(const std::string& id)
+	{
+		const auto& source = sources.assets[FileId(id)];
+		const auto type = Text(source.metadata, "assetInfoType");
+		if (type == "Sailor::FrameGraphAssetInfo")
+		{
+			Renderer(id);
+		}
+		else if (type == "Sailor::AudioAssetInfo")
+		{
+			const auto ext = source.path.extension();
+			if (ext != ".wav" && ext != ".mp3" && ext != ".flac")
+			{
+				throw std::runtime_error("Unsupported audio clip " + id);
+			}
+			AddSource(id, "Audio", "audio");
+		}
+		else if (type == "Sailor::AnimationAssetInfo")
+		{
+			AddClip(id);
+		}
+		else if (type == "Sailor::AnimationControllerAssetInfo")
+		{
+			AddSource(id, "AnimationController", "controller");
+		}
+		else if (type == "Sailor::AnimationSetAssetInfo")
+		{
+			AddSource(id, "AnimationSet", "set");
+			const auto data = Load(source.path);
+			for (const auto& item : data["clips"])
+			{
+				if (const auto clip = Id(item["animation"]); !clip.empty())
+				{
+					AddClip(clip);
+				}
+			}
+		}
+		else if (type == "Sailor::ModelAssetInfo")
+		{
+			Node request;
+			request["model"] = id;
+			Model(request, true);
+		}
+		else if (type == "Sailor::TextureAssetInfo")
+		{
+			Texture(id);
+		}
+		else if (type == "Sailor::MaterialAssetInfo")
+		{
+			// A slot already selected by skinning or terrain needs no static variant.
+			if (!materials.ContainsIf([&](const Binding& binding) { return binding.id == id; }))
+			{
+				Material(id);
+			}
+		}
+		else if (type == "Sailor::PrefabAssetInfo")
+		{
+			AddSource(id, "Prefab", "prefab");
+		}
+		else if (type == "Sailor::WorldPrefabAssetInfo")
+		{
+			const auto file = Filename(id) + ".world";
+			Write(output / file, Read(source.path));
+			Record(id, "world", source)["file"] = file;
+		}
+		else
+		{
+			throw std::runtime_error("Unsupported referenced asset " + type + " " + source.name);
+		}
+	}
+
 	void AssetPackage::Publish(const WorldDependencies& dependencies, const Node& settings)
 	{
 		const auto& request = dependencies.startup;
@@ -285,7 +347,7 @@ namespace Sailor::Packaging
 		for (const auto& reference : dependencies.required)
 		{
 			auto id = Id(Node(reference.ToString()));
-			if (!id.empty() && !assets.ContainsKey(id))
+			if (!id.empty() && !sources.assets.ContainsKey(reference))
 			{
 				throw std::runtime_error("Missing asset " + id);
 			}
@@ -305,17 +367,6 @@ namespace Sailor::Packaging
 		{
 			Renderer(Id(key));
 		}
-		for (const auto& key : request["references"])
-		{
-			auto id = key.Scalar();
-			std::erase(id, '{');
-			std::erase(id, '}');
-			std::transform(id.begin(), id.end(), id.begin(), [](unsigned char c) { return std::tolower(c); });
-			if (assets.ContainsKey(id) && Text(assets[id].metadata, "assetInfoType") == "Sailor::FrameGraphAssetInfo")
-			{
-				Renderer(id);
-			}
-		}
 		for (const auto& key : request["targets"])
 		{
 			Target(Id(key));
@@ -331,40 +382,9 @@ namespace Sailor::Packaging
 		for (const auto& key : request["cpuModels"])
 		{
 			auto id = Id(key);
-			auto& model = assets[id];
+			auto& model = sources.assets[FileId(id)];
 			model.metadata["bShouldKeepCpuBuffers"] = true;
 			Geometry(id, false);
-		}
-		for (const auto& key : request["audio"])
-		{
-			const auto id = Id(key);
-			const auto ext = Get(id, "Audio").path.extension();
-			if (ext != ".wav" && ext != ".mp3" && ext != ".flac")
-			{
-				throw std::runtime_error("Unsupported audio clip " + id);
-			}
-			AddSource(id, "Audio", "audio");
-		}
-		for (const auto& key : request["clips"])
-		{
-			AddClip(Id(key));
-		}
-		for (const auto& key : request["controllers"])
-		{
-			AddSource(Id(key), "AnimationController", "controller");
-		}
-		for (const auto& key : request["sets"])
-		{
-			const auto id = Id(key);
-			AddSource(id, "AnimationSet", "set");
-			const auto data = Load(assets[id].path);
-			for (const auto& item : data["clips"])
-			{
-				if (const auto clip = Id(item["animation"]); !clip.empty())
-				{
-					AddClip(clip);
-				}
-			}
 		}
 		for (const auto& model : request["models"])
 		{
@@ -377,6 +397,23 @@ namespace Sailor::Packaging
 		for (const auto& chunk : dependencies.chunks)
 		{
 			Chunk(chunk);
+		}
+		Strings remaining;
+		for (const auto& reference : dependencies.required)
+		{
+			const auto id = Id(Node(reference.ToString()));
+			if (!id.empty() && !catalog.ContainsKey(id))
+			{
+				remaining.Add(id);
+			}
+		}
+		remaining.Sort();
+		for (const auto& id : remaining)
+		{
+			if (!catalog.ContainsKey(id))
+			{
+				PublishReference(id);
+			}
 		}
 		RuntimeModels();
 		Finish(request);

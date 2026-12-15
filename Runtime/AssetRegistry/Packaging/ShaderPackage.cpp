@@ -37,7 +37,7 @@ namespace Sailor::Packaging
 		{
 			const auto path = Find(name);
 			shaders[name] = Load(path);
-			if (std::filesystem::exists(Path(path).concat(".asset")))
+			if (sources.primary.ContainsKey(name))
 			{
 				const auto id = FileIdAt(name);
 				Record(id, "shader", Get(id, "Shader"));

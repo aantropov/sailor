@@ -44,7 +44,13 @@ int main(int argc, char** argv)
 		}
 		const Path settings = PathFromUtf8(argv[5]);
 		AssetPackage writer(PathFromUtf8(argv[1]), PathFromUtf8(argv[2]), PathFromUtf8(argv[3]));
-		writer.Publish({ Load(PathFromUtf8(argv[4])), {}, {} }, std::filesystem::exists(settings) ? Load(settings) : Node{});
+		WorldDependencies dependencies;
+		dependencies.startup = Load(PathFromUtf8(argv[4]));
+		for (const auto& id : dependencies.startup["required"])
+		{
+			dependencies.Require(FileId::FromReference(id));
+		}
+		writer.Publish(dependencies, std::filesystem::exists(settings) ? Load(settings) : Node{});
 		return 0;
 	}
 	catch (const std::exception& error)

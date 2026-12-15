@@ -16,6 +16,24 @@ namespace Sailor
 		YAML::Node startup;
 		TVector<YAML::Node> chunks;
 		TSet<FileId> required;
+		TSet<std::string> manifests;
+
+		void Require(const FileId& id)
+		{
+			if (id && id.ToString() != "00000000-0000-0000-0000-000000000000")
+			{
+				required.Insert(id);
+			}
+		}
+
+		void Add(const char* usage, const FileId& id)
+		{
+			if (id)
+			{
+				Require(id);
+				startup[usage].push_back(id.ToString());
+			}
+		}
 	};
 
 	struct ReadAssetSource

@@ -225,6 +225,8 @@ target_link_libraries(SailorWebObjects PRIVATE SailorWebRuntime)
 # and host filesystem access out of the published WebAssembly module.
 add_executable(SailorAssetBuilder
   Runtime/Platform/Web/Build.cpp
+  Runtime/AssetRegistry/AssetMountDiscovery.cpp
+  Runtime/AssetRegistry/AssetSourceIndex.cpp
   Runtime/AssetRegistry/World/WorldDependencies.cpp
   Runtime/AssetRegistry/Packaging/AssetPackage.cpp
   Runtime/AssetRegistry/Packaging/ModelPackage.cpp

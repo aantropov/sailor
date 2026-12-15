@@ -552,7 +552,8 @@ EAppInitializationResult App::Initialize(const char** commandLineArgs, int32_t n
 		bool bPrepared = false;
 		if (params.m_bValidateAssetCatalog)
 		{
-			bPrepared = assetRegistry->LoadCatalog(s_pInstance->m_packageContentMounts, diagnostic);
+			bPrepared = assetRegistry->LoadCatalog(s_pInstance->m_packageContentMounts, diagnostic) &&
+				assetRegistry->ValidateContentForPackaging(diagnostic);
 		}
 		else
 		{

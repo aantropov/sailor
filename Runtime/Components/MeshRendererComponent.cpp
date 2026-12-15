@@ -1,4 +1,5 @@
 #include "Components/MeshRendererComponent.h"
+#include "AssetRegistry/World/WorldDependencies.h"
 #include "Engine/GameObject.h"
 #include "ECS/StaticMeshRendererECS.h"
 #include "AssetRegistry/Material/MaterialImporter.h"
@@ -182,4 +183,12 @@ bool MeshRendererComponent::LoadModel(std::string_view path)
 
 	SetModel(model);
 	return true;
+}
+
+void Sailor::MeshRendererComponent::CollectDependencies(const YAML::Node& props, WorldDependencies& out)
+{
+	if (FileId::FromReference(props["model"]))
+	{
+		out.startup["models"].push_back(props);
+	}
 }
