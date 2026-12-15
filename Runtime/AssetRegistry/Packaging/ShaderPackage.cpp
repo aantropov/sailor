@@ -101,7 +101,7 @@ namespace Sailor::Packaging
 	void AssetPackage::Renderer(const std::string& config)
 	{
 		const auto id = config.empty() ? FileIdAt("DefaultRenderer.renderer") : config;
-		if (samplers.contains(id))
+		if (catalog.ContainsKey(id))
 		{
 			return;
 		}
@@ -127,14 +127,14 @@ namespace Sailor::Packaging
 		renderer.Deserialize(graph, { 1920, 1080 }, 1.0f);
 		Record(id, "renderer", asset);
 		files[asset.name] = { { "text", YAML::Dump(graph) } };
-		auto& bindings = samplers[id] = Json::object();
+
 		TSet<std::string> resources;
 		resources.Insert("BackBuffer");
 		for (const auto& entry : renderer.m_samplers)
 		{
 			const auto& sampler = *entry.m_second;
 			const auto uid = sampler.m_fileId ? Id(Node(sampler.m_fileId.ToString())) : FileIdAt(sampler.m_path);
-			bindings[sampler.m_name] = Texture(uid);
+			Texture(uid);
 			resources.Insert(sampler.m_name);
 		}
 		for (const auto& entry : renderer.m_renderTargets)
@@ -208,16 +208,11 @@ namespace Sailor::Packaging
 			else if (name == "Sky")
 			{
 				sunShafts |= Text(options, "SunShafts") != "false";
-				sky = Texture(FileIdAt("Textures/CloudsMap.png"));
-				if (dither)
+				sky = true;
+				Texture(FileIdAt("Textures/CloudsMap.png"));
+				if (dither && !resources.Contains("g_ditherPatternSampler"))
 				{
-					auto& pattern = bindings["g_ditherPatternSampler"];
-					if (pattern.is_null())
-					{
-						pattern = Texture(FileIdAt("Textures/DitherPattern.png"));
-					}
-					pattern["srgb"] = false;
-					pattern["mips"] = false;
+					Texture(FileIdAt("Textures/DitherPattern.png"));
 				}
 			}
 		}
@@ -239,7 +234,7 @@ namespace Sailor::Packaging
 		Include({ Find(frames), frames, {} });
 		Node request;
 		request["model"] = FileIdAt(Text(options, "particleModel"));
-		particles.Insert(models.at(Model(request)).at("materials").at(0).get<size_t>());
+		particles.Insert(Model(request));
 		particles.Insert(Material(FileIdAt(Text(options, "particleShadowMaterial"))));
 	}
 
@@ -304,18 +299,27 @@ namespace Sailor::Packaging
 		const auto key = shader + List(defines).dump();
 		if (!programs.ContainsKey(key))
 		{
-			auto program = "material" + std::to_string(programs.Num());
+			auto program = id.empty() ? "landscape" : "material" + std::to_string(programs.Num());
 			programs[key] = program;
 			Shader(program, shader, defines);
 		}
 		const auto program = programs[key];
-		Json images = Json::object();
+		if (!id.empty())
+		{
+			catalog[id][terrain >= 0 ? "terrainProgram" : skinned ? "skinnedProgram" : "program"] = program;
+		}
+		else if (program != "landscape")
+		{
+			jobs["landscape"] = jobs[program];
+		}
+		Json samplers = Json::array();
 		for (const auto& sampler : material.GetSamplers())
 		{
 			if (*sampler.m_second)
 			{
 				const auto& name = sampler.m_first;
-				images[name.substr(name.rfind('.') + 1)] = Texture(Id(Node(sampler.m_second->ToString())), true);
+				Texture(Id(Node(sampler.m_second->ToString())), true);
+				samplers.push_back(name.substr(name.rfind('.') + 1));
 			}
 		}
 		if (terrain >= 0)
@@ -325,7 +329,8 @@ namespace Sailor::Packaging
 			{
 				if (auto uid = Id(layer[i]); !uid.empty())
 				{
-					images["layer" + std::to_string(i) + "Sampler"] = Texture(uid, true);
+					Texture(uid, true);
+					samplers.push_back("layer" + std::to_string(i) + "Sampler");
 				}
 			}
 		}
@@ -383,9 +388,9 @@ namespace Sailor::Packaging
 				Shader(name + "Evsm", caster, options);
 			}
 		}
-		return { { "fileId", id }, { "program", program }, { "shadow", shadow }, { "depth", depth },
-			{ "skinned", skinned }, { "particle", particle }, { "textures", std::move(images) },
-			{ "queue", queue }, { "motion", motion }, { "surface", reflection } };
+		return { { "program", program }, { "shadow", shadow }, { "depth", depth },
+			{ "skinned", skinned }, { "particle", particle }, { "samplers", std::move(samplers) },
+			{ "queue", queue }, { "motion", motion } };
 	}
 
 	void AssetPackage::Programs()
@@ -449,7 +454,7 @@ namespace Sailor::Packaging
 			Shader("blurH", "Shaders/Blur.shader", { "HORIZONTAL", "EVSM" });
 			Shader("blurV", "Shaders/Blur.shader", { "VERTICAL", "EVSM" });
 		}
-		if (!sky.is_null())
+		if (sky)
 		{
 			const std::string atmosphere = "Shaders/Sky.shader";
 			Shader("sky", atmosphere);

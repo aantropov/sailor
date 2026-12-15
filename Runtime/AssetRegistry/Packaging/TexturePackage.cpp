@@ -65,7 +65,7 @@ namespace Sailor::Packaging
 		}
 	}
 
-	Json AssetPackage::Texture(const std::string& id, bool material)
+	void AssetPackage::Texture(const std::string& id, bool material)
 	{
 		const auto& source = Get(id, "Texture");
 		TextureAssetInfo info;
@@ -73,8 +73,7 @@ namespace Sailor::Packaging
 		if (source.path.extension() == ".rendertexture")
 		{
 			Target(id);
-			return { { "file", source.name }, { "srgb", false }, { "mips", false }, { "repeat", false },
-				{ "nearest", false }, { "target", true }, { "fileId", id } };
+			return;
 		}
 		if (info.ShouldKeepCpuBuffers())
 		{
@@ -113,33 +112,31 @@ namespace Sailor::Packaging
 			file = Filename(id) + ext;
 			Write(output / file, bytes);
 		}
-		Json image = { { "file", file }, { "fileId", id }, { "target", false },
-			{ "srgb", RHI::IsSrgbFormat(info.GetFormat()) },
-			{ "mips", info.ShouldGenerateMips() }, { "repeat", info.GetClamping() == RHI::ETextureClamping::Repeat },
-			{ "nearest", info.GetFiltration() == RHI::ETextureFiltration::Nearest } };
-		if (material && !images.contains(file))
+		catalog[id]["file"] = file;
+		if (material && !catalog[id]["levels"].IsDefined())
 		{
 			if (bytes.empty())
 			{
 				bytes = Read(output / file);
 			}
-			Levels(image, bytes);
+			Levels(catalog[id], bytes, info.ShouldGenerateMips(), RHI::IsSrgbFormat(info.GetFormat()));
 		}
-		return image;
 	}
 
-	void AssetPackage::Levels(const Json& texture, std::string_view bytes)
+	void AssetPackage::Levels(Node entry, std::string_view bytes, bool mips, bool srgb)
 	{
-		const std::string file = texture.at("file");
+		const auto file = entry["file"].Scalar();
 		const auto* data = reinterpret_cast<const uint8_t*>(bytes.data());
 		int width = 0, height = 0, channels = 0;
 		if (bytes.size() > INT_MAX || !stbi_info_from_memory(data, int(bytes.size()), &width, &height, &channels))
 		{
 			throw std::runtime_error("Cannot decode " + file);
 		}
-		auto& levels = images[file];
-		levels.push_back({ { "file", file }, { "width", width }, { "height", height } });
-		if (!streaming || !texture.at("mips").get<bool>() || std::max(width, height) <= 64)
+		entry["width"] = width;
+		entry["height"] = height;
+		auto levels = entry["levels"];
+		levels.push_back(file);
+		if (!streaming || !mips || std::max(width, height) <= 64)
 		{
 			return;
 		}
@@ -157,7 +154,7 @@ namespace Sailor::Packaging
 			TVector<uint8_t> next;
 			const int w = std::max(1, width / 2), h = std::max(1, height / 2);
 			next.Resize(size_t(w) * h * 4);
-			if (!TextureStreaming::ResizeMip(pixels.GetData(), width, height, next.GetData(), texture.at("srgb").get<bool>()))
+			if (!TextureStreaming::ResizeMip(pixels.GetData(), width, height, next.GetData(), srgb))
 			{
 				throw std::runtime_error("Cannot resize " + file);
 			}
@@ -172,7 +169,7 @@ namespace Sailor::Packaging
 				throw std::runtime_error("Cannot encode " + name);
 			}
 			Write(output / name, encoded);
-			levels.push_back({ { "file", name }, { "width", w }, { "height", h } });
+			levels.push_back(name);
 		}
 	}
 }

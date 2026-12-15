@@ -166,7 +166,7 @@ bool AssetRegistry::RegisterAssetInfoHandler(const TVector<std::string>& support
 			bAssigned = true;
 		}
 	}
-	if (bAssigned)
+	if (bAssigned || supportedExtensions.IsEmpty())
 	{
 		// Embedded textures and clips share a model's file extension. The sidecar
 		// identifies the actual handler on disk and in a packaged catalog.
@@ -198,6 +198,37 @@ IAssetInfoHandler* AssetRegistry::GetAssetInfoHandler(std::string_view extension
 {
 	const auto handler = m_assetInfoHandlers.Find(AssetRegistryInternal::Lowercase(std::string(extension)));
 	return handler != m_assetInfoHandlers.end() ? handler.Value() : App::GetSubmodule<DefaultAssetInfoHandler>();
+}
+
+// The package supplies the same metadata as a sidecar, regardless of the transport.
+IAssetInfoHandler* AssetRegistry::RegisterCatalogAsset(FileId id, const YAML::Node& entry, const AssetMountDescriptor& mount)
+{
+	using namespace Workspace;
+	const auto path = entry["path"].as<std::string>();
+	const auto relative = PathFromUtf8(path);
+	const auto metadata = entry["metadata"];
+	const auto handler = m_assetInfoTypes.Find(metadata["assetInfoType"].as<std::string>());
+	if (!id || m_loadedAssetInfo.ContainsKey(id) || handler == m_assetInfoTypes.end() ||
+		path.empty() || path.find_first_of(":\\") != std::string::npos || path.find('\0') != std::string::npos ||
+		relative.has_root_path() || !relative.has_filename() || relative.lexically_normal() != relative ||
+		*relative.begin() == ".." || relative == ".")
+	{
+		return nullptr;
+	}
+
+	auto* info = handler.Value()->CreateAssetInfo();
+	m_loadedAssetInfo.Add(id, info);
+	info->Deserialize(metadata);
+	if (info->GetFileId() != id)
+	{
+		return nullptr;
+	}
+	info->m_bWritable = false;
+	info->m_mountKind = mount.m_kind;
+	info->m_virtualAssetFilepath = path;
+	info->m_folder = PathToUtf8((mount.m_root / relative).remove_filename());
+	info->m_assetFilename = PathToUtf8(relative.filename());
+	return handler.Value();
 }
 
 ObjectPtr AssetRegistry::LoadAsset(const FileId& id, bool bImmediate)

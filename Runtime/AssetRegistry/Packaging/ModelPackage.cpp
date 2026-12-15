@@ -168,7 +168,7 @@ namespace Sailor::Packaging
 		Record(id, "clip", clip)["path"] = IncludeModel(clip, id, clip.path == deferred);
 	}
 
-	size_t AssetPackage::Geometry(const std::string& id, bool deferred)
+	const TVector<AssetPackage::Part>& AssetPackage::Geometry(const std::string& id, bool deferred)
 	{
 		if (geometries.ContainsKey(id))
 		{
@@ -183,14 +183,28 @@ namespace Sailor::Packaging
 		{
 			throw std::runtime_error("Invalid glTF geometry or LOD in " + asset.name);
 		}
-		Json parts = Json::array();
+		auto record = Record(id, "model", asset);
+		record["file"] = file;
+		// Local glTF material slots per source mesh. The factory can expose stable
+		// handles while the GLB is in flight, before any GPU resource exists.
+		auto slots = record["meshSlots"] = Node(YAML::NodeType::Sequence);
+		auto& parts = geometries[id];
 		bool skinned = false;
 		for (const auto& mesh : meshesInFile)
 		{
-			parts.push_back({ { "meshIndex", mesh.sourceMeshIndex }, { "slot", mesh.materialSlot }, { "skinned", mesh.skinned } });
+			if (mesh.sourceMeshIndex < 0)
+			{
+				throw std::runtime_error("Invalid source mesh in " + asset.name);
+			}
+			const size_t index = static_cast<size_t>(mesh.sourceMeshIndex);
+			while (slots.size() <= index)
+			{
+				slots.push_back(Node(YAML::NodeType::Sequence));
+			}
+			slots[index].push_back(mesh.materialSlot);
+			parts.Add({ mesh.sourceMeshIndex, mesh.materialSlot, mesh.skinned });
 			skinned |= mesh.skinned;
 		}
-		Record(id, "model", asset);
 		if (skinned)
 		{
 			for (const auto& animation : asset.metadata["animations"])
@@ -201,10 +215,7 @@ namespace Sailor::Packaging
 				}
 			}
 		}
-		const auto index = meshes.size();
-		meshes.push_back({ { "fileId", id }, { "file", file }, { "parts", std::move(parts) } });
-		geometries[id] = index;
-		return index;
+		return parts;
 	}
 
 	size_t AssetPackage::Model(const Node& request, bool deferred)
@@ -213,52 +224,39 @@ namespace Sailor::Packaging
 		const auto& source = Get(id, "Model");
 		const auto defaults = source.metadata["materials"];
 		const int selection = request["meshIndex"].as<int>(-1);
-		auto overrides = Json::array();
-		if (auto replacement = Id(request["material"]); !replacement.empty())
+		const auto replacement = Id(request["material"]);
+		const auto overrides = request["overrideMaterials"];
+		size_t first = SIZE_MAX;
+		for (const auto& part : Geometry(id, deferred))
 		{
-			overrides = Json(std::max(size_t(1), defaults.size()), replacement);
-		}
-		else
-		{
-			for (const auto& value : request["overrideMaterials"])
+			if (selection != -1 && selection != part.mesh)
 			{
-				auto material = Id(value);
-				overrides.push_back(material.empty() ? "NullFileId" : material);
-			}
-		}
-		const auto key = id + "/" + std::to_string(selection) + overrides.dump();
-		if (variants.ContainsKey(key))
-		{
-			return variants[key];
-		}
-		auto geometry = Geometry(id, deferred);
-		auto indices = Json::array();
-		bool matched = false;
-		for (const auto& part : meshes.at(geometry).at("parts"))
-		{
-			if (selection != -1 && selection != part.at("meshIndex"))
-			{
-				indices.push_back(-1);
 				continue;
 			}
-			auto slot = part.at("slot").get<size_t>();
-			auto material = slot < overrides.size() && overrides[slot] != "NullFileId" ?
-				overrides[slot].get<std::string>() : slot < defaults.size() ? Id(defaults[slot]) : std::string{};
+			auto material = replacement;
+			if (material.empty() && overrides && part.slot < overrides.size())
+			{
+				material = Id(overrides[part.slot]);
+			}
+			if (material.empty() && defaults && part.slot < defaults.size())
+			{
+				material = Id(defaults[part.slot]);
+			}
 			if (material.empty())
 			{
-				throw std::runtime_error("Missing material slot " + std::to_string(slot) + " in " + source.name);
+				throw std::runtime_error("Missing material slot " + std::to_string(part.slot) + " in " + source.name);
 			}
-			indices.push_back(Material(material, part.at("skinned").get<bool>()));
-			matched = true;
+			const auto binding = Material(material, part.skinned);
+			if (first == SIZE_MAX)
+			{
+				first = binding;
+			}
 		}
-		if (!matched)
+		if (first == SIZE_MAX)
 		{
 			throw std::runtime_error("Missing mesh in " + source.name);
 		}
-		auto index = models.size();
-		models.push_back({ { "geometry", geometry }, { "meshIndex", selection }, { "materials", indices }, { "overrides", overrides } });
-		variants[key] = index;
-		return index;
+		return first;
 	}
 
 	void AssetPackage::RuntimeModels()

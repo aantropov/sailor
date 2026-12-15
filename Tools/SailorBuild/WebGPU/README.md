@@ -140,15 +140,23 @@ resolves each source and reconciles its IDs. `World::Instantiate` creates
 independent gameplay objects and resolves references inside each hierarchy.
 Only the editor keeps authoring links on live objects.
 
-Asset references use `FileId` regardless of package order. `assets.yaml` stores the read-only catalog, graphics settings
-and streaming metadata. The registry creates typed metadata before loading
-prefabs. Components and game code use the usual asset factories. A normal
-unload request runs during garbage collection. The `Force` variant waits for
-outstanding work and reports failure while a consumer still holds the object.
+Asset references use `FileId` regardless of package order. The HTTP site
+is one loose content root. Its `assets.yaml` maps IDs to virtual paths,
+typed metadata and published resources such as GLBs and texture levels.
+The registry creates typed metadata before loading prefabs. Graphics
+settings come from the site's `ProjectSettings.yaml`. The startup world
+provides the title and the objects. Components and game code use the usual
+asset factories. A normal unload request runs during garbage collection.
+The `Force` variant waits for outstanding work and reports failure while
+a consumer still holds the object.
 
-The player uses `game.json` to locate models, material bindings, textures
-and source files. Each model has a single `<FileId>.glb` file with a
-32-digit hexadecimal name. Export copies self-contained GLBs byte for
+`files.json` maps virtual paths to HTTP payloads and inline file contents
+for the browser filesystem. The runtime reads sampler references from
+the material and renderer files. A model entry lists the local material
+slots of each source mesh. This lets the importer allocate stable mesh
+handles while the GLB downloads. The GLB supplies geometry and skinning,
+and the component supplies material overrides. Each model has a single
+`<FileId>.glb` file with a 32-digit hexadecimal name. Export copies self-contained GLBs byte for
 byte. For glTF sources with external buffers or images, it packs them
 into a self-contained GLB. The player mounts other binary resources
 as hash-named `*.data` files and places manifests and inline text at
@@ -234,7 +242,7 @@ webGPU:
   maxResolution: { width: 1920, height: 1080 }
 ```
 
-The exporter applies the override to each declared preset in `assets.yaml`.
+The exporter applies the override to each declared preset in the published `ProjectSettings.yaml`.
 It leaves the project file unchanged. Without this section the browser uses
 the same per-preset limits as the desktop player.
 

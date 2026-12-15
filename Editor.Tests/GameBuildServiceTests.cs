@@ -57,6 +57,9 @@ public sealed class GameBuildServiceTests : IDisposable
             Path.GetDirectoryName(Path.GetDirectoryName(invocation.FileName)) == invocation.WorkingDirectory);
         var prepare = runner.Invocations.Where(invocation => invocation.Arguments.Contains("--prepare-game-assets")).ToArray();
         Assert.Equal(2, prepare.Length);
+        Assert.DoesNotContain("--write-asset-catalog", prepare[0].Arguments);
+        Assert.Contains("--write-asset-catalog", prepare[1].Arguments);
+        Assert.Contains(runner.Invocations, call => call.Arguments.Contains("--validate-asset-catalog"));
         Assert.All(prepare, invocation => Assert.True(WorkspacePathPolicy.IsInsideRoot(invocation.WorkingDirectory, invocation.Arguments[^1])));
         Assert.DoesNotContain(prepare, invocation => invocation.Arguments.Contains(Workspace) || invocation.Arguments.Contains(Engine));
     }

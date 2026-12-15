@@ -244,10 +244,10 @@ namespace Sailor::Packaging
 		}
 		for (const auto& model : request["models"])
 		{
-			const auto index = Model(model);
-			for (const auto& part : meshes.at(models.at(index).at("geometry").get<size_t>()).at("parts"))
+			Model(model);
+			for (const auto& part : geometries[Id(model["model"])])
 			{
-				if (part.at("skinned").get<bool>())
+				if (part.skinned)
 				{
 					throw std::runtime_error("Skinned model in static chunk " + source.name);
 				}
@@ -260,21 +260,19 @@ namespace Sailor::Packaging
 
 	void AssetPackage::Landscape(const Node& request)
 	{
-		Node record;
-		record["owner"] = request["owner"];
-		record["material"] = Material(Id(request["material"]), false, static_cast<int>(layers.Num()));
+		Material(Id(request["material"]), false, static_cast<int>(layers.Num()));
 		layers.Add(request["layers"] ? request["layers"] : Node(YAML::NodeType::Sequence));
 		if (auto id = Id(request["vegetation"]); !id.empty())
 		{
-			record["vegetation"] = Include(Get(id, "LandscapeVegetation"));
+			AddSource(id, "LandscapeVegetation", "vegetation");
 		}
-		Node sources(YAML::NodeType::Sequence);
 		for (const auto& binding : request["bindings"])
 		{
-			sources.push_back(Id(binding["model"]).empty() ? UINT32_MAX : Model(binding));
+			if (!Id(binding["model"]).empty())
+			{
+				Model(binding);
+			}
 		}
-		record["sources"] = sources;
-		landscapes.push_back(record);
 	}
 
 	void AssetPackage::Publish(const WorldDependencies& dependencies, const Node& settings)
@@ -386,18 +384,13 @@ namespace Sailor::Packaging
 
 	void AssetPackage::Finish(const Node& request)
 	{
-		auto programsByMaterial = Json::array();
-		auto terrain = Json::array();
+		Json checks = Json::array();
 		for (size_t i = 0; i < materials.Num(); ++i)
 		{
-			programsByMaterial.push_back(Bind(materials[i], i));
-			if (materials[i].terrain >= 0)
-			{
-				terrain.push_back(i);
-			}
+			checks.push_back(Bind(materials[i], i));
 		}
 		Programs();
-		if (!sky.is_null())
+		if (sky)
 		{
 			for (auto name : { "StarsColor.yaml", "BSC5" })
 			{
@@ -405,15 +398,6 @@ namespace Sailor::Packaging
 			}
 		}
 
-		std::ofstream outputFile(output / "assets.yaml", std::ios::binary);
-		YAML::Emitter out(outputFile);
-		out << YAML::BeginMap << YAML::Key << "version" << YAML::Value << 1
-			<< YAML::Key << "assets" << YAML::Value << YAML::BeginMap;
-		for (const auto& pair : catalog)
-		{
-			out << YAML::Key << pair.m_first << YAML::Value << *pair.m_second;
-		}
-		out << YAML::EndMap << YAML::Key << "shaders" << YAML::Value << YAML::BeginMap;
 		for (const auto& pair : shaders)
 		{
 			auto metadata = YAML::Clone(*pair.m_second);
@@ -428,28 +412,31 @@ namespace Sailor::Packaging
 			{
 				metadata["defines"].push_back("DEPTH_ONLY");
 			}
-			out << YAML::Key << pair.m_first << YAML::Value << metadata;
+			files[pair.m_first] = { { "text", YAML::Dump(metadata) } };
 		}
-		out << YAML::EndMap << YAML::Key << "landscapes" << YAML::Value << landscapes
-			<< YAML::Key << "graphics" << YAML::Value << graphics << YAML::EndMap;
+
+		std::ofstream outputFile(output / "assets.yaml", std::ios::binary);
+		YAML::Emitter out(outputFile);
+		out << YAML::BeginMap << YAML::Key << "version" << YAML::Value << 1
+			<< YAML::Key << "assets" << YAML::Value << YAML::BeginMap;
+		for (const auto& pair : catalog)
+		{
+			out << YAML::Key << pair.m_first << YAML::Value << *pair.m_second;
+		}
+		out << YAML::EndMap << YAML::EndMap;
 		outputFile.close();
 		if (!outputFile || !out.good())
 		{
 			throw std::runtime_error("Cannot write asset catalog");
 		}
-		Json layout;
-		layout["name"] = Text(request, "name", "Sailor");
-		layout["objects"] = request["objects"].as<size_t>();
-		layout["meshes"] = std::move(meshes);
-		layout["models"] = std::move(models);
-		layout["materials"] = std::move(programsByMaterial);
-		layout["terrainMaterials"] = std::move(terrain);
-		layout["files"] = std::move(files);
-		layout["images"] = std::move(images);
-		layout["sky"] = std::move(sky);
-		layout["graphSamplers"] = std::move(samplers);
-		layout["sceneDepth"] = sceneDepth;
-		Write(output / "game.json", layout.dump());
+
+		Node settings;
+		settings["graphics"] = graphics;
+		Write(output / "ProjectSettings.yaml", YAML::Dump(settings));
+		Write(output / "files.json", files.dump());
+		// Validation inputs are discarded with the shader sources after compilation.
+		jobs["$validation"] = { { "objects", request["objects"].as<size_t>() },
+			{ "sceneDepth", sceneDepth }, { "materials", std::move(checks) } };
 		Write(output / "shader-sources.json", jobs.dump());
 	}
 }

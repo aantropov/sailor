@@ -110,8 +110,8 @@ internal sealed class WebGpuPreview : IDisposable
         "SailorWeb.mjs" => "text/javascript",
         _ when WebGpuBuild.PlayerFiles.Contains(name) => "text/javascript",
         "SailorWeb.wasm" => "application/wasm",
-        "game.json" or "shaders.json" => "application/json",
-        "scene.world" or "assets.yaml" or "ThirdPartyLicenses.txt" => "text/plain; charset=utf-8",
+        "files.json" or "shaders.json" => "application/json",
+        "scene.world" or "ProjectSettings.yaml" or "assets.yaml" or "ThirdPartyLicenses.txt" => "text/plain; charset=utf-8",
         "Clouds.bin" => "application/octet-stream",
         _ when name.Length > 33 && Guid.TryParseExact(name[..32], "N", out _) => name[32..] switch
         {

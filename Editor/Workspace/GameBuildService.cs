@@ -301,7 +301,7 @@ public sealed class GameBuildService(IWorkspaceProcessRunner runner)
             {
                 prepare.AddRange(["--world", startupScene]);
             }
-            prepare.AddRange(["--workspace", staging]);
+            prepare.AddRange(["--write-asset-catalog", "--workspace", staging]);
             await RunTarget(executable, prepare, staging);
             foreach (var cache in new[] { Path.Combine(staging, "Cache"), Path.Combine(staging, "Engine", "Cache") })
             {
@@ -356,6 +356,13 @@ public sealed class GameBuildService(IWorkspaceProcessRunner runner)
             }
             Report("Validating the packaged game module");
             await RunTarget(Path.Combine(staging, "bin", executableName), ["--validate-workspace-module", staging], staging);
+            Report("Validating mounted asset catalogs");
+            var validate = new List<string> { "--validate-asset-catalog", "--workspace", staging };
+            if (startupScene.Length > 0)
+            {
+                validate.AddRange(["--world", startupScene]);
+            }
+            await RunTarget(Path.Combine(staging, "bin", executableName), validate, staging);
             await WriteLauncher(staging, executableName, request.Platform, startupScene);
             return Publish(CreateRunInvocation(output, executableName, startupScene, capability.TargetRunner));
 

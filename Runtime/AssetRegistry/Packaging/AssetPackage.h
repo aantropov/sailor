@@ -32,8 +32,6 @@ namespace Sailor::Packaging
 	std::string Text(const Node& data, const char* key, const std::string& fallback = {});
 	bool Flag(const Node& data, const char* key, bool fallback = false);
 
-	// All indices below are local to the output layout. Source documents always
-	// retain their FileIds, even when several bindings share the same geometry.
 	class AssetPackage
 	{
 	public:
@@ -52,15 +50,21 @@ namespace Sailor::Packaging
 		void AddClip(const std::string& id, const Path& deferred = {});
 		std::string ModelFile(const Source& source, const std::string& id);
 		std::string IncludeModel(const Source& source, const std::string& id, bool deferred);
-		size_t Geometry(const std::string& id, bool deferred);
+		struct Part
+		{
+			int32_t mesh;
+			uint32_t slot;
+			bool skinned;
+		};
+		const TVector<Part>& Geometry(const std::string& id, bool deferred);
 		size_t Model(const Node& request, bool deferred = false);
 		void RuntimeModels();
 		void Landscape(const Node& request);
 		void Chunk(const Node& request);
 		void Target(const std::string& id);
 		void CpuTexture(const std::string& id, bool panorama = false);
-		Json Texture(const std::string& id, bool material = false);
-		void Levels(const Json& texture, std::string_view bytes);
+		void Texture(const std::string& id, bool material = false);
+		void Levels(Node entry, std::string_view bytes, bool mips, bool srgb);
 		void Profile(const Node& settings);
 
 		struct Binding
@@ -85,13 +89,14 @@ namespace Sailor::Packaging
 		TVector<std::string> runtimeModels;
 		TSet<std::string> nodes, generatedDepth, screens;
 		TSet<size_t> particles;
-		TMap<std::string, size_t> geometries, variants, bindings;
+		TMap<std::string, TVector<Part>> geometries;
+		TMap<std::string, size_t> bindings;
 		TMap<std::string, std::string> glbs, programs, textures;
 		TVector<Binding> materials;
 		TVector<Node> layers;
-		Node landscapes{ YAML::NodeType::Sequence }, graphics;
-		Json jobs = Json::object(), files = Json::object(), images = Json::object(), samplers = Json::object();
-		Json meshes = Json::array(), models = Json::array(), sky;
+		Node graphics;
+		Json jobs = Json::object(), files = Json::object();
+		bool sky = false;
 		bool probes = false, shadows = false, surface = false, sceneDepth = false;
 		bool sunShafts = false, dither = false, contact = false, streaming = false;
 	};

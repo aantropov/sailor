@@ -161,6 +161,8 @@ namespace Sailor
 		}
 
 		SAILOR_API bool ScanContentFolder();
+		SAILOR_API bool SaveCatalog(std::string& diagnostic) const;
+		SAILOR_API bool LoadCatalog(const TVector<FileSystem::ArchiveMountPtr>& archives, std::string& diagnostic);
 		SAILOR_API bool UpdateAsset(const FileId& fileId, bool bReimport = false);
 		SAILOR_API bool UpdateAsset(const FileId& fileId,
 			TVector<AssetInfoPtr>& outAffectedAssets, bool bReimport = false);
@@ -253,6 +255,7 @@ namespace Sailor
 
 		SAILOR_API AssetInfoPtr GetAssetInfoPtr_Internal(FileId uid) const;
 		SAILOR_API AssetInfoPtr GetAssetInfoPtr_Internal(std::string_view assetFilepath) const;
+		IAssetInfoHandler* RegisterCatalogAsset(FileId id, const YAML::Node& entry, const AssetMountDescriptor& mount);
 		bool ScanContentFolderLazy();
 		bool BeginScanProcessing(const TVector<FileId>& changedAssets);
 		void FinishScanProcessing();

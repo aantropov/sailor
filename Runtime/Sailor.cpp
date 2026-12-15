@@ -280,7 +280,7 @@ namespace
 	bool ReloadAssetsOnEngineMainThread()
 	{
 		auto* assetRegistry = App::GetSubmodule<AssetRegistry>();
-		if (!assetRegistry)
+		if (!assetRegistry || assetRegistry->GetWorkspaceContext().IsPackaged())
 		{
 			return false;
 		}
@@ -429,6 +429,15 @@ AppArgs ParseCommandLineArgs(const char** args, int32_t num)
 		{
 			params.m_bForceNullAudioDevice = true;
 		}
+		else if (arg == "--write-asset-catalog")
+		{
+			params.m_bWriteAssetCatalog = true;
+		}
+		else if (arg == "--validate-asset-catalog")
+		{
+			params.m_bValidateAssetCatalog = true;
+			params.m_bRunConsole = false;
+		}
 		else if (arg == "--prepare-game-assets")
 		{
 			params.m_bPrepareGameAssets = true;
@@ -436,7 +445,7 @@ AppArgs ParseCommandLineArgs(const char** args, int32_t num)
 		}
 	}
 
-	if (params.m_bPrepareGameAssets && !hasWorld)
+	if ((params.m_bPrepareGameAssets || params.m_bValidateAssetCatalog) && !hasWorld)
 	{
 		params.m_world.clear();
 	}
@@ -528,11 +537,11 @@ EAppInitializationResult App::Initialize(const char** commandLineArgs, int32_t n
 		s_pInstance->s_workspace += "/";
 	}
 
-	if (params.m_bPrepareGameAssets)
+	if (params.m_bPrepareGameAssets || params.m_bValidateAssetCatalog)
 	{
-		if (s_pInstance->m_workspaceContext.IsPackaged())
+		if (params.m_bPrepareGameAssets == s_pInstance->m_workspaceContext.IsPackaged())
 		{
-			SAILOR_LOG_ERROR("Game asset preparation requires an unpackaged content copy.");
+			SAILOR_LOG_ERROR("Preparation requires an unpackaged copy and catalog validation requires a game package.");
 			SetExitCode(1);
 			return EAppInitializationResult::Failed;
 		}
@@ -540,10 +549,18 @@ EAppInitializationResult App::Initialize(const char** commandLineArgs, int32_t n
 		scheduler->Initialize();
 		auto* assetRegistry = InitializeAssetImporters(true);
 		std::string diagnostic;
-		const bool bScanned = assetRegistry->ValidateContentForPackaging(diagnostic) && assetRegistry->ScanContentFolder();
-		WaitForAssetTasks();
-		bool bPrepared = assetRegistry->CompleteScanProcessing() && assetRegistry->ValidateContentForPackaging(diagnostic);
-		if (bScanned && bPrepared && !params.m_world.empty())
+		bool bPrepared = false;
+		if (params.m_bValidateAssetCatalog)
+		{
+			bPrepared = assetRegistry->LoadCatalog(s_pInstance->m_packageContentMounts, diagnostic);
+		}
+		else
+		{
+			const bool scanned = assetRegistry->ValidateContentForPackaging(diagnostic) && assetRegistry->ScanContentFolder();
+			WaitForAssetTasks();
+			bPrepared = scanned && assetRegistry->CompleteScanProcessing() && assetRegistry->ValidateContentForPackaging(diagnostic);
+		}
+		if (bPrepared && !params.m_world.empty())
 		{
 			// Load reflected game types without starting the renderer or instantiating the scene.
 			s_pInstance->m_pWorkspaceModuleManager = TUniquePtr<Workspace::WorkspaceModuleManager>::Make();
@@ -560,12 +577,16 @@ EAppInitializationResult App::Initialize(const char** commandLineArgs, int32_t n
 				bPrepared = ValidateWorldAssets(*assetRegistry, params.m_world, diagnostic);
 			}
 		}
+		if (bPrepared && params.m_bPrepareGameAssets && params.m_bWriteAssetCatalog)
+		{
+			bPrepared = assetRegistry->SaveCatalog(diagnostic);
+		}
 		if (!diagnostic.empty())
 		{
 			SAILOR_LOG_ERROR("%s", diagnostic.c_str());
 		}
-		SetExitCode(bScanned && bPrepared ? 0 : 1);
-		return bScanned && bPrepared ? EAppInitializationResult::Completed : EAppInitializationResult::Failed;
+		SetExitCode(bPrepared ? 0 : 1);
+		return bPrepared ? EAppInitializationResult::Completed : EAppInitializationResult::Failed;
 	}
 
 	g_graphicsSettingsState = Settings::LoadGraphicsSettings(
@@ -689,7 +710,19 @@ EAppInitializationResult App::Initialize(const char** commandLineArgs, int32_t n
 
 	auto* assetRegistry = InitializeAssetImporters(false);
 
-	assetRegistry->ScanContentFolder();
+	if (s_pInstance->m_workspaceContext.IsPackaged() && !params.m_bIsEditor)
+	{
+		if (!assetRegistry->LoadCatalog(s_pInstance->m_packageContentMounts, packageDiagnostic))
+		{
+			SAILOR_LOG_ERROR("%s", packageDiagnostic.c_str());
+			SetExitCode(1);
+			return EAppInitializationResult::Failed;
+		}
+	}
+	else
+	{
+		assetRegistry->ScanContentFolder();
+	}
 
 	if (params.m_bRunPathTracer)
 	{

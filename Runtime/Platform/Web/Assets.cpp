@@ -47,41 +47,24 @@ void AssetRegistry::Source::LoadPackage(const YAML::Node& package, const Memory:
 {
 	m_allocator = allocator;
 	auto* registry = App::GetSubmodule<AssetRegistry>();
+	const AssetMountDescriptor mount{ registry->GetWorkspaceContext().GetContent(), EAssetMountKind::Workspace, 100, false };
 	for (const auto& entry : package)
 	{
 		const auto id = entry.first.as<FileId>();
 		const auto& data = entry.second;
 		const auto type = data["type"].as<std::string>();
 		const auto path = data["path"].as<std::string>();
-		const auto relative = Workspace::PathFromUtf8(path);
-		if (!id || registry->m_loadedAssetInfo.ContainsKey(id) || relative.empty() || relative.is_absolute() ||
-			relative.lexically_normal() != relative || *relative.begin() == "..")
+		auto* handler = registry->RegisterCatalogAsset(id, data, mount);
+		if (!handler || (!handler->GetFactory() && type != "vegetation"))
 		{
 			throw std::runtime_error("Invalid asset catalog entry " + path);
 		}
-		const auto metadata = data["metadata"];
-		const auto handler = registry->m_assetInfoTypes.Find(metadata["assetInfoType"].as<std::string>());
-		if (handler == registry->m_assetInfoTypes.end() || !handler.Value()->GetFactory())
-		{
-			throw std::runtime_error("Unregistered asset type for " + path);
-		}
-		auto* info = handler.Value()->CreateAssetInfo();
-		registry->m_loadedAssetInfo.Add(id, info);
-		info->Deserialize(metadata);
-		if (info->GetFileId() != id)
-		{
-			throw std::runtime_error("Mismatched asset ID for " + path);
-		}
-		info->m_bWritable = false;
-		info->m_virtualAssetFilepath = path;
-		info->m_folder = "/Content/" + path.substr(0, path.find_last_of('/') + 1);
-		info->m_assetFilename = path.substr(path.find_last_of('/') + 1);
 		// An embedded animation is a secondary asset and must not shadow the model.
 		if ((type != "clip" && type != "texture") || !registry->m_fileIds.ContainsKey(path))
 		{
 			registry->m_fileIds[path] = id;
 		}
-		m_entries.Add(id, Entry{ handler.Value()->GetFactory(), data, {} });
+		m_entries.Add(id, Entry{ handler->GetFactory(), data, {} });
 		m_hasAudio |= type == "audio";
 		if (type == "renderer")
 		{
@@ -229,36 +212,36 @@ size_t TextureImporter::GetTextureIndex(FileId uid)
 	return AssetRegistry::Source::Get().m_entries.Find(uid, entry) ? entry->sampler : 0u;
 }
 
-void AssetRegistry::Source::LoadMaterials(const nlohmann::json& entries, const nlohmann::json& catalog)
+void AssetRegistry::Source::LoadMaterials()
 {
 	using namespace RHI;
 	auto& package = Package::Get();
 	auto& driver = Renderer::GetDriver();
+	const auto& entries = package.m_materialSources;
 	for (const auto& entry : entries)
 	{
-		const auto shader = ShaderCompiler::Source::Get().GetProgram(StringHash::Runtime(entry.at("program").get_ref<const std::string&>()));
-		const auto& id = entry.at("fileId").get_ref<const std::string&>();
-		const auto source = id.empty() ? TSharedPtr<MaterialAsset>{} :
-			App::GetSubmodule<MaterialImporter>()->LoadMaterialAsset(FileId(id));
-		if (!id.empty() && !source)
+		const auto shader = ShaderCompiler::Source::Get().GetProgram(entry.program);
+		const auto id = entry.id;
+		const auto source = id ? App::GetSubmodule<MaterialImporter>()->LoadMaterialAsset(id) : TSharedPtr<MaterialAsset>{};
+		if (id && !source)
 		{
-			throw std::runtime_error("Missing material " + id);
+			throw std::runtime_error("Missing material " + id.ToString());
 		}
 		const auto state = source ? source->GetRenderState() : RenderState(true, true, 0, false,
 			ECullMode::Back, EBlendMode::None, EFillMode::Fill, RenderQueue::Opaque);
-		auto description = entry.at("skinned").get<bool>() ? driver->GetOrAddVertexDescription<VertexP3N3T3B3UV2C4I4W4>() :
+		auto description = entry.skinned ? driver->GetOrAddVertexDescription<VertexP3N3T3B3UV2C4I4W4>() :
 			driver->GetOrAddVertexDescription<VertexP3N3T3B3UV2C4>();
 		const auto index = static_cast<uint32_t>(package.m_materials.Num());
 		Package::Material material;
 		material.bindingOwner = index;
 		RHIShaderBindingSetPtr shared;
-		if (!id.empty())
+		if (id)
 		{
 			// Only the vertex input may differ. Terrain layers can override textures for the same FileId.
-			for (auto previous : package.m_materialsById[FileId(id)])
+			for (auto previous : package.m_materialsById[id])
 			{
 				const auto& candidate = package.m_materials[previous];
-				if (candidate.bindingOwner != previous || entries.at(previous).at("textures") != entry.at("textures") ||
+				if (candidate.bindingOwner != previous || entries[previous].layers != entry.layers ||
 					candidate.metadata.m_shader->GetFileId() != shader->GetFileId())
 				{
 					continue;
@@ -307,14 +290,31 @@ void AssetRegistry::Source::LoadMaterials(const nlohmann::json& entries, const n
 					}
 				}
 			};
-			const auto& textures = entry.at("textures");
-			// The importer also loads samplers referenced by a material but optimized
-			// out of this program. They need a slot before a chunk can become ready.
+			TMap<std::string, FileId> textures;
+			if (source)
+			{
+				for (const auto& pair : source->GetSamplers())
+				{
+					if (*pair.m_second)
+					{
+						textures[pair.m_first.substr(pair.m_first.rfind('.') + 1)] = *pair.m_second;
+					}
+				}
+			}
+			for (size_t i = 0; i < entry.layers.Num(); ++i)
+			{
+				if (entry.layers[i])
+				{
+					textures["layer" + std::to_string(i) + "Sampler"] = entry.layers[i];
+				}
+			}
+			// Optimized-out samplers also need a slot before a chunk can become ready.
 			for (const auto& texture : textures)
 			{
-				if (!texture.at("target").get<bool>())
+				const auto uid = *texture.m_second;
+				if (m_entries[uid].data["type"].Scalar() != "target")
 				{
-					package.RegisterImage(texture, catalog, false);
+					package.RegisterImage(uid, false);
 				}
 			}
 			auto* importer = App::GetSubmodule<TextureImporter>();
@@ -324,10 +324,10 @@ void AssetRegistry::Source::LoadMaterials(const nlohmann::json& entries, const n
 				{
 					TexturePtr target;
 					uint32_t slot = 0;
-					if (auto found = textures.find(field.m_name.ToString()); found != textures.end())
+					if (auto found = textures.Find(field.m_name.ToString()); found != textures.end())
 					{
-						const FileId uid(found->at("fileId").get_ref<const std::string&>());
-						if (found->at("target").get<bool>())
+						const auto uid = found.Value();
+						if (m_entries[uid].data["type"].Scalar() == "target")
 						{
 							target = App::GetSubmodule<AssetRegistry>()->LoadAssetFromFile<Texture>(uid);
 							if (!target || !target->GetRHI())
@@ -351,16 +351,16 @@ void AssetRegistry::Source::LoadMaterials(const nlohmann::json& entries, const n
 				apply(source->GetUniformsFloat());
 				apply(source->GetUniformsVec4());
 			}
-			for (const auto& [name, image] : textures.items())
+			for (const auto& pair : textures)
 			{
-				const auto slot = importer->GetTextureIndex(FileId(image.at("fileId").get_ref<const std::string&>()));
-				uniforms.SetSampler(StringHash::Runtime(name), static_cast<uint32_t>(slot));
+				const auto slot = importer->GetTextureIndex(*pair.m_second);
+				uniforms.SetSampler(StringHash::Runtime(pair.m_first), static_cast<uint32_t>(slot));
 			}
 			uniforms.Upload();
 			bindings->RecalculateCompatibility();
 		}
 		package.m_materials.Add(std::move(material));
-		if (!id.empty())
+		if (id)
 		{
 			const FileId uid(id);
 			package.m_materialsById[uid].Add(index);
@@ -514,26 +514,24 @@ Tasks::TaskPtr<ModelPtr> ModelImporter::LoadModel(FileId uid, ModelPtr& out)
 {
 	auto& source = AssetRegistry::Source::Get();
 	auto& package = Package::Get();
-	auto task = source.Load(uid, out, this, [&](const YAML::Node&, const auto& allocator)
+	auto task = source.Load(uid, out, this, [&](const YAML::Node& record, const auto& allocator)
 	{
-		const uint32_t* index = nullptr;
-		if (!package.m_geometryById.Find(uid, index))
-		{
-			throw std::runtime_error("Missing geometry for " + uid.ToString());
-		}
 		auto model = ModelPtr::Make(allocator, uid);
-		// Publish stable mesh handles before the asynchronous GLB and GPU upload.
-		for (const auto& part : package.m_geometry[*index].parts)
+		const auto slots = record["meshSlots"];
+		model->m_sourceMeshes.Resize(slots.size());
+		for (size_t i = 0; i < slots.size(); ++i)
 		{
-			if (part.meshIndex >= model->m_sourceMeshes.Num())
+			for (const auto& slot : slots[i])
 			{
-				model->m_sourceMeshes.Resize(part.meshIndex + 1);
+				auto mesh = RHI::RHIMeshPtr::Make();
+				mesh->m_materialIndex = slot.as<uint32_t>();
+				model->m_sourceMeshes[i].m_renderMeshIndices.Add(static_cast<uint32_t>(model->m_meshes.Num()));
+				model->m_meshes.Add(std::move(mesh));
 			}
-			const auto i = static_cast<uint32_t>(model->m_meshes.Num());
-			model->m_sourceMeshes[part.meshIndex].m_renderMeshIndices.Add(i);
-			auto mesh = RHI::RHIMeshPtr::Make();
-			mesh->m_materialIndex = part.slot;
-			model->m_meshes.Add(std::move(mesh));
+		}
+		if (model->m_meshes.IsEmpty())
+		{
+			throw std::runtime_error("Missing model layout for " + uid.ToString());
 		}
 		model->Flush();
 		return model;

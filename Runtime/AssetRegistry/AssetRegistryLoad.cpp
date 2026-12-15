@@ -131,6 +131,10 @@ const FileId& AssetRegistry::LoadFile(std::string_view requestedPath)
 	}
 
 	auto physicalId = m_source->m_physicalFileIds.Find(PathKey(location.m_physicalPath));
+	if (m_workspaceContext.IsPackaged())
+	{
+		return physicalId != m_source->m_physicalFileIds.end() ? physicalId.Value() : FileId::Invalid;
+	}
 	if (physicalId != m_source->m_physicalFileIds.end())
 	{
 		AssetInfoPtr loadedInfo = GetAssetInfoPtr_Internal(physicalId.Value());

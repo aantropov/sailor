@@ -27,7 +27,7 @@ if (!builder._SailorPrepareAssets())
 {
     throw new Error("The engine could not prepare the game assets.");
 }
-if (JSON.parse(readFileSync(join(output, "game.json"))).sky)
+if (JSON.parse(readFileSync(join(output, "shader-sources.json"))).sky)
 {
     copyFileSync(join(build, "Clouds.bin"), join(output, "Clouds.bin"));
 }

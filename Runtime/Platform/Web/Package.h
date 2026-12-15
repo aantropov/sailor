@@ -20,8 +20,10 @@ namespace Sailor::Web
 	{
 	public:
 		static Package& Get();
-		void Prepare(Json manifest);
-		uint32_t GetModelCount() const { return m_sourceCount; }
+		void Prepare();
+		static constexpr uint32_t TerrainBase = 0x20000000u;
+		uint32_t TerrainMaterial(FileId id, const TVector<FileId>& layers);
+		uint32_t VegetationModel(FileId id, int32_t mesh, FileId material);
 		void Load(const uint8_t* noise, size_t noiseLength);
 		void BindSamplers(const FileId& id, RHIFrameGraph& graph);
 		void Publish(const Frame& frame);
@@ -78,17 +80,19 @@ namespace Sailor::Web
 			uint64_t revision = 0;
 			uint32_t bindingOwner = 0;
 		};
-		struct Part
+		struct MaterialSource
 		{
-			uint32_t meshIndex, slot;
+			FileId id;
+			StringHash program;
 			bool skinned;
+			TVector<FileId> layers;
 		};
 		enum class MeshState { Unloaded, Pending, Resident, Failed };
 		struct Geometry
 		{
 			FileId fileId;
 			std::string file;
-			TVector<Part> parts;
+			TVector<bool> skinned;
 			TVector<uint32_t> variants;
 			uint32_t used = 0;
 			MeshState state = MeshState::Unloaded;
@@ -107,7 +111,7 @@ namespace Sailor::Web
 			uint32_t revision = 0;
 		};
 
-		uint32_t FindModel(FileId id, int32_t mesh, const TVector<MaterialPtr>& materials) const;
+		uint32_t FindModel(FileId id, int32_t mesh, const TVector<MaterialPtr>& materials);
 		bool RequestGeometry(uint32_t index, bool retry = false);
 		void ReleaseGeometry(FileId id);
 		void Bind(Model& model, const TerrainMesh* terrain = nullptr);
@@ -117,7 +121,7 @@ namespace Sailor::Web
 		void BindSampler(Material& material, const ShaderLayoutBinding& field, uint32_t slot, TexturePtr target);
 		void RefreshMaterial(uint32_t index, const Sailor::Material& source);
 
-		uint32_t RegisterImage(const Json& info, const Json& catalog, bool pinned);
+		uint32_t RegisterImage(FileId id, bool pinned, bool dither = false);
 		void Fetch(uint32_t image, uint32_t level);
 		void LoadClouds(const uint8_t* noise, size_t length);
 
@@ -129,7 +133,8 @@ namespace Sailor::Web
 			ModelPtr retained;
 		};
 		TVector<Instance> m_active;
-		Json m_manifest;
+		TVector<MaterialSource> m_materialSources;
+		TVector<Model> m_terrainModels;
 		TMap<FileId, uint32_t> m_geometryById;
 		TVector<Geometry> m_geometry;
 		TVector<Model> m_models;
@@ -140,7 +145,6 @@ namespace Sailor::Web
 		TMap<FileId, TVector<TPair<StringHash, uint32_t>>> m_samplers;
 		RHITexturePtr m_clouds[2];
 		uint32_t m_sky = UINT32_MAX;
-		uint32_t m_sourceCount = 0;
 		uint32_t m_frame = 1;
 		uint32_t m_pending = 0;
 		uint64_t m_imageBytes = 0;
