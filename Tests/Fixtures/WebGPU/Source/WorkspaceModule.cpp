@@ -5,6 +5,9 @@
 #include "AssetRegistry/Texture/TextureImporter.h"
 #include "Settings/GraphicsSettings.h"
 #include "RHI/Mesh.h"
+#include "RHI/Material.h"
+#include "RHI/Renderer.h"
+#include "RHI/VertexDescription.h"
 #include "Components/AudioSourceComponent.h"
 #include "Components/CameraComponent.h"
 #include "Components/Component.h"
@@ -298,10 +301,19 @@ namespace WebProbe
 			const bool editing = GetWorld()->GetInput().IsKeyDown('U');
 			if (editing != m_editing)
 			{
+				auto& driver = RHI::Renderer::GetDriver();
+				const auto base = material->GetOrAddRHI(driver->GetOrAddVertexDescription<RHI::VertexP3N3T3B3UV2C4>());
+				const auto other = material->GetOrAddRHI(driver->GetOrAddVertexDescription<RHI::VertexP3N3T3B3UV2C4I4W4>());
+				const auto previous = material->GetShaderBindings();
+				if (!base || !other || base == other || base->GetBindings() != previous || other->GetBindings() != previous)
+				{
+					throw std::runtime_error("Different vertex layouts must share material bindings");
+				}
 				m_editing = editing;
 				material->SetUniform("material.tint"_h, editing ? glm::vec4(0, 0, 1, 1) : glm::vec4(1, 0, 0, 1));
 				material->UpdateRHIResourceAndUniforms();
-				if (!material->IsReady() || material->IsDirty())
+				if (!material->IsReady() || material->IsDirty() || previous == material->GetShaderBindings() ||
+					base->GetBindings() != material->GetShaderBindings() || other->GetBindings() != material->GetShaderBindings())
 				{
 					throw std::runtime_error("Runtime material edit was not published");
 				}

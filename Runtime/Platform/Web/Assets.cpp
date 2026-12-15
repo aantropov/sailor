@@ -13,6 +13,9 @@
 #include "Math/Math.h"
 #include "RHI/Material.h"
 #include "RHI/Renderer.h"
+#include "RHI/RenderQueue.h"
+#include "RHI/Shader.h"
+#include "RHI/CommandList.h"
 #include "RHI/RenderTarget.h"
 #include "RHI/VertexDescription.h"
 #include <glm/gtc/packing.hpp>
@@ -226,47 +229,186 @@ size_t TextureImporter::GetTextureIndex(FileId uid)
 	return AssetRegistry::Source::Get().m_entries.Find(uid, entry) ? entry->sampler : 0u;
 }
 
+void AssetRegistry::Source::LoadMaterials(const nlohmann::json& entries, const nlohmann::json& catalog)
+{
+	using namespace RHI;
+	auto& package = Package::Get();
+	auto& driver = Renderer::GetDriver();
+	for (const auto& entry : entries)
+	{
+		const auto shader = ShaderCompiler::Source::Get().GetProgram(StringHash::Runtime(entry.at("program").get_ref<const std::string&>()));
+		const auto& id = entry.at("fileId").get_ref<const std::string&>();
+		const auto source = id.empty() ? TSharedPtr<MaterialAsset>{} :
+			App::GetSubmodule<MaterialImporter>()->LoadMaterialAsset(FileId(id));
+		if (!id.empty() && !source)
+		{
+			throw std::runtime_error("Missing material " + id);
+		}
+		const auto state = source ? source->GetRenderState() : RenderState(true, true, 0, false,
+			ECullMode::Back, EBlendMode::None, EFillMode::Fill, RenderQueue::Opaque);
+		auto description = entry.at("skinned").get<bool>() ? driver->GetOrAddVertexDescription<VertexP3N3T3B3UV2C4I4W4>() :
+			driver->GetOrAddVertexDescription<VertexP3N3T3B3UV2C4>();
+		const auto index = static_cast<uint32_t>(package.m_materials.Num());
+		Package::Material material;
+		material.bindingOwner = index;
+		RHIShaderBindingSetPtr shared;
+		if (!id.empty())
+		{
+			// Only the vertex input may differ. Terrain layers can override textures for the same FileId.
+			for (auto previous : package.m_materialsById[FileId(id)])
+			{
+				const auto& candidate = package.m_materials[previous];
+				if (candidate.bindingOwner != previous || entries.at(previous).at("textures") != entry.at("textures") ||
+					candidate.metadata.m_shader->GetFileId() != shader->GetFileId())
+				{
+					continue;
+				}
+				auto layout = driver->CreateShaderBindings();
+				driver->FillShadersLayout(layout, { shader->GetVertexShaderRHI(), shader->GetFragmentShaderRHI() }, 3);
+				const auto& fields = layout->GetLayoutBindings();
+				auto bindings = candidate.rhi->GetBindings();
+				const auto& other = bindings->GetLayoutBindings();
+				if (fields.Num() == other.Num() && std::equal(fields.begin(), fields.end(), other.begin(),
+					[](const auto& lhs, const auto& rhs) { return lhs == rhs && lhs.m_textureType == rhs.m_textureType; }))
+				{
+					material.bindingOwner = previous;
+					shared = bindings;
+					material.metadata = candidate.metadata;
+					material.metadata.m_shader = shader;
+					break;
+				}
+			}
+		}
+		material.rhi = Material::CreateRHI(description, state, shader, shared);
+		if (!shared)
+		{
+			auto bindings = material.rhi->GetBindings();
+			const auto layout = bindings->GetLayoutBindings();
+			const auto defaults = App::GetSubmodule<ShaderCompiler>()->LoadShaderAsset(shader->GetFileId());
+			auto& metadata = material.metadata;
+			metadata.m_renderQueueTag = state.GetTag();
+			metadata.m_shader = shader;
+			// WebGPU resolves the shadow permutation through its source material.
+			metadata.m_bRequiresCustomDepthShader = true;
+			MaterialUniforms uniforms(bindings);
+			auto apply = [&](const auto& values)
+			{
+				for (const auto& value : values)
+				{
+					const auto name = StringHash::Runtime(value.m_first);
+					uniforms.Set(name, *value.m_second);
+					if (name == "material.baseColorFactor"_h || name == "material.albedo"_h)
+					{
+						metadata.m_baseColorFactor = glm::vec4(*value.m_second);
+					}
+					if (name == "material.alphaCutoff"_h)
+					{
+						metadata.m_alphaCutoff = glm::vec4(*value.m_second).x;
+					}
+				}
+			};
+			const auto& textures = entry.at("textures");
+			// The importer also loads samplers referenced by a material but optimized
+			// out of this program. They need a slot before a chunk can become ready.
+			for (const auto& texture : textures)
+			{
+				if (!texture.at("target").get<bool>())
+				{
+					package.RegisterImage(texture, catalog, false);
+				}
+			}
+			auto* importer = App::GetSubmodule<TextureImporter>();
+			for (const auto& field : layout)
+			{
+				if (field.m_type == EShaderBindingType::CombinedImageSampler)
+				{
+					TexturePtr target;
+					uint32_t slot = 0;
+					if (auto found = textures.find(field.m_name.ToString()); found != textures.end())
+					{
+						const FileId uid(found->at("fileId").get_ref<const std::string&>());
+						if (found->at("target").get<bool>())
+						{
+							target = App::GetSubmodule<AssetRegistry>()->LoadAssetFromFile<Texture>(uid);
+							if (!target || !target->GetRHI())
+							{
+								throw std::runtime_error("Missing render texture " + uid.ToString());
+							}
+						}
+						slot = static_cast<uint32_t>(importer->GetTextureIndex(uid));
+					}
+					package.BindSampler(material, field, slot, std::move(target));
+				}
+				else if (field.m_type == EShaderBindingType::StorageBuffer || field.m_type == EShaderBindingType::UniformBuffer)
+				{
+					driver->AddBufferToShaderBindings(bindings, field.m_name, field.m_paddedSize, field.m_binding, field.m_type);
+				}
+			}
+			apply(defaults->GetDefaultUniformsFloat());
+			apply(defaults->GetDefaultUniformsVec4());
+			if (source)
+			{
+				apply(source->GetUniformsFloat());
+				apply(source->GetUniformsVec4());
+			}
+			for (const auto& [name, image] : textures.items())
+			{
+				const auto slot = importer->GetTextureIndex(FileId(image.at("fileId").get_ref<const std::string&>()));
+				uniforms.SetSampler(StringHash::Runtime(name), static_cast<uint32_t>(slot));
+			}
+			uniforms.Upload();
+			bindings->RecalculateCompatibility();
+		}
+		package.m_materials.Add(std::move(material));
+		if (!id.empty())
+		{
+			const FileId uid(id);
+			package.m_materialsById[uid].Add(index);
+			if (auto loaded = App::GetSubmodule<MaterialImporter>()->GetLoadedMaterial(uid))
+			{
+				loaded->UpdateRHIResource();
+			}
+		}
+	}
+}
+
 // Prefabs can own a material before the device exists. Register each cooked
 // permutation on that same object, including after an unload and a later reload.
-void Material::UpdateRHIResource()
+bool MaterialImporter::PrepareBindings(Material& source)
 {
 	auto& package = Package::Get();
 	const TVector<uint32_t>* indices = nullptr;
-	if (!package.m_materialsById.Find(GetFileId(), indices))
+	if (!package.m_materialsById.Find(source.GetFileId(), indices))
 	{
-		return;
+		return false;
 	}
 	for (auto index : *indices)
 	{
 		auto& variant = package.m_materials[index];
 		const auto& material = variant.rhi;
 		const auto bits = material->GetVertexDescription()->GetVertexAttributeBits();
-		if (!m_rhiMaterials.ContainsKey(bits))
+		if (!source.m_rhiMaterials.ContainsKey(bits))
 		{
-			m_rhiMaterials.Insert(bits, material);
+			source.m_rhiMaterials.Insert(bits, material);
 			variant.revision = 0;
 		}
-		if (!m_commonShaderBindings)
+		if (!source.m_commonShaderBindings)
 		{
-			m_shader = material->GetSourceShader();
-			m_renderState = material->GetRenderState();
-			m_commonShaderBindings = material->GetBindings();
-			AdvanceContentRevision();
-			AdvanceRenderMetadataRevision();
-			m_bIsInitialized.store(true, std::memory_order_release);
+			source.m_shader = material->GetSourceShader();
+			source.m_renderState = material->GetRenderState();
+			source.m_commonShaderBindings = material->GetBindings();
+			source.AdvanceContentRevision();
+			source.AdvanceRenderMetadataRevision();
 		}
 	}
+	return source.m_commonShaderBindings.IsValid();
 }
 
-void Material::CommitUniforms()
+bool MaterialImporter::BeginUniformUpdate(Material& source, RHI::RHICommandListPtr&)
 {
 	auto& package = Package::Get();
-	if (!m_commonShaderBindings)
-	{
-		return;
-	}
 	// Keep the published material intact until every replacement has its first mip.
-	for (const auto& sampler : m_samplers)
+	for (const auto& sampler : source.m_samplers)
 	{
 		if (sampler.m_second && !sampler.m_second->IsReady())
 		{
@@ -275,33 +417,53 @@ void Material::CommitUniforms()
 			{
 				throw std::runtime_error("Missing packaged sampler " + sampler.m_first.ToString());
 			}
-			package.m_images[slot - 1].waiting.AddUnique(App::GetSubmodule<MaterialImporter>()->GetLoadedMaterial(GetFileId()));
+			package.m_images[slot - 1].waiting.AddUnique(App::GetSubmodule<MaterialImporter>()->GetLoadedMaterial(source.GetFileId()));
 			package.RequestImage(slot);
-			m_bIsDirty = true;
-			return;
+			return false;
 		}
 	}
-	UpdateUniforms({});
-	m_bIsDirty = false;
+	return true;
 }
 
-void Material::UpdateUniforms(RHI::RHICommandListPtr cmdList)
+void MaterialImporter::SubmitUniformUpdate(Material& source, RHI::RHICommandListPtr commands)
 {
 	auto& package = Package::Get();
-	// Different shader permutations can share vertex attributes but have distinct layouts.
-	for (auto index : package.m_materialsById[GetFileId()])
+	const auto& indices = package.m_materialsById[source.GetFileId()];
+	// Additional vertex formats requested at runtime are only in the material cache.
+	const auto previous = package.m_materials[indices[0]].rhi->GetBindings();
+	for (const auto& entry : source.m_rhiMaterials)
 	{
-		MaterialUniforms uniforms(package.m_materials[index].rhi->GetBindings());
-		uniforms.Set(*this);
-		uniforms.Upload(cmdList);
-		package.RefreshMaterial(index, *this);
+		auto material = entry.m_second;
+		if (material && material->GetBindings() == previous)
+		{
+			material->StageBindings(source.m_commonShaderBindings);
+			material->TryPublishPendingBindings();
+		}
 	}
-}
-
-RHI::RHIMaterialPtr Material::GetOrAddRHI(RHI::RHIVertexDescriptionPtr description)
-{
-	const RHI::RHIMaterialPtr* rhi = nullptr;
-	return description && m_rhiMaterials.Find(description->GetVertexAttributeBits(), rhi) ? *rhi : nullptr;
+	for (auto index : indices)
+	{
+		auto& variant = package.m_materials[index];
+		auto bindings = source.m_commonShaderBindings;
+		if (variant.bindingOwner != index)
+		{
+			// The owner precedes all aliases in package order.
+			bindings = package.m_materials[variant.bindingOwner].rhi->GetBindings();
+		}
+		else if (index != indices[0])
+		{
+			bindings = RHI::Renderer::GetDriver()->CloneMaterialShaderBindings(variant.rhi->GetBindings());
+			MaterialUniforms uniforms(bindings);
+			uniforms.Set(source);
+			uniforms.Upload(commands);
+		}
+		if (variant.rhi->GetBindings() != bindings)
+		{
+			variant.rhi->StageBindings(bindings);
+			variant.rhi->TryPublishPendingBindings();
+		}
+		package.RefreshMaterial(index, source);
+	}
+	source.m_bIsDirty = false;
 }
 
 Tasks::ITaskPtr Material::OnHotReload() { return Object::OnHotReload(); }

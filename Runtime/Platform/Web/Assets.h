@@ -31,6 +31,7 @@ namespace Sailor
 	struct AssetRegistry::Source
 	{
 		static Source& Get() { return *App::GetSubmodule<AssetRegistry>()->m_source; }
+		void LoadMaterials(const nlohmann::json& entries, const nlohmann::json& catalog);
 		void LoadPackage(const YAML::Node& package, const Memory::ObjectAllocatorPtr& allocator);
 		TextureStreaming::Controller* InitializeTextures();
 		uint32_t RegisterSampler(FileId uid, const RHI::RHITexturePtr& texture);

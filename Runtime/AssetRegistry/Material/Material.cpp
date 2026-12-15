@@ -6,6 +6,8 @@
 #include "RHI/Renderer.h"
 #include "RHI/Shader.h"
 #include "RHI/Texture.h"
+#include "RHI/VertexDescription.h"
+#include "RHI/CommandList.h"
 
 using namespace Sailor;
 
@@ -263,6 +265,108 @@ void Material::SetUniform(StringHash name, glm::vec4 value)
 		m_renderMetadata.m_baseColorFactor = ResolveBaseColorFactor(*this);
 		if (currentBaseColorAlpha != m_renderMetadata.m_baseColorFactor.a) AdvanceRenderMetadataRevision();
 	}
+}
+
+RHI::RHIMaterialPtr Material::CreateRHI(RHI::RHIVertexDescriptionPtr description, const RHI::RenderState& state,
+	const ShaderSetPtr& shader, const RHI::RHIShaderBindingSetPtr& bindings)
+{
+	auto& driver = RHI::Renderer::GetDriver();
+	constexpr auto topology = RHI::EPrimitiveTopology::TriangleList;
+	return bindings ? driver->CreateMaterial(description, topology, state, shader, bindings) :
+		driver->CreateMaterial(description, topology, state, shader);
+}
+
+RHI::RHIMaterialPtr Material::GetOrAddRHI(RHI::RHIVertexDescriptionPtr vertexDescription)
+{
+	SAILOR_PROFILE_FUNCTION();
+
+	if (!vertexDescription || !m_shader)
+	{
+		return {};
+	}
+	SAILOR_PROFILE_BLOCK("Achieve exclusive access to rhi"_h);
+	const auto attributes = vertexDescription->GetVertexAttributeBits();
+	RHI::RHIMaterialPtr& material = m_rhiMaterials.At_Lock(attributes);
+	SAILOR_PROFILE_END_BLOCK("Achieve exclusive access to rhi"_h);
+
+	if (!material)
+	{
+		SAILOR_PROFILE_SCOPE("Create RHI material for resource");
+
+		material = CreateRHI(vertexDescription, m_renderState, m_shader, m_commonShaderBindings);
+		if (material && !m_commonShaderBindings)
+		{
+			m_commonShaderBindings = material->GetBindings();
+			m_commonShaderBindings->RecalculateCompatibility();
+		}
+	}
+
+	auto result = material;
+	m_rhiMaterials.Unlock(attributes);
+	return result;
+}
+
+void Material::UpdateRHIResource()
+{
+	SAILOR_PROFILE_FUNCTION();
+	if (!MaterialImporter::PrepareBindings(*this))
+	{
+		m_bIsDirty = true;
+		return;
+	}
+
+	{
+		SAILOR_PROFILE_SCOPE("Update shader bindings");
+		auto prepare = [this](const auto& uniforms)
+		{
+			for (const auto& uniform : uniforms)
+			{
+				StringHash binding, variable;
+				RHI::RHIShaderBindingSet::ParseParameter(uniform.m_first, binding, variable);
+				if (m_commonShaderBindings->HasParameter(binding, variable))
+				{
+					m_commonShaderBindings->GetOrAddShaderBinding(binding);
+				}
+			}
+		};
+		prepare(m_uniformsVec4);
+		prepare(m_uniformsFloat);
+	}
+
+	m_commonShaderBindings->RecalculateCompatibility();
+	m_bIsDirty = false;
+	m_bIsInitialized.store(true, std::memory_order_release);
+}
+
+void Material::UpdateUniforms(RHI::RHICommandListPtr cmdList)
+{
+	if (m_commonShaderBindings)
+	{
+		MaterialUniforms uniforms(m_commonShaderBindings);
+		uniforms.Set(*this);
+		uniforms.Upload(cmdList);
+	}
+}
+
+void Material::CommitUniforms()
+{
+	if (!m_commonShaderBindings)
+	{
+		return;
+	}
+	auto nextBindings = RHI::Renderer::GetDriver()->CloneMaterialShaderBindings(
+		m_commonShaderBindings);
+	RHI::RHICommandListPtr commands;
+	if (!nextBindings || !MaterialImporter::BeginUniformUpdate(*this, commands))
+	{
+		m_bIsDirty = true;
+		return;
+	}
+	m_commonShaderBindings = std::move(nextBindings);
+	m_bGpuInitializationFailed.store(false, std::memory_order_release);
+
+	UpdateUniforms(commands);
+	MaterialImporter::SubmitUniformUpdate(*this, commands);
 }
 
 void Material::UpdateRHIResourceAndUniforms()

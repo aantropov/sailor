@@ -1,3 +1,4 @@
+#include "RHI/Material.h"
 #include "Platform/Web/Package.h"
 #include "Platform/Web/Assets.h"
 #include "AssetRegistry/Material/MaterialImporter.h"
@@ -117,7 +118,7 @@ bool Package::ReleaseImage(uint32_t slot, bool force)
 	auto& driver = Renderer::GetDriver();
 	for (const auto& user : image.users)
 	{
-		driver->UpdateShaderBinding(user.m_first, user.m_second, driver->GetDefaultTexture());
+		driver->UpdateShaderBinding(user.m_first->GetBindings(), user.m_second, driver->GetDefaultTexture());
 	}
 	if (m_streaming && !force && !image.direct)
 	{
@@ -220,7 +221,7 @@ void Package::ImageReady(uint32_t id, uint32_t width, uint32_t height)
 	}
 	for (const auto& user : image.users)
 	{
-		driver->UpdateShaderBinding(user.m_first, user.m_second, image.texture);
+		driver->UpdateShaderBinding(user.m_first->GetBindings(), user.m_second, image.texture);
 	}
 	auto waiting = std::move(image.waiting);
 	for (auto& material : waiting)

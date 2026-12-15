@@ -5,7 +5,6 @@
 #include "AssetRegistry/Shader/ShaderCompiler.h"
 #include "Platform/Web/Assets.h"
 #include "AssetRegistry/Material/MaterialImporter.h"
-#include "AssetRegistry/Material/MaterialUniforms.h"
 #include "ECS/StaticMeshRendererECS.h"
 #include "ECS/AnimationECS.h"
 #include "ECS/TransformECS.h"
@@ -42,7 +41,7 @@ void Package::BindSampler(Material& material, const ShaderLayoutBinding& field, 
 		{
 			texture = image.texture;
 		}
-		image.users.Add({ bindings, field.m_name });
+		image.users.Add({ material.rhi, field.m_name });
 		material.metadata.m_textureSamplers.Add(slot);
 	}
 	else if (target)
@@ -55,112 +54,6 @@ void Package::BindSampler(Material& material, const ShaderLayoutBinding& field, 
 		material.metadata.m_baseColorSampler = slot;
 	}
 	driver->AddSamplerToShaderBindings(bindings, field.m_name, texture, field.m_binding);
-}
-
-void Package::LoadMaterial(const Json& entry, const Json& catalog)
-{
-	auto& driver = Renderer::GetDriver();
-	const auto shader = ShaderCompiler::Source::Get().GetProgram(StringHash::Runtime(Text(entry, "program")));
-	const auto& id = Text(entry, "fileId");
-	const auto source = id.empty() ? TSharedPtr<MaterialAsset>{} :
-		App::GetSubmodule<MaterialImporter>()->LoadMaterialAsset(FileId(id));
-	if (!id.empty() && !source)
-	{
-		throw std::runtime_error("Missing material " + id);
-	}
-	const auto state = source ? source->GetRenderState() : RenderState(true, true, 0, false,
-		ECullMode::Back, EBlendMode::None, EFillMode::Fill, RenderQueue::Opaque);
-	auto description = entry.at("skinned").get<bool>() ? driver->GetOrAddVertexDescription<VertexP3N3T3B3UV2C4I4W4>() :
-		driver->GetOrAddVertexDescription<VertexP3N3T3B3UV2C4>();
-	Material material;
-	material.rhi = driver->CreateMaterial(description, EPrimitiveTopology::TriangleList, state, shader);
-	auto bindings = material.rhi->GetBindings();
-	const auto layout = bindings->GetLayoutBindings();
-	const auto defaults = App::GetSubmodule<ShaderCompiler>()->LoadShaderAsset(shader->GetFileId());
-	auto& metadata = material.metadata;
-	metadata.m_renderQueueTag = state.GetTag();
-	metadata.m_shader = shader;
-	// WebGPU resolves the shadow permutation through its source material.
-	metadata.m_bRequiresCustomDepthShader = true;
-	MaterialUniforms uniforms(bindings);
-	auto apply = [&](const auto& values)
-	{
-		for (const auto& value : values)
-		{
-			const auto name = StringHash::Runtime(value.m_first);
-			uniforms.Set(name, *value.m_second);
-			if (name == "material.baseColorFactor"_h || name == "material.albedo"_h)
-			{
-				metadata.m_baseColorFactor = glm::vec4(*value.m_second);
-			}
-			if (name == "material.alphaCutoff"_h)
-			{
-				metadata.m_alphaCutoff = glm::vec4(*value.m_second).x;
-			}
-		}
-	};
-	const auto& textures = entry.at("textures");
-	// The importer also loads samplers referenced by a material but optimized
-	// out of this program. They need a slot before a chunk can become ready.
-	for (const auto& texture : textures)
-	{
-		if (!texture.at("target").get<bool>())
-		{
-			RegisterImage(texture, catalog, false);
-		}
-	}
-	auto* importer = App::GetSubmodule<TextureImporter>();
-	for (const auto& field : layout)
-	{
-		if (field.m_type == EShaderBindingType::CombinedImageSampler)
-		{
-			TexturePtr target;
-			uint32_t slot = 0;
-			if (auto found = textures.find(field.m_name.ToString()); found != textures.end())
-			{
-				const FileId uid(Text(*found, "fileId"));
-				if (found->at("target").get<bool>())
-				{
-					target = App::GetSubmodule<AssetRegistry>()->LoadAssetFromFile<Texture>(uid);
-					if (!target || !target->GetRHI())
-					{
-						throw std::runtime_error("Missing render texture " + uid.ToString());
-					}
-				}
-				slot = static_cast<uint32_t>(importer->GetTextureIndex(uid));
-			}
-			BindSampler(material, field, slot, std::move(target));
-		}
-		else if (field.m_type == EShaderBindingType::StorageBuffer || field.m_type == EShaderBindingType::UniformBuffer)
-		{
-			driver->AddBufferToShaderBindings(bindings, field.m_name, field.m_paddedSize, field.m_binding, field.m_type);
-		}
-	}
-	apply(defaults->GetDefaultUniformsFloat());
-	apply(defaults->GetDefaultUniformsVec4());
-	if (source)
-	{
-		apply(source->GetUniformsFloat());
-		apply(source->GetUniformsVec4());
-	}
-	for (const auto& [name, image] : textures.items())
-	{
-		const auto slot = importer->GetTextureIndex(FileId(Text(image, "fileId")));
-		uniforms.SetSampler(StringHash::Runtime(name), static_cast<uint32_t>(slot));
-	}
-	uniforms.Upload();
-	bindings->RecalculateCompatibility();
-	const auto index = static_cast<uint32_t>(m_materials.Num());
-	m_materials.Add(std::move(material));
-	if (!id.empty())
-	{
-		const FileId uid(id);
-		m_materialsById[uid].Add(index);
-		if (auto loaded = App::GetSubmodule<MaterialImporter>()->GetLoadedMaterial(uid))
-		{
-			loaded->UpdateRHIResource();
-		}
-	}
 }
 
 void Package::RefreshMaterial(uint32_t index, const Sailor::Material& source)
@@ -178,7 +71,7 @@ void Package::RefreshMaterial(uint32_t index, const Sailor::Material& source)
 	auto bindings = material.rhi->GetBindings();
 	for (const auto slot : previous)
 	{
-		m_images[slot - 1].users.RemoveAll([&](const auto& user) { return user.m_first == bindings; });
+		m_images[slot - 1].users.RemoveAll([&](const auto& user) { return user.m_first == material.rhi; });
 	}
 	material.targets.Clear(false);
 	auto* importer = App::GetSubmodule<TextureImporter>();
@@ -469,10 +362,7 @@ void Package::Load(const uint8_t* noise, size_t noiseLength)
 		m_sky = RegisterImage(manifest.at("sky"), catalog, true);
 		LoadClouds(noise, noiseLength);
 	}
-	for (const auto& entry : manifest.at("materials"))
-	{
-		LoadMaterial(entry, catalog);
-	}
+	AssetRegistry::Source::Get().LoadMaterials(manifest.at("materials"), catalog);
 	m_files.Clear();
 	for (uint32_t i = 0; i < m_geometry.Num(); ++i)
 	{
