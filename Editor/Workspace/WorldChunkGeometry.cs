@@ -294,54 +294,73 @@ internal static class WorldChunkGeometry
         }
     }
 
+    // Weld once for both HLODs. UV, normal and colour seams remain distinct.
     internal static Surface Merge(string material, IReadOnlyList<Surface> parts, Vector3 origin)
     {
-        var vertices = new Vertex[parts.Sum(part => part.Vertices.Length)];
+        var vertices = new List<Vertex>();
+        var lookup = new Dictionary<Vertex, uint>();
         var indices = new uint[parts.Sum(part => part.Indices.Length)];
-        int vertexOffset = 0, indexOffset = 0;
+        int offset = 0;
         foreach (var part in parts)
         {
-            for (int i = 0; i < part.Vertices.Length; i++)
+            var remap = new uint[part.Vertices.Length];
+            foreach (uint index in part.Indices)
             {
-                vertices[vertexOffset + i] = part.Vertices[i] with { Position = part.Vertices[i].Position - origin };
+                ref uint mapped = ref remap[index];
+                if (mapped == 0)
+                {
+                    var source = part.Vertices[index];
+                    var vertex = source with { Position = source.Position - origin };
+                    ref uint slot = ref CollectionsMarshal.GetValueRefOrAddDefault(lookup, vertex, out bool exists);
+                    if (!exists)
+                    {
+                        vertices.Add(vertex);
+                        slot = (uint)vertices.Count;
+                    }
+                    mapped = slot;
+                }
+                indices[offset++] = mapped - 1;
             }
-            for (int i = 0; i < part.Indices.Length; i++)
-            {
-                indices[indexOffset + i] = part.Indices[i] + (uint)vertexOffset;
-            }
-            vertexOffset += part.Vertices.Length;
-            indexOffset += part.Indices.Length;
         }
-        return new(material, vertices, indices);
+        return new(material, vertices.ToArray(), indices);
     }
 
     internal static Surface Reduce(Surface surface, float ratio, float error,
         Func<uint[], Vertex[], int, float, uint[]> simplify)
     {
-        var vertices = new List<Vertex>();
-        var lookup = new Dictionary<Vertex, uint>();
-        uint Map(Vertex vertex)
-        {
-            if (!lookup.TryGetValue(vertex, out uint value))
-            {
-                value = (uint)vertices.Count;
-                lookup.Add(vertex, value);
-                vertices.Add(vertex);
-            }
-            return value;
-        }
-
-        var welded = surface.Indices.Select(index => Map(surface.Vertices[index])).ToArray();
-        var output = simplify(welded, vertices.ToArray(), Math.Max(3, (int)(welded.Length * ratio) / 3 * 3), error);
-        if (output.Length < 3 || output.Length > welded.Length || output.Length % 3 != 0)
+        int target = Math.Max(3, (int)(surface.Indices.Length * ratio) / 3 * 3);
+        var output = simplify(surface.Indices, surface.Vertices, target, error);
+        if (output.Length < 3 || output.Length > surface.Indices.Length || output.Length % 3 != 0)
         {
             throw new InvalidDataException("Mesh simplifier returned invalid triangles.");
         }
-        var unique = vertices.ToArray();
-        vertices.Clear();
-        lookup.Clear();
-        var indices = output.Select(index => Map(unique[index])).ToArray();
-        return surface with { Vertices = vertices.ToArray(), Indices = indices };
+
+        // Compact by index in first-use order without modifying either input to the next tier.
+        var remap = new uint[surface.Vertices.Length];
+        var indices = new uint[output.Length];
+        uint count = 0;
+        for (int i = 0; i < output.Length; i++)
+        {
+            uint index = output[i];
+            if (index >= remap.Length)
+            {
+                throw new InvalidDataException("Mesh simplifier returned an invalid vertex index.");
+            }
+            if (remap[index] == 0)
+            {
+                remap[index] = ++count;
+            }
+            indices[i] = remap[index] - 1;
+        }
+        var vertices = new Vertex[count];
+        for (int i = 0; i < remap.Length; i++)
+        {
+            if (remap[i] != 0)
+            {
+                vertices[remap[i] - 1] = surface.Vertices[i];
+            }
+        }
+        return surface with { Vertices = vertices, Indices = indices };
     }
 
     internal static void WriteGlb(string path, IReadOnlyList<Surface> geometry)
