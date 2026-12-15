@@ -34,6 +34,8 @@ namespace Sailor
 			const std::string& virtualPath) = 0;
 	};
 
+	struct AssetSourceIndex;
+
 	class AssetRegistry final : public TSubmodule<AssetRegistry>
 	{
 	public:
@@ -89,6 +91,7 @@ namespace Sailor
 			Tasks::Scheduler* scheduler);
 		SAILOR_API virtual ~AssetRegistry() override;
 		const Workspace::WorkspaceContext& GetWorkspaceContext() const { return m_workspaceContext; }
+		SAILOR_API static bool BuildPackageIndex(const TVector<AssetMountDescriptor>& mounts, AssetSourceIndex& index, std::string& diagnostic);
 		SAILOR_API bool ValidateContentForPackaging(std::string& diagnostic) const;
 
 		template<typename TBinaryType, typename TFilepath>
@@ -161,6 +164,8 @@ namespace Sailor
 		}
 
 		SAILOR_API bool ScanContentFolder();
+		SAILOR_API bool SaveCatalog(std::string& diagnostic) const;
+		SAILOR_API bool LoadCatalog(const TVector<FileSystem::ArchiveMountPtr>& archives, std::string& diagnostic);
 		SAILOR_API bool UpdateAsset(const FileId& fileId, bool bReimport = false);
 		SAILOR_API bool UpdateAsset(const FileId& fileId,
 			TVector<AssetInfoPtr>& outAffectedAssets, bool bReimport = false);
@@ -253,6 +258,7 @@ namespace Sailor
 
 		SAILOR_API AssetInfoPtr GetAssetInfoPtr_Internal(FileId uid) const;
 		SAILOR_API AssetInfoPtr GetAssetInfoPtr_Internal(std::string_view assetFilepath) const;
+		IAssetInfoHandler* RegisterCatalogAsset(FileId id, const YAML::Node& entry, const AssetMountDescriptor& mount);
 		bool ScanContentFolderLazy();
 		bool BeginScanProcessing(const TVector<FileId>& changedAssets);
 		void FinishScanProcessing();

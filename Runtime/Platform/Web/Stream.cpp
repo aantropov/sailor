@@ -1,3 +1,4 @@
+#include "RHI/Material.h"
 #include "Platform/Web/Package.h"
 #include "Platform/Web/Assets.h"
 #include "AssetRegistry/Material/MaterialImporter.h"
@@ -27,16 +28,24 @@ namespace
 	}
 }
 
-uint32_t Package::RegisterImage(const Json& info, const Json& catalog, bool pinned)
+uint32_t Package::RegisterImage(FileId uid, bool pinned, bool dither)
 {
+	const auto& record = AssetRegistry::Source::Get().m_entries[uid].data;
+	const auto* info = App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr<TextureAssetInfoPtr>(uid);
+	if (!info || !record["file"])
+	{
+		throw std::runtime_error("Missing texture " + uid.ToString());
+	}
 	Image image;
-	image.key = { info.at("file"), info.at("srgb"), info.at("mips"), info.at("repeat"), info.at("nearest") };
+	image.key = { record["file"].Scalar(), !dither && IsSrgbFormat(info->GetFormat()),
+		!dither && info->ShouldGenerateMips(), info->GetClamping() == ETextureClamping::Repeat,
+		info->GetFiltration() == ETextureFiltration::Nearest };
 	const uint32_t* existing = nullptr;
 	if (m_files.Find(image.key, existing))
 	{
 		return *existing;
 	}
-	image.fileId = FileId(info.at("fileId").get_ref<const std::string&>());
+	image.fileId = uid;
 	const auto& file = image.key.file;
 	image.pinned = pinned;
 	if (pinned)
@@ -45,18 +54,20 @@ uint32_t Package::RegisterImage(const Json& info, const Json& catalog, bool pinn
 	}
 	else
 	{
-		const auto& levels = catalog.at(file);
-		if (levels.empty() || levels.size() > std::size(image.state.m_measuredBytes))
+		const auto levels = record["levels"];
+		if (!levels.IsSequence() || !levels.size() || levels.size() > std::size(image.state.m_measuredBytes))
 		{
 			throw std::runtime_error("Invalid texture levels for " + file);
 		}
-		image.state.m_width = levels.front().at("width");
-		image.state.m_height = levels.front().at("height");
+		uint32_t w = record["width"].as<uint32_t>(), h = record["height"].as<uint32_t>();
+		image.state.m_width = w;
+		image.state.m_height = h;
 		for (const auto& level : levels)
 		{
-			const uint32_t w = level.at("width"), h = level.at("height");
 			image.state.m_measuredBytes[image.levels.Num()] = ImageBytes(w, h, image.key.mips);
-			image.levels.Add(level.at("file").get<std::string>());
+			image.levels.Add(level.Scalar());
+			w = (std::max)(1u, w / 2);
+			h = (std::max)(1u, h / 2);
 		}
 	}
 	auto& source = AssetRegistry::Source::Get();
@@ -117,7 +128,7 @@ bool Package::ReleaseImage(uint32_t slot, bool force)
 	auto& driver = Renderer::GetDriver();
 	for (const auto& user : image.users)
 	{
-		driver->UpdateShaderBinding(user.m_first, user.m_second, driver->GetDefaultTexture());
+		driver->UpdateShaderBinding(user.m_first->GetBindings(), user.m_second, driver->GetDefaultTexture());
 	}
 	if (m_streaming && !force && !image.direct)
 	{
@@ -220,7 +231,7 @@ void Package::ImageReady(uint32_t id, uint32_t width, uint32_t height)
 	}
 	for (const auto& user : image.users)
 	{
-		driver->UpdateShaderBinding(user.m_first, user.m_second, image.texture);
+		driver->UpdateShaderBinding(user.m_first->GetBindings(), user.m_second, image.texture);
 	}
 	auto waiting = std::move(image.waiting);
 	for (auto& material : waiting)

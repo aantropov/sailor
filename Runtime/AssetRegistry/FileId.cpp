@@ -17,12 +17,12 @@ const FileId FileId::Invalid = FileId();
 
 namespace
 {
-	std::string CanonicalizeFileId(std::string_view value)
+	std::string TryCanonicalizeGuid(std::string_view value)
 	{
 		const bool bHasBraces = value.size() == 38 &&
 			value.front() == '{' && value.back() == '}';
 		if (!bHasBraces && value.size() != 36)
-			return std::string(value);
+			return {};
 
 		const size_t offset = bHasBraces ? 1 : 0;
 		std::string canonical;
@@ -33,13 +33,13 @@ namespace
 			if (index == 8 || index == 13 || index == 18 || index == 23)
 			{
 				if (character != '-')
-					return std::string(value);
+					return {};
 				canonical.push_back(character);
 				continue;
 			}
 
 			if (!std::isxdigit(static_cast<unsigned char>(character)))
-				return std::string(value);
+				return {};
 
 			canonical.push_back(static_cast<char>(
 				std::toupper(static_cast<unsigned char>(character))));
@@ -54,6 +54,32 @@ FileId::FileId(std::string_view value)
 	Assign(value);
 }
 
+FileId FileId::FromReference(const YAML::Node& reference)
+{
+	if (!reference || reference.IsNull())
+	{
+		return {};
+	}
+	if (reference.IsMap())
+	{
+		return reference["fileId"].as<FileId>(Invalid);
+	}
+	// A scalar asset reference must be a GUID. Never resolve arbitrary text
+	// (in particular malformed object references) through the asset registry.
+	if (reference.IsScalar() && (reference.Scalar().empty() || reference.Scalar() == "NullFileId"))
+	{
+		return {};
+	}
+	const auto guid = TryCanonicalizeGuid(reference.Scalar());
+	if (guid.empty())
+	{
+		throw YAML::BadConversion(reference.Mark());
+	}
+	FileId id;
+	id.m_fileId = StringHash::Runtime(guid);
+	return id;
+}
+
 YAML::Node FileId::Serialize() const
 {
 	YAML::Node outData;
@@ -63,6 +89,11 @@ YAML::Node FileId::Serialize() const
 
 void FileId::Deserialize(const YAML::Node& inData)
 {
+	if (inData.IsMap() && inData["fileId"].IsScalar())
+	{
+		Assign(inData["fileId"].Scalar());
+		return;
+	}
 	if (!inData.IsScalar())
 	{
 		*this = FileId{};
@@ -73,7 +104,8 @@ void FileId::Deserialize(const YAML::Node& inData)
 
 void FileId::Assign(std::string_view value)
 {
-	m_fileId = StringHash::Runtime(CanonicalizeFileId(value));
+	const auto guid = TryCanonicalizeGuid(value);
+	m_fileId = StringHash::Runtime(guid.empty() ? value : std::string_view(guid));
 }
 
 const std::string& FileId::ToString() const

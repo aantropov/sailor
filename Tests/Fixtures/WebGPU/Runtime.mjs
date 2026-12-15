@@ -38,10 +38,10 @@ test("Content is mounted by virtual path before game startup, without a packed b
     const game = wasm();
     let running = 0, peak = 0;
     game.FS = { mkdirTree() {}, writeFile(path, bytes) { files.set(path, [...bytes]); } };
-    game._SailorStartPackage = (world, length, width, height, catalog, size, address, bytes) => {
-        const manifest = JSON.parse(new TextDecoder().decode(game.HEAPU8.subarray(address, address + bytes)));
-        assert.deepEqual(manifest, { models: [] });
-        assert.equal(files.size, 10);
+    game._SailorStartPackage = (...args) => {
+        assert.equal(args.length, 6);
+        assert.equal(files.size, 11);
+        assert.deepEqual(files.get("/ProjectSettings.yaml"), [1, 2]);
         assert.deepEqual(files.get("/Content/house.mat"), [...new TextEncoder().encode(content["house.mat"].text)]);
         assert.deepEqual(files.get("/Content/StreamingAssets/таблица.txt"), [1, 2]);
         return 3;
@@ -50,26 +50,26 @@ test("Content is mounted by virtual path before game startup, without a packed b
     content["StreamingAssets/таблица.txt"] = file;
     content["house.mat"] = { text: "name: Кућа\n" };
     const read = async id => {
-        assert.equal(id, file);
+        assert.ok(id === file || id === "ProjectSettings.yaml");
         peak = Math.max(peak, ++running);
         await setImmediate();
         --running;
         return data;
     };
-    assert.equal(await startGame(game, data, data, { files: content, models: [] }, read, 10, 10), 3);
+    assert.equal(await startGame(game, data, data, content, read, 10, 10), 3);
     assert.ok(peak > 1 && peak <= 6);
     for (const bad of ["../escape", "/Content/bad", "a/./b", "C:/bad", "a\\b", "a//b", "x\0y"])
     {
         for (const entry of [file, { text: "test" }])
         {
-            await assert.rejects(startGame(game, data, data, { files: { [bad]: entry } }, assert.fail), /Invalid content entry/);
+            await assert.rejects(startGame(game, data, data, { [bad]: entry }, assert.fail), /Invalid content entry/);
         }
     }
     for (const entry of ["../x.data", { text: 3 }, null, [file]])
     {
-        await assert.rejects(startGame(game, data, data, { files: { valid: entry } }, assert.fail), /Invalid content entry/);
+        await assert.rejects(startGame(game, data, data, { valid: entry }, assert.fail), /Invalid content entry/);
     }
-    await assert.rejects(startGame(game, data, data, { files: { valid: file } }, async () => { throw new Error("missing file"); }), /missing file/);
+    await assert.rejects(startGame(game, data, data, { valid: file }, async () => { throw new Error("missing file"); }), /missing file/);
 });
 
 const road = "0123456789abcdef0123456789abcdef.glb";
@@ -183,8 +183,8 @@ test("The model importer reuses a GLB mounted for animation", async () => {
     const { game, requests, completed } = transport();
     game._SailorStartPackage = () => 1;
     const bytes = Uint8Array.of(7, 8);
-    await startGame(game, bytes, bytes, { files: { "character.glb": road } }, async file => {
-        assert.equal(file, road);
+    await startGame(game, bytes, bytes, { "character.glb": road }, async file => {
+        assert.ok(file === road || file === "ProjectSettings.yaml");
         return bytes;
     }, 1, 1);
     game.requestModel(1, road);
@@ -196,7 +196,10 @@ test("An inactive character mounts its clips only while the GLB is resident", as
     const { game, requests, completed, files, mounted } = transport();
     game._SailorStartPackage = () => 1;
     const bytes = Uint8Array.of(7, 8);
-    await startGame(game, bytes, bytes, { files: { "actor.glb": { model: road } } }, assert.fail, 1, 1);
+    await startGame(game, bytes, bytes, { "actor.glb": { model: road } }, async file => {
+        assert.equal(file, "ProjectSettings.yaml");
+        return bytes;
+    }, 1, 1);
     assert.equal(requests.length, 0);
     assert.ok(!mounted.has("/Cache/" + road));
     game.requestModel(2, road);

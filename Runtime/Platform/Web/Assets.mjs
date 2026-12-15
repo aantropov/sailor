@@ -22,8 +22,7 @@ export function withBytes(game, bytes, receive) {
 }
 
 // Node validation and the player mount identical, read-only content before BeginPlay.
-export async function startGame(game, scene, catalog, manifest, read, width, height) {
-    const { files, ...layout } = manifest;
+export async function startGame(game, scene, catalog, files, read, width, height) {
     if (!game._SailorStartPackage || !game.FS || !files)
     {
         throw new Error("Rebuild the WebAssembly runtime for the asset catalog.");
@@ -63,11 +62,10 @@ export async function startGame(game, scene, catalog, manifest, read, width, hei
         }
     }
     await Promise.all(Array.from({ length: Math.min(6, entries.length) }, mount));
-    const resources = new TextEncoder().encode(JSON.stringify(layout));
+    game.FS.writeFile("/ProjectSettings.yaml", new Uint8Array(await read("ProjectSettings.yaml")), { canOwn: true });
     return withBytes(game, scene, (world, length) =>
         withBytes(game, catalog, (index, size) =>
-            withBytes(game, resources, (data, bytes) =>
-                game._SailorStartPackage(world, length, width, height, index, size, data, bytes))));
+            game._SailorStartPackage(world, length, width, height, index, size)));
 }
 
 export function assets(game, load, fail, limit) {

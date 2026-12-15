@@ -38,7 +38,11 @@ function publish(name, expectedError) {
     const log = result.stdout + result.stderr;
     assert.equal(result.status, expectedError ? 1 : 0, log.slice(-2000));
     assert.ok(!readdirSync(root).some(name => name.startsWith(".sailor-build-")));
-    assert.ok(!existsSync(join(output, "shader-sources.json")));
+    for (const artifact of ["SailorAssetBuilder.mjs", "SailorAssetBuilder.wasm", "shader-sources.json",
+        "inputs.json", "prefabs.yaml", "requests.yaml", "game.json"])
+    {
+        assert.ok(!existsSync(join(output, artifact)), "Build-only artifact in site " + artifact);
+    }
     if (expectedError)
     {
         assert.match(log, expectedError);
@@ -127,12 +131,11 @@ function publishCamera(scene, original) {
     publish("partial-resolution-limit", /maxResolution/);
     low({ textureStreamingBudgetMiB: 32 });
     const output = publish("camera");
-    const { graphics, models, meshes } = JSON.parse(readFileSync(join(output, "game.json")));
-    assert.equal(meshes.length, 1);
-    assert.equal(models.length, 2);
-    assert.equal(models[0].geometry, models[1].geometry);
-    assert.notDeepEqual(models[0].materials, models[1].materials);
-    const { graphics: { presets: { Low: profile } }, assets } = parse(readFileSync(join(output, "assets.yaml"), "utf8"));
+    const { graphics, assets } = parse(readFileSync(join(output, "assets.yaml"), "utf8"));
+    const { graphics: { presets: { Low: profile } } } = parse(readFileSync(join(output, "ProjectSettings.yaml"), "utf8"));
+    assert.equal(Object.values(assets).filter(a => a.type === "model").length, 1);
+    assert.equal(readdirSync(output).filter(name => name.endsWith(".glb")).length, 1);
+    assert.ok(Object.values(assets).filter(a => a.type === "material").length >= 2);
     const renderer = assets[monitorRenderer.toLowerCase()];
     assert.equal(renderer.type, "renderer");
     assert.equal(renderer.path, "Monitor.renderer");
@@ -170,11 +173,28 @@ function publishProbes(scene, original) {
         writeFileSync(join(content, name + ".asset"), stringify({ filename: name, fileId,
             assetInfoType: "Sailor::" + type + "AssetInfo" }));
     }
+    // A saved editor camera must also load as-is in the player.
+    const camera = world.prefabs[0];
+    camera.gameObjects[0].components.push(camera.components.length);
+    camera.components.push({ typename: "Sailor::EditorComponent", overrideProperties: {
+        instanceId: "AD5D86376D9458238088D8CF80BA0E60_" + camera.gameObjects[0].instanceId
+    } });
+    const child = "D7AE394560FFAABB4321";
+    box.gameObjects.push({ ...box.gameObjects[0], name: "Source child", instanceId: child, parentIndex: 0, components: [] });
+    box.gameObjects[0].components.push(1);
+    const check = "AD5D86376D9458238088D8CF80BA0E62_" + sourceId;
+    box.components.push({ typename: "WebProbe::LinkedChild", overrideProperties: {
+        instanceId: check, marker: 7,
+        target: { fileId: "NullFileId", instanceId: child }
+    } });
     file("Box.prefab", "Prefab", prefabId, stringify(box));
     file("Green.hdr", "Texture", panorama, Buffer.concat([Buffer.from("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 2\n"),
         Buffer.from([0,128,0,129, 0,128,0,129])]));
     world.prefabs[1] = { fileId: prefabId, instanceIds: { [sourceId]: "AE5CDA2A3CC64BB7B98D" },
-        gameObjectOverrides: { [sourceId]: { position: [0,0,0,1] } } };
+        gameObjectOverrides: { [sourceId]: { name: "First", position: [0,0,0,1] } }, componentOverrides: {} };
+    world.prefabs.push({ fileId: prefabId, instanceIds: { [sourceId]: "AE5CDA2A3CC64BB7B98E" },
+        gameObjectOverrides: { [sourceId]: { name: "Second" } },
+        componentOverrides: { [check]: { typename: "WebProbe::LinkedChild", overrideProperties: { marker: 11 } } } });
     for (const [i, updateMode] of ["OnLoad", "Static"].entries())
     {
         const instanceId = "CAFEBABE01234567890" + i;
@@ -184,7 +204,7 @@ function publishProbes(scene, original) {
         {
             properties.reflectionMap = panorama;
         }
-        world.prefabs.push({ gameObjects: [{ ...world.prefabs[0].gameObjects[0], instanceId, name: updateMode }],
+        world.prefabs.push({ gameObjects: [{ ...camera.gameObjects[0], instanceId, name: updateMode, components: [0] }],
             components: [{ typename: "Sailor::ReflectionProbeComponent", overrideProperties: properties }] });
     }
     writeFileSync(scene, stringify(world));
@@ -202,6 +222,9 @@ function publishProbes(scene, original) {
   }
 `);
     const output = publish("probes");
+    assert.deepEqual(readFileSync(join(output, "scene.world")), readFileSync(scene));
+    const contentIndex = JSON.parse(readFileSync(join(output, "files.json")));
+    assert.deepEqual(readFileSync(join(output, contentIndex["Box.prefab"])), readFileSync(join(content, "Box.prefab")));
     writeFileSync(scene, saved);
     writeFileSync(source, original);
     for (const name of files)
@@ -280,7 +303,7 @@ function publishStreaming(scene) {
     assert.ok(!existsSync(join(site, "geometry.bin")));
     assert.ok(!readdirSync(site).some(file => file.endsWith(".mesh")));
     write("full.world", readFileSync(join(content, "full.world"), "utf8").replace("Static", "Dynamic"));
-    publish("dynamic-chunk", /only static objects/);
+    publish("dynamic-chunk", /Non-static object in chunk/);
     writeFileSync(scene, original);
     for (const file of new Set(files))
     {
@@ -290,12 +313,10 @@ function publishStreaming(scene) {
 }
 
 async function observeStreaming(page, site) {
-    const manifest = JSON.parse(readFileSync(join(site, "game.json")));
-    assert.ok(!("streams" in manifest));
-    const { meshes } = manifest;
-    const files = [0, 1, 2].map(i => meshes.find(mesh =>
-        mesh.fileId === "50966f00-59a9-4a28-bee3-45b72335cc6" + i).file);
-    const dynamic = meshes.find(mesh => !files.includes(mesh.file)).file;
+    const catalog = parse(readFileSync(join(site, "assets.yaml"), "utf8"));
+    assert.deepEqual(Object.keys(catalog).sort(), ["assets", "version"]);
+    const files = [0, 1, 2].map(i => catalog.assets["50966f00-59a9-4a28-bee3-45b72335cc6" + i].file);
+    const dynamic = Object.values(catalog.assets).find(a => a.type === "model" && !files.includes(a.file)).file;
     assert.equal(new Set([...files, dynamic]).size, 4);
     assert.ok([...files, dynamic].every(name => name.endsWith(".glb")));
     const move = async (key, x) => {
@@ -485,17 +506,18 @@ function publishAnimated(scene) {
     publish("incomplete-particles", /Invalid particle frame data/);
     writeFileSync(trace, new Float32Array([...data, ...data]));
     const site = publish("animated");
-    const game = JSON.parse(readFileSync(join(site, "game.json"), "utf8"));
-    const { files } = game;
+    const files = JSON.parse(readFileSync(join(site, "files.json"), "utf8"));
+    const { assets } = parse(readFileSync(join(site, "assets.yaml"), "utf8"));
     const web = parse(files["Web.renderer"].text);
     assert.ok(web.frame.find(p => p.name === "Sky").string.some(o => String(o.SunShafts) === "false"));
     const effects = web.frame.filter(p => p.name === "PostProcess").map(p => p.tag);
     assert.deepEqual(effects, ["HBAO", "HBAOVertical", "HBAOHorizontal", "SSLR", "SSLRReconstruct", "SSLRComposite", "Tonemapping"]);
     assert.equal(web.frame.some(p => ["TAA", "MotionBlur", "EyeAdaptation", "Bloom", "AtmosphericFog"].includes(p.name)), false);
-    const character = game.meshes.find(entry => entry.fileId === model.toLowerCase());
-    assert.deepEqual(character.parts, [{ meshIndex: 0, slot: 0, skinned: true }]);
+    const character = assets[model.toLowerCase()];
+    assert.equal(character.parts, undefined);
+    assert.ok(Object.values(assets).some(a => a.skinnedProgram));
     assert.equal(files["Skinned.gltf.glb"], character.file);
-    const inactive = game.meshes.find(entry => entry.fileId === dormant.toLowerCase());
+    const inactive = assets[dormant.toLowerCase()];
     assert.deepEqual(files["Dormant.gltf.glb"], { model: inactive.file });
     const glb = readFileSync(join(site, character.file));
     assert.equal(glb.readUInt32LE(0), 0x46546c67);
@@ -505,8 +527,7 @@ function publishAnimated(scene) {
     assert.deepEqual(gltf.skins, mesh.skins);
     assert.deepEqual(gltf.animations, mesh.animations);
     // The particle node resolves its model and materials through the asset registry.
-    assert.ok(!("particles" in game));
-    const { assets } = parse(readFileSync(join(site, "assets.yaml"), "utf8"));
+    assert.ok(!("particles" in files));
     for (const name of ["Particle.gltf", "Particle.mat", "ParticleShadow.mat"])
     {
         assert.ok(Object.values(assets).some(entry => entry.path === "Experimental/MeshParticles/" + name));
@@ -914,7 +935,7 @@ function observeGpu(channel) {
 async function verifyMipBudget(page, directory, address) {
     // Two 512 RGBA8 mip chains take 2.67 MiB. At 2 MiB one must shrink,
     // and with a 1 MiB low watermark both must shrink to 256.
-    const game = JSON.parse(readFileSync(join(directory, "game.json")));
+    const files = JSON.parse(readFileSync(join(directory, "files.json")));
     const levels = [512, 256, 128, 64];
     const pixels = await page.evaluate(levels => {
         const canvas = document.createElement("canvas");
@@ -926,20 +947,36 @@ async function verifyMipBudget(page, directory, address) {
             return canvas.toDataURL().split(",")[1];
         });
     }, [...levels, 96]);
-    const { baseColorSampler, detailSampler } = game.materials[0].textures;
-    const small = baseColorSampler.file;
-    for (const sampler of [...Object.values(game.graphSamplers).flatMap(Object.values), game.sky])
+    const catalog = parse(readFileSync(join(directory, "assets.yaml"), "utf8"));
+    const settings = parse(readFileSync(join(directory, "ProjectSettings.yaml"), "utf8"));
+    const material = parse(files["Probe.mat"].text);
+    const entries = Object.values(catalog.assets);
+    const small = entries.find(a => a.path === "Textures/DitherPattern.png").file;
+    for (const entry of entries.filter(a => a.type === "texture"))
     {
-        sampler.file = small;
+        entry.file = small;
     }
     const requested = [];
     const { promise, resolve } = Promise.withResolvers();
-    for (const [i, texture] of [baseColorSampler, detailSampler].entries())
+    // Keep the material FileIds observed by the game. Pin separate graph textures.
+    const graph = parse(files["DefaultRenderer.renderer"].text);
+    for (const [i, name] of ["baseColorSampler", "detailSampler"].entries())
     {
-        texture.mips = true;
-        texture.file = "test-" + i + "-512.png";
-        game.images[texture.file] = levels.map(width => ({ file: "test-" + i + "-" + width + ".png", width, height: width }));
+        const texture = catalog.assets[material.samplers[name].replace(/[{}]/g, "").toLowerCase()];
+        const uid = "6485a3de-16e7-425a-a388-5446e133bbb" + i;
+        const pinned = structuredClone(texture);
+        pinned.path = "Graph" + i + ".png";
+        Object.assign(pinned.metadata, { fileId: uid, filename: pinned.path });
+        catalog.assets[uid] = pinned;
+        for (const sampler of graph.samplers.filter(s => s.path === texture.path))
+        {
+            sampler.path = pinned.path;
+        }
+        texture.metadata.bShouldGenerateMips = true;
+        Object.assign(texture, { file: "test-" + i + "-512.png", width: 512, height: 512,
+            levels: levels.map(width => "test-" + i + "-" + width + ".png") });
     }
+    files["DefaultRenderer.renderer"].text = stringify(graph);
     await page.route("**/test-*.png", async route => {
         const size = Number(/-(\d+)\.png$/.exec(route.request().url())[1]);
         requested.push(size);
@@ -950,30 +987,34 @@ async function verifyMipBudget(page, directory, address) {
         await route.fulfill({ contentType: "image/png", body: Buffer.from(pixels[levels.indexOf(size)], "base64") });
     });
     // At a distance of 3 m a 2 m radius requests the top mip at this resolution.
-    const catalog = parse(readFileSync(join(directory, "assets.yaml"), "utf8"));
-    const box = catalog.assets[game.meshes[0].fileId].metadata;
+    const box = entries.find(entry => entry.type === "model").metadata;
     box.unitScale = 4;
-    // A cooked but initially invisible material contributes an unrequested texture.
-    const replacement = { ...detailSampler, fileId: "10b696b5-bfb6-4c05-a7c6-f1cae2930ec1", file: "replacement.png" };
-    const entry = structuredClone(catalog.assets[detailSampler.fileId]);
-    entry.path = "Textures/Delayed.png";
-    Object.assign(entry.metadata, { fileId: replacement.fileId, filename: "Delayed.png" });
-    catalog.assets[replacement.fileId] = entry;
-    game.images[replacement.file] = [{ file: replacement.file, width: 96, height: 96 }];
-    game.materials.push({ ...game.materials[0], fileId: "", textures: { detailSampler: replacement } });
+    const uid = "10b696b5-bfb6-4c05-a7c6-f1cae2930ec1";
+    const entry = structuredClone(catalog.assets[material.samplers.detailSampler.replace(/[{}]/g, "").toLowerCase()]);
+    Object.assign(entry.metadata, { fileId: uid, filename: "Delayed.png" });
+    catalog.assets[uid] = { ...entry, path: "Textures/Delayed.png", file: "replacement.png",
+        levels: ["replacement.png"], width: 96, height: 96 };
+    const delayed = structuredClone(entries.find(a => a.path === "Probe.mat"));
+    const id = "06acd7c9-0df1-4dc2-a07b-ff55675124d2";
+    Object.assign(delayed.metadata, { fileId: id, filename: "Delayed.mat" });
+    catalog.assets[id] = { ...delayed, path: "Delayed.mat" };
+    files["Delayed.mat"] = { text: stringify({ ...material, samplers: { detailSampler: uid } }) };
     const pause = Promise.withResolvers();
     await page.route("**/replacement.png", async route => {
         await pause.promise;
         await route.fulfill({ contentType: "image/png", body: Buffer.from(pixels.at(-1), "base64") });
     });
-    const profile = catalog.graphics.presets[catalog.graphics.defaultQuality];
+    const profile = settings.graphics.presets[settings.graphics.defaultQuality];
     profile.textureStreamingBudgetMiB = 2;
     profile.textureStreamingHysteresisMiB = 1;
     await page.route("**/assets.yaml", route => route.fulfill({ body: stringify(catalog) }));
-    await page.route("**/game.json", route => route.fulfill({ json: game }));
+    await page.route("**/files.json", route => route.fulfill({ json: files }));
+    await page.route("**/ProjectSettings.yaml", route => route.fulfill({ body: stringify(settings) }));
     await page.setViewportSize({ width: 960, height: 540 });
     await page.goto(address);
-    await page.waitForFunction(() => window.boundMips?.length && window.framesUploaded > 4);
+    await page.waitForFunction(() => (window.boundMips?.length && window.framesUploaded > 4) ||
+        document.querySelector("progress").hidden);
+    assert.ok(await page.evaluate(() => window.boundMips?.length), await page.locator("body").innerText());
     assert.deepEqual(requested.slice(0, 2), [64, 64]);
     assert.ok(requested.includes(128));
     assert.deepEqual(await page.evaluate(() => window.boundMips), [[64, 64]]);
@@ -1313,14 +1354,14 @@ async function verify(browser, directory, channel, expectedSizes) {
             assert.deepEqual(await order(), [fog, taa, motion, ...film]);
             // Move the same fog node past motion blur and its blit. Neither
             // the compiled shaders nor the runtime change between these runs.
-            const game = JSON.parse(readFileSync(join(directory, "game.json"), "utf8"));
-            const original = game.files["DefaultRenderer.renderer"];
+            const files = JSON.parse(readFileSync(join(directory, "files.json"), "utf8"));
+            const original = files["DefaultRenderer.renderer"];
             const renderer = parse(original.text);
             const { frame } = renderer;
             const [node] = frame.splice(frame.findIndex(p => p.name === fog), 1);
             frame.splice(frame.findIndex(p => p.name === "EyeAdaptation"), 0, node);
             original.text = stringify(renderer);
-            await page.route("**/game.json", route => route.fulfill({ json: game }));
+            await page.route("**/files.json", route => route.fulfill({ json: files }));
             await page.reload();
             await page.waitForFunction(() => window.framesUploaded > 1 || document.querySelector("progress").hidden);
             assert.deepEqual(errors, []);
@@ -1388,7 +1429,7 @@ try
     const desktop = stringify({ graphics: { defaultQuality: "High", presets: { High: preset } }, webGPU });
     writeFileSync(settings, desktop);
     const red = publish("red");
-    const catalog = parse(readFileSync(join(red, "assets.yaml"), "utf8"));
+    const catalog = parse(readFileSync(join(red, "ProjectSettings.yaml"), "utf8"));
     assert.deepEqual(catalog.graphics.presets.High.maxResolution, webGPU.maxResolution);
     assert.equal(readFileSync(settings, "utf8"), desktop);
     rmSync(settings);

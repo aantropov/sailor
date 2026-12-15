@@ -7,6 +7,7 @@
 #include "Engine/GameObject.h"
 #include "Components/CameraComponent.h"
 #include "Components/WorldStreamingComponent.h"
+#include "Components/EditorComponent.h"
 #include "Components/LandscapeComponent.h"
 #include "Components/AnimatorComponent.h"
 #include "Components/MeshRendererComponent.h"
@@ -124,17 +125,6 @@ bool App::HasEditor() { return false; }
 bool App::IsShutdownRequested() { return !GetMainWindow()->IsRunning(); }
 void App::Stop() { GetMainWindow()->SetRunning(false); }
 
-EAppInitializationResult App::Initialize(const char**, int32_t)
-{
-	s_pInstance = new App();
-	GetMainWindow() = TUniquePtr<Platform::NativeWindow>::Make();
-	AddSubmodule(TSubmodule<Tasks::Scheduler>::Make());
-	RegisterAssetModules(false, [](const FileId& id, RHI::RHIFrameGraph& graph) { Web::Package::Get().BindSamplers(id, graph); });
-	AddSubmodule(TSubmodule<Physics::JoltRuntime>::Make());
-	s_pInstance->m_initializationResult = EAppInitializationResult::Ready;
-	return s_pInstance->m_initializationResult;
-}
-
 #if defined(SAILOR_WORKSPACE_MODULE)
 extern "C" const Workspace::WorkspaceModuleApiV1* SailorGetWorkspaceModuleApiV1() noexcept;
 #endif
@@ -196,11 +186,14 @@ namespace
 
 	void LoadWorld(const YAML::Node& scene)
 	{
-		TVector<TPair<GameObjectPtr, InstanceId>> parents;
-		for (const auto& record : scene["prefabs"])
+		WorldPrefab level(FileId::Invalid);
+		level.Deserialize(scene);
+		if (!level.IsReady())
 		{
-			auto prefab = PrefabPtr::Make(world->GetAllocator(), FileId::Invalid);
-			prefab->Deserialize(record);
+			throw std::runtime_error(level.GetLoadDiagnostic());
+		}
+		for (const auto& prefab : level.GetGameObjects())
+		{
 			for (const auto& component : prefab->GetComponents())
 			{
 				if (!component.IsValid())
@@ -208,46 +201,26 @@ namespace
 					throw std::runtime_error("Unregistered component " + component.GetTypeName());
 				}
 			}
-			auto root = world->Instantiate(prefab, EPrefabInstanceIdPolicy::RequireExact);
-			if (!root)
+			if (!world->Instantiate(prefab, EPrefabInstanceIdPolicy::RequireExact))
 			{
 				throw std::runtime_error("Cannot instantiate browser scene.");
 			}
-			if (const auto parent = record["parentInstanceId"].as<InstanceId>(InstanceId::Invalid))
-			{
-				parents.Add({ root, parent });
-			}
-			for (const auto& source : prefab->GetGameObjects())
-			{
-				auto object = world->GetObjectByInstanceId(source.m_instanceId).DynamicCast<GameObject>();
-				if (!object || object->GetComponent<UnknownComponent>())
-				{
-					throw std::runtime_error("Cannot load object " + source.m_name);
-				}
-				if (auto stream = object->GetComponent<WorldStreamingComponent>())
-				{
-					if (!stream->PrepareManifest())
-					{
-						throw std::runtime_error("Invalid world chunk manifest " + stream->GetManifestPath());
-					}
-					streams.Add(std::move(stream));
-				}
-				++objectCount;
-			}
-			prefab.ForcelyDestroyObject();
 		}
-		for (auto& pair : parents)
+		for (auto& object : world->GetGameObjects())
 		{
-			const auto parent = world->GetObjectByInstanceId(pair.m_second).DynamicCast<GameObject>();
-			if (!parent || pair.m_first == parent)
+			if (object->GetComponent<UnknownComponent>())
 			{
-				throw std::runtime_error("Invalid prefab parent " + pair.m_second.ToString());
+				throw std::runtime_error("Cannot load object " + object->GetName());
 			}
-			pair.m_first->SetParent(parent);
-			if (pair.m_first->GetParent() != parent)
+			if (auto stream = object->GetComponent<WorldStreamingComponent>())
 			{
-				throw std::runtime_error("Cannot attach prefab to " + pair.m_second.ToString());
+				if (!stream->PrepareManifest())
+				{
+					throw std::runtime_error("Invalid world chunk manifest " + stream->GetManifestPath());
+				}
+				streams.Add(std::move(stream));
 			}
+			++objectCount;
 		}
 		world->ResolveExternalDependencies();
 	}
@@ -258,25 +231,30 @@ namespace
 			| static_cast<uint8_t>(EWorldBehaviourBit::CallBeginPlay) | static_cast<uint8_t>(EWorldBehaviourBit::EcsTickable);
 		world = TUniquePtr<World>::Make(scene["name"].as<std::string>("Sailor"), mask);
 		AssetRegistry::Source::Get().LoadPackage(catalog["assets"], world->GetAllocator());
-		ShaderCompiler::Source::Get().LoadAssets(catalog["shaders"]);
+		Web::Package::Get().Prepare();
 		LoadWorld(scene);
-		for (const auto& record : catalog["landscapes"])
-		{
-			auto owner = world->GetObjectByInstanceId(record["owner"].as<InstanceId>()).DynamicCast<GameObject>();
-			auto component = owner ? owner->GetComponent<LandscapeComponent>() : TObjectPtr<LandscapeComponent>{};
-			if (!component)
-			{
-				throw std::runtime_error("Missing landscape component.");
-			}
-			world->GetECS<LandscapeECS>()->Configure(component->GetComponentIndex(), record);
-		}
+		world->GetECS<LandscapeECS>()->Configure();
 		world->GetECS<TransformECS>()->Tick(0.0f);
 	}
 
 }
 
+EAppInitializationResult App::Initialize(const char**, int32_t)
+{
+	s_pInstance = new App();
+	GetMainWindow() = TUniquePtr<Platform::NativeWindow>::Make();
+	AddSubmodule(TSubmodule<Tasks::Scheduler>::Make());
+	RegisterAssetModules(false, [](const FileId& id, RHI::RHIFrameGraph& graph) { Web::Package::Get().BindSamplers(id, graph); });
+	AddSubmodule(TSubmodule<Physics::JoltRuntime>::Make());
+#if defined(SAILOR_WORKSPACE_MODULE)
+	RegisterProject();
+#endif
+	s_pInstance->m_initializationResult = EAppInitializationResult::Ready;
+	return s_pInstance->m_initializationResult;
+}
+
 extern "C" EMSCRIPTEN_KEEPALIVE int SailorStartPackage(const char* data, size_t length, int width, int height,
-	const char* catalog, size_t catalogLength, const char* resources, size_t resourceLength)
+	const char* catalog, size_t catalogLength)
 {
 	try
 	{
@@ -285,15 +263,14 @@ extern "C" EMSCRIPTEN_KEEPALIVE int SailorStartPackage(const char* data, size_t 
 		{
 			throw std::runtime_error("Unsupported asset catalog version.");
 		}
-		LoadGraphics(manifest["graphics"]);
+		LoadGraphics(YAML::LoadFile("/ProjectSettings.yaml")["graphics"]);
 		App::Initialize();
-		Web::Package::Get().Prepare(Web::Json::parse(resources, resources + resourceLength));
 		App::GetMainWindow()->SetRenderArea({ width, height });
 		overlay.Initialize();
-#if defined(SAILOR_WORKSPACE_MODULE)
-		RegisterProject();
-#endif
-		StartGame(YAML::Load(std::string(data, length)), manifest);
+		const auto scene = YAML::Load(std::string(data, length));
+		const auto name = scene["name"].as<std::string>("Sailor");
+		EM_ASM({ Module.worldName = UTF8ToString($0); }, name.c_str());
+		StartGame(scene, manifest);
 		return objectCount;
 	}
 	catch (const std::exception& error)
@@ -393,7 +370,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE bool SailorTick(int time, int clientWidth, int c
 		const auto& cameraWorld = camera.GetInvViewMatrix();
 		sources.Clear(false);
 		transforms.Clear(false);
-		const auto& terrain = world->GetECS<LandscapeECS>()->Collect(glm::vec3(cameraWorld[3]), Web::Package::Get().GetModelCount(), sources, transforms);
+		const auto& terrain = world->GetECS<LandscapeECS>()->Collect(glm::vec3(cameraWorld[3]), Web::Package::TerrainBase, sources, transforms);
 		Web::Render({ *world, previous, sources, transforms, terrain, ui });
 		return true;
 	}

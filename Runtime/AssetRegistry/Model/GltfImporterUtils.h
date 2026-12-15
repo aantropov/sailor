@@ -27,6 +27,7 @@ namespace tinygltf
 
 namespace Sailor::GltfImporterUtils
 {
+	SAILOR_API bool DecodeResourceUri(const std::string& uri, std::string& out);
 	SAILOR_API void ConfigureFileSystem(tinygltf::TinyGLTF& loader);
 
 	struct MaterialAlphaModeSettings

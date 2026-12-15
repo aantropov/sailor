@@ -1,4 +1,5 @@
 #include "WorldStreaming/WorldChunkStreamer.h"
+#include "Math/Bounds.h"
 #include "AssetRegistry/AssetRegistry.h"
 #include "AssetRegistry/World/WorldPrefabImporter.h"
 #include "AssetRegistry/Model/ModelImporter.h"
@@ -362,12 +363,12 @@ namespace Sailor::Tests
 			previous = std::move(frame);
 			models->CollectGarbage();
 		};
-		const auto settle = [&](glm::vec3 observer, EChunkDetail detail)
+		const auto settle = [&](glm::vec3 observer, EChunkDetail detail, const Math::Frustum* view = nullptr)
 		{
 			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
 			for (;;)
 			{
-				streamer.Update(observer);
+				streamer.Update(observer, view);
 				tick();
 				const auto stats = streamer.GetStatistics();
 				if (acceptedFrames > 0 && stats.m_pendingChunks == 0 && stats.m_fullChunks == (detail == EChunkDetail::Full ? 1u : 0u) &&
@@ -439,6 +440,16 @@ namespace Sailor::Tests
 		retained.Clear();
 		settle({ 30, 0, 0 }, EChunkDetail::Proxy);
 		settle({ 80, 0, 0 }, EChunkDetail::ProxyFar);
+		const glm::vec3 distant(0, 0, 140);
+		Math::Frustum view;
+		auto pose = glm::translate(glm::mat4(1), distant);
+		view.ExtractFrustumPlanes(pose, 1, 60, 0.1f, 300);
+		settle(distant, EChunkDetail::ProxyFar, &view);
+		pose = glm::rotate(pose, glm::radians(180.0f), glm::vec3(0, 1, 0));
+		view.ExtractFrustumPlanes(pose, 1, 60, 0.1f, 300);
+		settle(distant, EChunkDetail::Unloaded, &view);
+		view.ExtractFrustumPlanes(glm::translate(glm::mat4(1), distant), 1, 60, 0.1f, 300);
+		settle(distant, EChunkDetail::ProxyFar, &view);
 		settle({ 1000, 0, 0 }, EChunkDetail::Unloaded);
 		for (uint32_t i = 0; i < 8; ++i)
 		{

@@ -1,4 +1,5 @@
 #include "Reflection.h"
+#include "AssetRegistry/World/WorldDependencies.h"
 #include "Core/YamlUtils.h"
 #include "Engine/InstanceId.h"
 #include "Containers/Containers.h"
@@ -443,6 +444,29 @@ bool Reflection::ConstructObject(const std::string& typeName, void* destination)
 	}
 
 	return false;
+}
+
+void TypeInfo::CollectReference(const YAML::Node& value, WorldDependencies& out)
+{
+	if (!value.IsMap() || value["fileId"])
+	{
+		out.Require(FileId::FromReference(value));
+	}
+}
+
+void TypeInfo::CollectDependencies(const YAML::Node& properties, WorldDependencies& out) const
+{
+	for (const auto& field : m_assetProperties)
+	{
+		if (const auto value = properties[field.m_first]; value && !value.IsNull())
+		{
+			(*field.m_second)(value, out);
+		}
+	}
+	if (m_collectDependencies)
+	{
+		m_collectDependencies(properties, out);
+	}
 }
 
 YAML::Node TypeInfo::Serialize() const

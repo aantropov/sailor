@@ -16,38 +16,24 @@ using namespace Sailor::Workspace;
 
 bool AssetRegistry::ValidateContentForPackaging(std::string& diagnostic) const
 {
-	diagnostic.clear();
-	const auto discovery = DiscoverAssetMountFiles(m_source->m_contentMounts);
-	if (discovery.HasFatalErrors())
+	if (m_workspaceContext.IsPackaged())
 	{
-		diagnostic = "Asset content mounts are invalid.";
-		return false;
+		// Only the build validator probes every payload. Normal startup reads
+		// the catalogs and leaves streamed content untouched.
+		for (const auto& entry : m_loadedAssetInfo)
+		{
+			const auto path = (*entry.m_second)->GetAssetFilepath();
+			std::error_code error;
+			if (!std::filesystem::is_regular_file(FileSystem::Status(PathFromUtf8(path), error)) || error)
+			{
+				diagnostic = "Missing package asset " + entry.m_first.ToString() + " at " + path;
+				return false;
+			}
+		}
+		return true;
 	}
-	for (const auto& file : discovery.m_files)
-	{
-		if (Extension(file.m_virtualPath) != MetaFileExtension)
-		{
-			continue;
-		}
-		std::string id;
-		std::string filename;
-		std::string type;
-		std::string error;
-		if (!ReadMetadataIdentity(file.m_physicalPath, id, filename, type, error))
-		{
-			diagnostic = "Invalid asset metadata '" + PathToUtf8(file.m_physicalPath) + "': " + error;
-			return false;
-		}
-		const auto source = file.m_physicalPath.parent_path() / PathFromUtf8(filename);
-		std::error_code statusError;
-		if (!std::filesystem::is_regular_file(FileSystem::Status(source, statusError)) || statusError)
-		{
-			diagnostic = "Asset metadata '" + PathToUtf8(file.m_physicalPath) +
-				"' references missing source '" + PathToUtf8(source) + "'.";
-			return false;
-		}
-	}
-	return true;
+	AssetSourceIndex index;
+	return BuildPackageIndex(m_source->m_contentMounts, index, diagnostic);
 }
 
 bool AssetRegistry::ScanContentFolder()

@@ -25,7 +25,7 @@ function checkBindings(program, resources, material = false) {
 
 function checkMaterial(material, program, sceneDepth, pass = "color") {
     const resources = new Set(["frame", "instanceIndices", "data", "sailorLinear", "sailorRepeat",
-        ...Object.keys(material.textures)]);
+        ...material.samplers]);
     if (material.particle)
     {
         resources.add("shadowMapSampler");
@@ -74,9 +74,12 @@ try
     const { default: createSailor } = await import(pathToFileURL(join(output, "SailorWeb.mjs")));
     const game = await createSailor();
     const { startGame } = await import(pathToFileURL(join(output, "Assets.mjs")));
-    const manifest = JSON.parse(read("game.json"));
-    const count = await startGame(game, read("scene.world"), read("assets.yaml"), manifest, read, 1280, 720);
-    if (count !== manifest.objects)
+    const shaders = JSON.parse(readFileSync(jobs));
+    const checks = shaders.$validation;
+    delete shaders.$validation;
+    const files = JSON.parse(read("files.json"));
+    const count = await startGame(game, read("scene.world"), read("assets.yaml"), files, read, 1280, 720);
+    if (count !== checks.objects)
     {
         throw new Error("WebAssembly scene validation failed.");
     }
@@ -86,8 +89,7 @@ try
         throw new Error("Rebuild the WebAssembly runtime for graphics and chunk streaming.");
     }
     console.log("WebAssembly validated " + count + " game objects.");
-    const shaders = JSON.parse(readFileSync(jobs));
-    for (const material of manifest.materials)
+    for (const material of checks.materials)
     {
         if (material.depth && !shaders[material.program + "Depth"])
         {
@@ -95,9 +97,9 @@ try
         }
     }
     const { programs, requiredLimits } = await compileShaders(tools, shaders);
-    for (const material of manifest.materials)
+    for (const material of checks.materials)
     {
-        checkMaterial(material, programs[material.program], manifest.sceneDepth);
+        checkMaterial(material, programs[material.program], checks.sceneDepth);
         if (material.shadow)
         {
             checkMaterial(material, programs[material.shadow], null, "shadow");

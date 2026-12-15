@@ -67,7 +67,8 @@ namespace Sailor
 		SAILOR_API void UpdateRHIResourceAndUniforms();
 		SAILOR_API void SynchronizeUniformValues(const Material& source);
 
-		// TODO: Incapsulate & isolate
+		static RHI::RHIMaterialPtr CreateRHI(RHI::RHIVertexDescriptionPtr description, const RHI::RenderState& state,
+			const ShaderSetPtr& shader, const RHI::RHIShaderBindingSetPtr& bindings);
 		SAILOR_API RHI::RHIMaterialPtr GetOrAddRHI(RHI::RHIVertexDescriptionPtr vertexDescription);
 
 		const auto& GetRHIMaterials() const { return m_rhiMaterials; }
@@ -87,7 +88,7 @@ namespace Sailor
 		void AdvanceRenderMetadataRevision();
 		void UpdateRenderMetadata();
 		void CommitUniforms();
-		void UpdateUniforms(RHI::RHICommandListPtr cmdList, RHI::RHIShaderBindingSetPtr bindings);
+		void UpdateUniforms(RHI::RHICommandListPtr cmdList);
 
 		// Publishes initial CPU state; GPU readiness is checked separately.
 		std::atomic<bool> m_bIsInitialized{ false };
@@ -180,6 +181,11 @@ namespace Sailor
 		SAILOR_API Memory::ObjectAllocatorPtr& GetAllocator() { return m_allocator; }
 
 	protected:
+
+		friend class Material;
+		static bool PrepareBindings(Material& material);
+		static bool BeginUniformUpdate(Material& material, RHI::RHICommandListPtr& commands);
+		static void SubmitUniformUpdate(Material& material, RHI::RHICommandListPtr commands);
 
 		bool TryUnloadAsset(FileId uid, bool bForce) override;
 

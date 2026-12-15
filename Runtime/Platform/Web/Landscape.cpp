@@ -1,5 +1,7 @@
 #include "AssetRegistry/AssetRegistry.h"
 #include "ECS/LandscapeECS.h"
+#include "Platform/Web/Package.h"
+#include "AssetRegistry/Material/MaterialImporter.h"
 #include "ECS/TransformECS.h"
 #include "Engine/GameObject.h"
 #include "Settings/GraphicsSettings.h"
@@ -11,7 +13,7 @@
 using namespace Sailor;
 using namespace Sailor::LandscapeInternal;
 
-void LandscapeECS::Configure(size_t index, const YAML::Node& record)
+void LandscapeECS::Configure()
 {
 	auto* registry = App::GetSubmodule<AssetRegistry>();
 	auto texture = [](FileId id)
@@ -28,32 +30,42 @@ void LandscapeECS::Configure(size_t index, const YAML::Node& record)
 		return LandscapeCpuTexture(load->GetResult());
 	};
 	m_terrain.Resize(m_components.Num());
-	auto& terrain = m_terrain[index];
-	auto& data = m_components[index];
-	terrain.material = record["material"].as<uint32_t>();
-	terrain.height = texture(data.m_heightmapTexture);
-	for (const auto& mask : data.m_materialMasks)
+	auto& package = Web::Package::Get();
+	for (size_t index = 0; index < m_components.Num(); ++index)
 	{
-		terrain.masks.Add(texture(mask));
-	}
-	for (const auto& source : record["sources"])
-	{
-		terrain.sources.Add(source.as<uint32_t>());
-	}
-	if (record["vegetation"])
-	{
-		TVector<uint8_t> vegetation;
-		std::string error;
-		if (!registry->ReadContentBinary(record["vegetation"].as<std::string>(), vegetation) ||
-			!data.m_vegetationAssetData.LoadBytes(vegetation, error))
+		if (!IsComponentRegistered(index))
 		{
-			throw std::runtime_error(error);
+			continue;
 		}
-		data.m_bVegetationAssetLoaded = true;
-		data.m_bReloadVegetationAsset = false;
-		if (!IsVegetationAssetCompatible(data))
+		auto& terrain = m_terrain[index];
+		auto& data = m_components[index];
+		terrain.material = package.TerrainMaterial(data.m_material ? data.m_material->GetFileId() : FileId{}, data.m_layerTextures);
+		terrain.height = texture(data.m_heightmapTexture);
+		for (const auto& mask : data.m_materialMasks)
 		{
-			throw std::runtime_error("Landscape vegetation does not match the terrain.");
+			terrain.masks.Add(texture(mask));
+		}
+		for (const auto& profile : data.m_vegetationProfiles)
+		{
+			const auto& settings = profile.m_settings;
+			terrain.sources.Add(package.VegetationModel(settings.m_modelFileId, settings.m_meshIndex, settings.m_materialFileId));
+		}
+		if (data.m_vegetationAsset)
+		{
+			const auto* info = registry->GetAssetInfoPtr(data.m_vegetationAsset);
+			TVector<uint8_t> vegetation;
+			std::string error;
+			if (!info || !registry->ReadContentBinary(info->GetVirtualAssetFilepath(), vegetation) ||
+				!data.m_vegetationAssetData.LoadBytes(vegetation, error))
+			{
+				throw std::runtime_error(error);
+			}
+			data.m_bVegetationAssetLoaded = true;
+			data.m_bReloadVegetationAsset = false;
+			if (!IsVegetationAssetCompatible(data))
+			{
+				throw std::runtime_error("Landscape vegetation does not match the terrain.");
+			}
 		}
 	}
 }

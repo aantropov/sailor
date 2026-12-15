@@ -5,6 +5,9 @@
 #include "AssetRegistry/Texture/TextureImporter.h"
 #include "Settings/GraphicsSettings.h"
 #include "RHI/Mesh.h"
+#include "RHI/Material.h"
+#include "RHI/Renderer.h"
+#include "RHI/VertexDescription.h"
 #include "Components/AudioSourceComponent.h"
 #include "Components/CameraComponent.h"
 #include "Components/Component.h"
@@ -20,6 +23,40 @@
 namespace WebProbe
 {
 	using namespace Sailor;
+
+	class LinkedChild final : public Component
+	{
+		SAILOR_WORKSPACE_REFLECTABLE(LinkedChild)
+
+	public:
+		int GetMarker() const { return m_marker; }
+		void SetMarker(int marker) { m_marker = marker; }
+		GameObjectPtr GetTarget() const { return m_target; }
+		void SetTarget(GameObjectPtr target) { m_target = target; }
+		void BeginPlay() override
+		{
+			const auto owner = GetOwner();
+			const auto& id = owner->GetInstanceId().ToString();
+			const bool first = id == "AE5CDA2A3CC64BB7B98D";
+			if ((!first && id != "AE5CDA2A3CC64BB7B98E") ||
+				owner->GetName() != (first ? "First" : "Second") || m_marker != (first ? 7 : 11))
+			{
+				throw std::runtime_error("Incorrect prefab ID or overrides on " + owner->GetName());
+			}
+			if (!m_target || m_target->GetParent() != owner || m_target->GetName() != "Source child")
+			{
+				throw std::runtime_error("Incorrect child reference on " + owner->GetName());
+			}
+			if (GetWorld()->IsPrefabLinked(owner->GetInstanceId()))
+			{
+				throw std::runtime_error("Gameplay instance retained an editor link.");
+			}
+		}
+
+	private:
+		GameObjectPtr m_target;
+		int m_marker = 0;
+	};
 
 	class RendererSwitch final : public Component
 	{
@@ -298,10 +335,19 @@ namespace WebProbe
 			const bool editing = GetWorld()->GetInput().IsKeyDown('U');
 			if (editing != m_editing)
 			{
+				auto& driver = RHI::Renderer::GetDriver();
+				const auto base = material->GetOrAddRHI(driver->GetOrAddVertexDescription<RHI::VertexP3N3T3B3UV2C4>());
+				const auto other = material->GetOrAddRHI(driver->GetOrAddVertexDescription<RHI::VertexP3N3T3B3UV2C4I4W4>());
+				const auto previous = material->GetShaderBindings();
+				if (!base || !other || base == other || base->GetBindings() != previous || other->GetBindings() != previous)
+				{
+					throw std::runtime_error("Different vertex layouts must share material bindings");
+				}
 				m_editing = editing;
 				material->SetUniform("material.tint"_h, editing ? glm::vec4(0, 0, 1, 1) : glm::vec4(1, 0, 0, 1));
 				material->UpdateRHIResourceAndUniforms();
-				if (!material->IsReady() || material->IsDirty())
+				if (!material->IsReady() || material->IsDirty() || previous == material->GetShaderBindings() ||
+					base->GetBindings() != material->GetShaderBindings() || other->GetBindings() != material->GetShaderBindings())
 				{
 					throw std::runtime_error("Runtime material edit was not published");
 				}
@@ -351,6 +397,11 @@ namespace WebProbe
 	};
 }
 
+REFL_AUTO(type(WebProbe::LinkedChild, bases<Sailor::Component>),
+	func(GetMarker, property("marker")),
+	func(SetMarker, property("marker")),
+	func(GetTarget, property("target")),
+	func(SetTarget, property("target")))
 REFL_AUTO(type(WebProbe::Spinner, bases<Sailor::Component>))
 REFL_AUTO(type(WebProbe::Streaming, bases<Sailor::Component>))
 REFL_AUTO(type(WebProbe::Sound, bases<Sailor::Component>))
@@ -367,7 +418,7 @@ SAILOR_WORKSPACE_CALL SailorGetWorkspaceModuleApiV1() noexcept
 	{
 		sizeof(WorkspaceModuleApiV1), WorkspaceModuleApiVersion, name, sizeof(name) - 1,
 		GetWorkspaceModuleAbiTagV1(), GetWorkspaceModuleAbiTagV1Length(),
-		&RegisterWorkspaceTypesV1<TWorkspaceTypeList<WebProbe::Spinner, WebProbe::Streaming, WebProbe::Sound, WebProbe::RendererSwitch>>
+		&RegisterWorkspaceTypesV1<TWorkspaceTypeList<WebProbe::Spinner, WebProbe::Streaming, WebProbe::Sound, WebProbe::RendererSwitch, WebProbe::LinkedChild>>
 	};
 	return &api;
 }

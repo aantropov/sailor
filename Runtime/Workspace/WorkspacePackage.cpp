@@ -92,7 +92,7 @@ namespace
 		document = Utils::ParseJsonWithUniqueKeys(text);
 		if (!document.is_object() || document.size() != 4 ||
 			!document.at("packageVersion").is_number_unsigned() || document.at("packageVersion") != 1 ||
-			!document.at("archives").is_array() || document.at("archives").size() > 2 ||
+			!document.at("archives").is_array() ||
 			!document.at("packageId").is_string() ||
 			(!document.at("initialCache").is_null() && !document.at("initialCache").is_string()))
 		{
@@ -432,9 +432,10 @@ bool Workspace::MountPackageContent(const WorkspaceContext& context,
 			if (!archive.is_object() || archive.size() != 2 ||
 				!ResolvePackagePath(context.GetRoot(), archive.at("root").get<std::string>(), root, true) ||
 				!ResolvePackagePath(context.GetRoot(), archive.at("file").get<std::string>(), file) ||
-				(!SamePath(root, context.GetContent()) && !SamePath(root, context.GetEngineContent())))
+				(!SamePath(root, context.GetContent()) && !SamePath(root, context.GetEngineContent()) &&
+					!SamePath(root.parent_path(), context.GetRoot() / "Bundles")))
 			{
-				outDiagnostic = "Package archives must target the workspace/engine content roots inside the package.";
+				outDiagnostic = "Game archives must target a content root or a separate directory under Bundles/.";
 				return false;
 			}
 			auto mount = FileSystem::MountZipArchive(root, file, outDiagnostic);

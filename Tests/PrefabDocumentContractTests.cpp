@@ -2,6 +2,7 @@
 #include "AssetRegistry/AssetRegistry.h"
 #include "AssetRegistry/Material/MaterialImporter.h"
 #include "AssetRegistry/World/WorldPrefabImporter.h"
+#include "AssetRegistry/World/WorldDependencies.h"
 #include "Components/MeshRendererComponent.h"
 #include "Submodules/Editor.h"
 #include "Support/TempDirectory.h"
@@ -19,6 +20,30 @@
 
 using namespace Sailor;
 using namespace Sailor::Tests;
+
+namespace Sailor::Tests
+{
+	struct Outfit
+	{
+		TVector<FileId> m_materials;
+	};
+
+	struct SpawnSettings
+	{
+		FileId m_prefab;
+		TVector<Outfit> m_outfits;
+		std::string m_label;
+		InstanceId m_owner;
+
+		static void CollectDependencies(const YAML::Node& props, WorldDependencies& out)
+		{
+			out.Require(FileId::FromReference(props["runtimeOnly"]));
+		}
+	};
+}
+
+REFL_AUTO(type(Sailor::Tests::Outfit), field(m_materials))
+REFL_AUTO(type(Sailor::Tests::SpawnSettings), field(m_prefab), field(m_outfits), field(m_label), field(m_owner))
 
 namespace
 {
@@ -244,6 +269,61 @@ namespace
 			m_bIsReady.store(false, std::memory_order_release);
 		}
 	};
+
+	void TestReflectedAssetDependencies()
+	{
+		const auto prefab = FileId::CreateNewFileId();
+		const auto material = FileId::CreateNewFileId();
+		const auto runtime = FileId::CreateNewFileId();
+		const auto unrelated = FileId::CreateNewFileId();
+		YAML::Node properties;
+		properties["prefab"]["fileId"] = prefab;
+		properties["outfits"][0]["materials"].push_back(material.ToString());
+		properties["outfits"][1]["materials"].push_back(material.ToString());
+		properties["outfits"][1]["materials"].push_back("NullFileId");
+		properties["runtimeOnly"] = runtime;
+		properties["label"] = unrelated.ToString();
+		properties["owner"] = unrelated.ToString();
+		WorldDependencies result;
+		TypeInfo::Get<SpawnSettings>().CollectDependencies(properties, result);
+		Require(result.required.Num() == 3 && result.required.Contains(prefab) &&
+			result.required.Contains(material) && result.required.Contains(runtime),
+			"Only typed references and explicit dependencies belong in the package");
+	}
+
+	void TestWorldDependencyCollection()
+	{
+		PrefabTestWorld world;
+		Tests::ScopeExit cleanup([&]() { world.Clear(); });
+		const FileId model = FileId::CreateNewFileId();
+		const FileId collision = FileId::CreateNewFileId();
+		const FileId height = FileId::CreateNewFileId();
+		YAML::Node renderer, shape, landscape, components;
+		renderer["model"]["fileId"] = model;
+		renderer["meshIndex"] = 2;
+		shape["collisionMesh"] = collision;
+		landscape["heightmapTexture"]["fileId"] = height;
+		components.push_back(MakeReflectedComponent("1111111111111111_10010010010010010000",
+			renderer, true, "Sailor::MeshRendererComponent"));
+		components.push_back(MakeReflectedComponent("2222222222222222_10010010010010010000",
+			shape, true, "Sailor::ConvexCollisionComponent"));
+		components.push_back(MakeReflectedComponent("3333333333333333_10010010010010010000",
+			landscape, true, "Sailor::LandscapeComponent"));
+		WorldPrefabDocumentFixture document;
+		document.AddPrefab(DeserializePrefab(world, MakeComponentPrefabNode(components)));
+		const auto before = YAML::Dump(document.Serialize());
+		const auto dependencies = CollectWorldDependencies(document, {});
+		Require(dependencies.required.Contains(model) && dependencies.required.Contains(collision) &&
+			dependencies.required.Contains(height), "native and HTTP packages must use the same required assets");
+		const auto& requests = dependencies.startup;
+		Require(requests["models"][0]["model"].as<FileId>() == model &&
+			requests["models"][0]["meshIndex"].as<int>() == 2 &&
+			requests["cpuModels"][0].as<FileId>() == collision &&
+			requests["cpuTextures"][0].as<FileId>() == height,
+			"the engine must distinguish render assets from CPU resources");
+		Require(world.GetGameObjects().IsEmpty() && before == YAML::Dump(document.Serialize()),
+			"collecting dependencies must leave the world and its source document untouched");
+	}
 
 	void TestEditorModelInstanceCreatesHierarchyOrFlatRenderer()
 	{
@@ -2864,6 +2944,8 @@ int main()
 {
 	const std::pair<const char*, std::function<void()>> tests[] = {
 		{ "UndefinedComponentsPreserveSceneData", TestUndefinedComponentsPreserveSceneData },
+		{ "ReflectedAssetDependencies", TestReflectedAssetDependencies },
+		{ "WorldDependencyCollection", TestWorldDependencyCollection },
 		{ "EditorModelInstanceCreatesHierarchyOrFlatRenderer", TestEditorModelInstanceCreatesHierarchyOrFlatRenderer },
 		{ "PreferredEditorInstanceIdsArePreserved", TestPreferredEditorInstanceIdsArePreserved },
 		{ "GameObjectMobilityHierarchyAndPersistence", TestGameObjectMobilityHierarchyAndPersistence },

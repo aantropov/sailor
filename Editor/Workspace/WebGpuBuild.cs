@@ -161,7 +161,9 @@ internal static class WebGpuBuild
             await CMake("--build", build, "--target", "SailorWeb", "--parallel", "4");
         }
         else if (cache.Count == 0 || !File.Exists(Path.Combine(build, "web", "SailorWeb.mjs")) ||
-            !File.Exists(Path.Combine(build, "web", "SailorWeb.wasm")))
+            !File.Exists(Path.Combine(build, "web", "SailorWeb.wasm")) ||
+            !File.Exists(Path.Combine(build, "SailorAssetBuilder.mjs")) ||
+            !File.Exists(Path.Combine(build, "SailorAssetBuilder.wasm")))
         {
             throw new InvalidOperationException("Build the WebGPU runtime for this project before using --no-build-runtime.");
         }
@@ -201,19 +203,17 @@ internal static class WebGpuBuild
             }
         }
         report("Preparing WebGPU models, materials and audio");
+        var node = environment.GetValueOrDefault("EMSDK_NODE") ?? GameBuildEnvironment.FindExecutable("node")
+            ?? throw new InvalidOperationException("Install the Node.js runtime included in emsdk.");
         var jobs = Path.Combine(staging, "shader-sources.json");
-        var hasSky = await Task.Run(() => WebGpuAssets.Export(content, Path.Combine(engine, "Content"), scene, staging,
-            jobs, report, cancellationToken, workspace), cancellationToken);
-        if (hasSky)
-        {
-            File.Copy(Path.Combine(build, "Clouds.bin"), Path.Combine(staging, "Clouds.bin"));
-        }
+        File.Copy(WorkspacePathPolicy.ResolveOwnedPath(content, scene, "Startup scene"), Path.Combine(staging, "scene.world"));
+        var settings = WorkspacePathPolicy.ResolveOwnedPath(workspace, "ProjectSettings.yaml", "Graphics profile");
+        await run(new(node, [Path.Combine(engine, "Tools", "SailorBuild", "WebGPU", "Collect.mjs"),
+            build, content, Path.Combine(engine, "Content"), staging, settings], engine) { EnvironmentVariables = environment });
         report("Checking the WebAssembly scene and compiling Sailor shaders to SPIR-V and WGSL");
         var tools = Directory.EnumerateDirectories(Path.Combine(build, "vcpkg_installed"))
             .Select(dir => Path.Combine(dir, "tools")).FirstOrDefault(dir => Directory.Exists(Path.Combine(dir, "naga-wasm")))
             ?? throw new InvalidDataException("Rebuild the WebGPU runtime to install the host shader tools.");
-        var node = environment.GetValueOrDefault("EMSDK_NODE") ?? GameBuildEnvironment.FindExecutable("node")
-            ?? throw new InvalidOperationException("Install the Node.js runtime included in emsdk.");
         await run(new(node, [Path.Combine(engine, "Tools", "SailorBuild", "WebGPU", "Build.mjs"),
             tools, jobs, staging], engine) { EnvironmentVariables = environment });
         File.Delete(jobs);

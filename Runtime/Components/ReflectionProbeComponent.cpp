@@ -1,4 +1,5 @@
 #include "Components/ReflectionProbeComponent.h"
+#include "AssetRegistry/World/WorldDependencies.h"
 #include "Engine/GameObject.h"
 #include "ECS/TransformECS.h"
 
@@ -105,4 +106,10 @@ void ReflectionProbeComponent::SetRadius(float value)
 		m_configuration.m_radius = value;
 		ApplyConfiguration();
 	}
+}
+
+void Sailor::ReflectionProbeComponent::CollectDependencies(const YAML::Node& props, WorldDependencies& out)
+{
+	out.startup["probes"] = true;
+	out.Add("panoramas", FileId::FromReference(props["reflectionMap"]));
 }

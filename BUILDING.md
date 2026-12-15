@@ -200,11 +200,13 @@ builds require a configured toolchain for the selected target.
 
 ## Asset bundles
 
-The engine executable can create ZIP assets without starting the renderer:
+The editor runs the following steps on private staging copies. For a standalone
+content bundle, start with a fresh staging workspace.
 
 ```sh
-SailorEngine-Release --pack-assets /project/Content /package/Content.bundle balanced
-SailorEngine-Release --describe-workspace /project
+SailorEngine-Release --copy-assets /project/Content /staging/Content
+SailorEngine-Release --prepare-game-assets --write-asset-catalog --workspace /staging
+SailorEngine-Release --pack-assets /staging/Content /package/Content.bundle balanced
 ```
 
 Use the executable from your build or installed runtime (with `.exe` on Windows).
@@ -227,9 +229,24 @@ its workspace manifest:
 }
 ```
 
-Mount roots identify the workspace or engine content directories. Archive paths
-must remain inside the package. Omit an archive entry to keep that content as ordinary
-folders. Workspaces without `GamePackage.json` continue to use native folders.
+Each content root contains its own `assets.yaml`. In a ZIP package this file
+lives at the root of each `.bundle` and uses the selected compression. For
+loose content the catalog lives in the corresponding content folder. The
+optional initial cache is separate from the asset catalogs.
+
+At startup the game mounts the archives listed in `GamePackage.json` and
+reads the catalogs through the mounted filesystem. The registry merges the
+records by FileId. A workspace asset takes precedence over an engine asset
+at the same virtual path. Both IDs still resolve. Duplicate FileIds or
+duplicate paths at the same priority fail startup. Additional archives can
+mount under separate roots such as `Bundles/District1` and `Bundles/District2`.
+Each archive and mount root must stay inside the package.
+
+Run `SailorEngine-Release --validate-asset-catalog --workspace /package --world Startup.world`
+to check every catalog entry for a matching file and validate the selected
+world without opening a window. This extra payload check runs at build time. Older
+packages that lack the catalogs require a rebuild. The editor and ordinary
+project launches continue to scan content and discover new files.
 
 Archived content is read-only and is read directly through seekable streams; games do
 not extract the content tree at startup. Each stream uses a bounded decoder buffer,

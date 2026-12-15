@@ -292,14 +292,17 @@ public sealed class GameBuildService(IWorkspaceProcessRunner runner)
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
                 await RunTarget(executable, ["--copy-assets", root.Source, target], workspace);
             }
-            if (!description.Legacy)
+            if (!description.Legacy && !description.EngineMode)
             {
                 await RunTarget(executable, ["--prepare-game-assets", "--workspace", Path.Combine(staging, "Engine")], staging);
             }
-            if (description.Legacy || !description.EngineMode)
+            var prepare = new List<string> { "--prepare-game-assets" };
+            if (startupScene.Length > 0)
             {
-                await RunTarget(executable, ["--prepare-game-assets", "--workspace", staging], staging);
+                prepare.AddRange(["--world", startupScene]);
             }
+            prepare.AddRange(["--write-asset-catalog", "--workspace", staging]);
+            await RunTarget(executable, prepare, staging);
             foreach (var cache in new[] { Path.Combine(staging, "Cache"), Path.Combine(staging, "Engine", "Cache") })
             {
                 if (Directory.Exists(cache))
@@ -353,6 +356,13 @@ public sealed class GameBuildService(IWorkspaceProcessRunner runner)
             }
             Report("Validating the packaged game module");
             await RunTarget(Path.Combine(staging, "bin", executableName), ["--validate-workspace-module", staging], staging);
+            Report("Validating mounted asset catalogs");
+            var validate = new List<string> { "--validate-asset-catalog", "--workspace", staging };
+            if (startupScene.Length > 0)
+            {
+                validate.AddRange(["--world", startupScene]);
+            }
+            await RunTarget(Path.Combine(staging, "bin", executableName), validate, staging);
             await WriteLauncher(staging, executableName, request.Platform, startupScene);
             return Publish(CreateRunInvocation(output, executableName, startupScene, capability.TargetRunner));
 

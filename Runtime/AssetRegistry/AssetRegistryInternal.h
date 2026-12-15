@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AssetRegistry/AssetRegistry.h"
+#include "AssetRegistry/AssetSourceIndex.h"
 #include "AssetRegistry/AssetCache.h"
 #include <mutex>
 
@@ -83,7 +84,6 @@ namespace Sailor::AssetRegistryInternal
 	std::string Lowercase(std::string value);
 	std::string PathKey(const std::filesystem::path& path);
 	std::string VirtualPathKey(std::string path);
-	bool IsSafeVirtualPath(std::string_view path);
 	bool IsInside(const std::filesystem::path& root, const std::filesystem::path& candidate);
 	std::string MountFileKey(const AssetMountDescriptor& mount, const std::string& virtualPath);
 	std::string Extension(std::string_view path);
@@ -91,11 +91,6 @@ namespace Sailor::AssetRegistryInternal
 	bool CandidateMatches(const AssetMountCandidate* winner, const AssetMountCandidate& candidate);
 	bool SameEffectiveContent(const AssetRegistry::AssetReadLocation& left,
 		const AssetRegistry::AssetReadLocation& right);
-	bool ReadMetadataIdentity(const std::filesystem::path& metaPath,
-		std::string& outFileId,
-		std::string& outFilename,
-		std::string& outAssetInfoType,
-		std::string& outError);
 	FileId ParseFileId(std::string_view value);
 	void DeleteAssetInfos(TMap<FileId, AssetInfoPtr>& assetInfos);
 }

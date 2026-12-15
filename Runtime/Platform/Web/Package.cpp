@@ -2,10 +2,10 @@
 #include "RHI/RenderQueue.h"
 #include "Platform/Web/Package.h"
 #include "AssetRegistry/Model/ModelLodGeneration.h"
+#include "AssetRegistry/FrameGraph/FrameGraphImporter.h"
 #include "AssetRegistry/Shader/ShaderCompiler.h"
 #include "Platform/Web/Assets.h"
 #include "AssetRegistry/Material/MaterialImporter.h"
-#include "AssetRegistry/Material/MaterialUniforms.h"
 #include "ECS/StaticMeshRendererECS.h"
 #include "ECS/AnimationECS.h"
 #include "ECS/TransformECS.h"
@@ -22,14 +22,6 @@ using namespace Sailor;
 using namespace Sailor::RHI;
 using namespace Sailor::Web;
 
-namespace
-{
-	const std::string& Text(const Json& object, const char* key)
-	{
-		return object.at(key).get_ref<const std::string&>();
-	}
-}
-
 void Package::BindSampler(Material& material, const ShaderLayoutBinding& field, uint32_t slot, TexturePtr target)
 {
 	auto bindings = material.rhi->GetBindings();
@@ -42,7 +34,7 @@ void Package::BindSampler(Material& material, const ShaderLayoutBinding& field, 
 		{
 			texture = image.texture;
 		}
-		image.users.Add({ bindings, field.m_name });
+		image.users.Add({ material.rhi, field.m_name });
 		material.metadata.m_textureSamplers.Add(slot);
 	}
 	else if (target)
@@ -55,112 +47,6 @@ void Package::BindSampler(Material& material, const ShaderLayoutBinding& field, 
 		material.metadata.m_baseColorSampler = slot;
 	}
 	driver->AddSamplerToShaderBindings(bindings, field.m_name, texture, field.m_binding);
-}
-
-void Package::LoadMaterial(const Json& entry, const Json& catalog)
-{
-	auto& driver = Renderer::GetDriver();
-	const auto shader = ShaderCompiler::Source::Get().GetProgram(StringHash::Runtime(Text(entry, "program")));
-	const auto& id = Text(entry, "fileId");
-	const auto source = id.empty() ? TSharedPtr<MaterialAsset>{} :
-		App::GetSubmodule<MaterialImporter>()->LoadMaterialAsset(FileId(id));
-	if (!id.empty() && !source)
-	{
-		throw std::runtime_error("Missing material " + id);
-	}
-	const auto state = source ? source->GetRenderState() : RenderState(true, true, 0, false,
-		ECullMode::Back, EBlendMode::None, EFillMode::Fill, RenderQueue::Opaque);
-	auto description = entry.at("skinned").get<bool>() ? driver->GetOrAddVertexDescription<VertexP3N3T3B3UV2C4I4W4>() :
-		driver->GetOrAddVertexDescription<VertexP3N3T3B3UV2C4>();
-	Material material;
-	material.rhi = driver->CreateMaterial(description, EPrimitiveTopology::TriangleList, state, shader);
-	auto bindings = material.rhi->GetBindings();
-	const auto layout = bindings->GetLayoutBindings();
-	const auto defaults = App::GetSubmodule<ShaderCompiler>()->LoadShaderAsset(shader->GetFileId());
-	auto& metadata = material.metadata;
-	metadata.m_renderQueueTag = state.GetTag();
-	metadata.m_shader = shader;
-	// WebGPU resolves the shadow permutation through its source material.
-	metadata.m_bRequiresCustomDepthShader = true;
-	MaterialUniforms uniforms(bindings);
-	auto apply = [&](const auto& values)
-	{
-		for (const auto& value : values)
-		{
-			const auto name = StringHash::Runtime(value.m_first);
-			uniforms.Set(name, *value.m_second);
-			if (name == "material.baseColorFactor"_h || name == "material.albedo"_h)
-			{
-				metadata.m_baseColorFactor = glm::vec4(*value.m_second);
-			}
-			if (name == "material.alphaCutoff"_h)
-			{
-				metadata.m_alphaCutoff = glm::vec4(*value.m_second).x;
-			}
-		}
-	};
-	const auto& textures = entry.at("textures");
-	// The importer also loads samplers referenced by a material but optimized
-	// out of this program. They need a slot before a chunk can become ready.
-	for (const auto& texture : textures)
-	{
-		if (!texture.at("target").get<bool>())
-		{
-			RegisterImage(texture, catalog, false);
-		}
-	}
-	auto* importer = App::GetSubmodule<TextureImporter>();
-	for (const auto& field : layout)
-	{
-		if (field.m_type == EShaderBindingType::CombinedImageSampler)
-		{
-			TexturePtr target;
-			uint32_t slot = 0;
-			if (auto found = textures.find(field.m_name.ToString()); found != textures.end())
-			{
-				const FileId uid(Text(*found, "fileId"));
-				if (found->at("target").get<bool>())
-				{
-					target = App::GetSubmodule<AssetRegistry>()->LoadAssetFromFile<Texture>(uid);
-					if (!target || !target->GetRHI())
-					{
-						throw std::runtime_error("Missing render texture " + uid.ToString());
-					}
-				}
-				slot = static_cast<uint32_t>(importer->GetTextureIndex(uid));
-			}
-			BindSampler(material, field, slot, std::move(target));
-		}
-		else if (field.m_type == EShaderBindingType::StorageBuffer || field.m_type == EShaderBindingType::UniformBuffer)
-		{
-			driver->AddBufferToShaderBindings(bindings, field.m_name, field.m_paddedSize, field.m_binding, field.m_type);
-		}
-	}
-	apply(defaults->GetDefaultUniformsFloat());
-	apply(defaults->GetDefaultUniformsVec4());
-	if (source)
-	{
-		apply(source->GetUniformsFloat());
-		apply(source->GetUniformsVec4());
-	}
-	for (const auto& [name, image] : textures.items())
-	{
-		const auto slot = importer->GetTextureIndex(FileId(Text(image, "fileId")));
-		uniforms.SetSampler(StringHash::Runtime(name), static_cast<uint32_t>(slot));
-	}
-	uniforms.Upload();
-	bindings->RecalculateCompatibility();
-	const auto index = static_cast<uint32_t>(m_materials.Num());
-	m_materials.Add(std::move(material));
-	if (!id.empty())
-	{
-		const FileId uid(id);
-		m_materialsById[uid].Add(index);
-		if (auto loaded = App::GetSubmodule<MaterialImporter>()->GetLoadedMaterial(uid))
-		{
-			loaded->UpdateRHIResource();
-		}
-	}
 }
 
 void Package::RefreshMaterial(uint32_t index, const Sailor::Material& source)
@@ -178,7 +64,7 @@ void Package::RefreshMaterial(uint32_t index, const Sailor::Material& source)
 	auto bindings = material.rhi->GetBindings();
 	for (const auto slot : previous)
 	{
-		m_images[slot - 1].users.RemoveAll([&](const auto& user) { return user.m_first == bindings; });
+		m_images[slot - 1].users.RemoveAll([&](const auto& user) { return user.m_first == material.rhi; });
 	}
 	material.targets.Clear(false);
 	auto* importer = App::GetSubmodule<TextureImporter>();
@@ -232,11 +118,12 @@ void Package::Geometry::Upload()
 	const auto* info = App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr<ModelAssetInfoPtr>(fileId);
 	TVector<ModelImporter::MeshContext> meshes;
 	if (!model || !info || !ModelImporter::ImportGeometry("/Cache/" + file, info->GetUnitScale(),
-		info->ShouldBatchByMaterial(), info->ShouldFlipTexcoordY(), *model, meshes) || meshes.Num() != parts.Num())
+		info->ShouldBatchByMaterial(), info->ShouldFlipTexcoordY(), *model, meshes) || meshes.Num() != model->GetMeshes().Num())
 	{
 		throw std::runtime_error("Invalid model " + file);
 	}
 
+	skinned.Clear();
 	// One GPU allocation per asset. Offsets are local to this upload and never part of the scene.
 	static_assert(offsetof(VertexP3N3T3B3UV2C4I4W4, m_boneIds) == sizeof(VertexP3N3T3B3UV2C4));
 	const auto levels = info->ShouldGenerateLods() ? (std::min)(8u, info->GetNumGeneratedLods()) : 0u;
@@ -246,14 +133,14 @@ void Package::Geometry::Upload()
 	for (size_t i = 0; i < meshes.Num(); ++i)
 	{
 		auto& data = meshes[i];
-		const auto& part = parts[i];
-		if (!data.HasGeometry() || data.sourceMeshIndex != static_cast<int32_t>(part.meshIndex) || data.materialSlot != part.slot)
+		auto& base = model->GetMeshes()[i];
+		if (!data.HasGeometry() || data.materialSlot != base->m_materialIndex)
 		{
 			throw std::runtime_error("Mismatched primitive in " + file);
 		}
-		auto& base = model->GetMeshes()[i];
+		skinned.Add(data.skinned);
 		base->m_bounds = data.bounds;
-		base->m_vertexDescription = part.skinned ? driver->GetOrAddVertexDescription<VertexP3N3T3B3UV2C4I4W4>() :
+		base->m_vertexDescription = data.skinned ? driver->GetOrAddVertexDescription<VertexP3N3T3B3UV2C4I4W4>() :
 			driver->GetOrAddVertexDescription<VertexP3N3T3B3UV2C4>();
 		const auto stride = base->m_vertexDescription->GetVertexStride();
 		const auto vertices = [&](RHIMeshPtr& mesh, const auto& source)
@@ -313,7 +200,7 @@ void Package::Geometry::Upload()
 		if (info->ShouldKeepCpuBuffers())
 		{
 			model->GetCpuMeshes().Add({ std::move(data.outVertices), std::move(data.outIndices), data.bounds,
-				static_cast<int32_t>(part.slot) });
+				static_cast<int32_t>(data.materialSlot) });
 		}
 	}
 	const auto storage = driver->CreateBuffer_Immediate(bytes.GetData(), bytes.Num(), VertexBuffer_Bit | IndexBuffer_Bit);
@@ -337,6 +224,10 @@ void Package::Bind(Model& model, const TerrainMesh* terrain)
 	proxy.m_lodPolicy.m_bEnabled = true;
 	const auto add = [&](const RHIMeshPtr& mesh, const glm::mat4& transform, size_t part)
 	{
+		if (model.materials[part] < 0)
+		{
+			throw std::runtime_error("Missing material for " + m_geometry[model.geometry].file);
+		}
 		const auto& material = m_materials[model.materials[part]];
 		proxy.m_meshes.Add(mesh);
 		proxy.m_meshModelMatrices.Add(transform);
@@ -376,6 +267,33 @@ void Package::Bind(Model& model, const TerrainMesh* terrain)
 	{
 		const auto id = m_geometry[model.geometry].fileId;
 		const auto asset = AssetRegistry::Source::Get().m_entries[id].cached.DynamicCast<Sailor::Model>();
+		// Resolve slots from the imported GLB and current component overrides.
+		const auto& defaults = App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr<ModelAssetInfoPtr>(id)->GetDefaultMaterials();
+		model.materials.Clear();
+		for (size_t i = 0; i < asset->GetMeshes().Num(); ++i)
+		{
+			const size_t slot = asset->GetMeshes()[i]->m_materialIndex;
+			const auto uid = slot < model.overrides.Num() && model.overrides[slot] ? model.overrides[slot] :
+				slot < defaults.Num() ? defaults[slot] : FileId{};
+			int32_t material = -1;
+			const TVector<uint32_t>* candidates = nullptr;
+			if (m_materialsById.Find(uid, candidates))
+			{
+				for (auto candidate : *candidates)
+				{
+					if (m_materialSources[candidate].skinned == m_geometry[model.geometry].skinned[i])
+					{
+						material = static_cast<int32_t>(candidate);
+						break;
+					}
+				}
+			}
+			model.materials.Add(material);
+		}
+		if (model.meshIndex != Sailor::Model::AllMeshes && !asset->IsSourceMeshIndexValid(model.meshIndex))
+		{
+			throw std::runtime_error("Invalid mesh selection for " + id.ToString());
+		}
 		model.bounds = asset->GetBoundsAABB(model.meshIndex);
 		if (model.meshIndex == Sailor::Model::AllMeshes)
 		{
@@ -400,79 +318,72 @@ void Package::Bind(Model& model, const TerrainMesh* terrain)
 	model.topology = TRefPtr<RHISceneProxyResource>::Make(std::move(proxy));
 }
 
-// Read the layout before any component resolves a FileId. The headless
-// validator and the player build the same model objects without a device.
-void Package::Prepare(Json manifest)
+void Package::Prepare()
 {
-	const auto& meshes = manifest.at("meshes");
-	m_geometry.Resize(meshes.size());
-	for (uint32_t i = 0; i < meshes.size(); ++i)
+	for (const auto& pair : AssetRegistry::Source::Get().m_entries)
 	{
-		const auto& entry = meshes.at(i);
-		auto& geometry = m_geometry[i];
-		geometry.fileId = FileId(Text(entry, "fileId"));
-		geometry.file = Text(entry, "file");
-		if (!geometry.fileId || m_geometryById.ContainsKey(geometry.fileId) || entry.at("parts").empty())
+		const auto& data = pair.m_second->data;
+		const auto type = data["type"].Scalar();
+		if (type == "model")
 		{
-			throw std::runtime_error("Invalid model catalog.");
+			m_geometryById[pair.m_first] = static_cast<uint32_t>(m_geometry.Num());
+			m_geometry.Add(Geometry{ pair.m_first, data["file"].as<std::string>() });
 		}
-		m_geometryById.Add(geometry.fileId, i);
-		for (const auto& part : entry.at("parts"))
+		else if (type == "material")
 		{
-			geometry.parts.Add({ part.at("meshIndex"), part.at("slot"), part.at("skinned") });
-		}
-	}
-	for (const auto& entry : manifest.at("models"))
-	{
-		Model model{ entry.at("geometry"), entry.at("meshIndex") };
-		if (model.geometry >= m_geometry.Num() || entry.at("materials").size() != m_geometry[model.geometry].parts.Num())
-		{
-			throw std::runtime_error("Invalid model layout.");
-		}
-		for (const auto& material : entry.at("materials"))
-		{
-			const auto index = material.get<int32_t>();
-			const auto& part = m_geometry[model.geometry].parts[model.materials.Num()];
-			const bool selected = model.meshIndex == Sailor::Model::AllMeshes || model.meshIndex == static_cast<int32_t>(part.meshIndex);
-			if (selected ? (index < 0 || static_cast<size_t>(index) >= manifest.at("materials").size()) : index != -1)
+			for (const bool skinned : { false, true })
 			{
-				throw std::runtime_error("Invalid material binding.");
+				if (const auto program = data[skinned ? "skinnedProgram" : "program"])
+				{
+					m_materialSources.Add({ pair.m_first, StringHash::Runtime(program.Scalar()), skinned, {} });
+				}
 			}
-			model.materials.Add(index);
 		}
-		for (const auto& id : entry.at("overrides"))
-		{
-			model.overrides.Add(FileId(id.get_ref<const std::string&>()));
-		}
-		m_geometry[model.geometry].variants.Add(static_cast<uint32_t>(m_models.Num()));
-		m_models.Add(std::move(model));
 	}
-	m_sourceCount = static_cast<uint32_t>(m_models.Num());
-	m_manifest = std::move(manifest);
+}
+
+uint32_t Package::TerrainMaterial(FileId id, const TVector<FileId>& layers)
+{
+	const auto program = id ? AssetRegistry::Source::Get().m_entries[id].data["terrainProgram"].as<std::string>() : "landscape";
+	const auto index = static_cast<uint32_t>(m_materialSources.Num());
+	m_materialSources.Add({ id, StringHash::Runtime(program), false, layers });
+	return index;
 }
 
 void Package::Load(const uint8_t* noise, size_t noiseLength)
 {
-	const auto manifest = std::move(m_manifest);
-	m_streaming = AssetRegistry::Source::Get().InitializeTextures();
-	const auto& catalog = manifest.at("images");
-	for (const auto& [key, bindings] : manifest.at("graphSamplers").items())
+	auto& source = AssetRegistry::Source::Get();
+	auto* registry = App::GetSubmodule<AssetRegistry>();
+	m_streaming = source.InitializeTextures();
+	for (const auto& pair : source.m_entries)
 	{
-		auto& samplers = m_samplers[FileId(key)];
-		for (const auto& [name, texture] : bindings.items())
+		if (pair.m_second->data["type"].Scalar() != "renderer")
 		{
-			samplers.Add({ StringHash::Runtime(name), RegisterImage(texture, catalog, true) });
+			continue;
+		}
+		const Settings::GraphicsExtent extent{ 1280, 720 };
+		const auto graph = App::GetSubmodule<FrameGraphImporter>()->LoadFrameGraphAsset(pair.m_first, &extent);
+		auto& samplers = m_samplers[pair.m_first];
+		bool dither = false;
+		for (const auto& entry : graph->m_samplers)
+		{
+			const auto& sampler = *entry.m_second;
+			const auto uid = sampler.m_fileId ? sampler.m_fileId : registry->GetOrLoadFile(sampler.m_path);
+			const bool pattern = sampler.m_name == "g_ditherPatternSampler";
+			samplers.Add({ StringHash::Runtime(sampler.m_name), RegisterImage(uid, true, pattern) });
+			dither |= pattern;
+		}
+		if (!dither && ShaderCompiler::Source::Get().m_programs.ContainsKey("skyDither"_h))
+		{
+			samplers.Add({ "g_ditherPatternSampler"_h, RegisterImage(registry->GetOrLoadFile("Textures/DitherPattern.png"), true, true) });
 		}
 	}
-	if (!manifest.at("sky").is_null())
+	if (noiseLength)
 	{
-		m_sky = RegisterImage(manifest.at("sky"), catalog, true);
+		m_sky = RegisterImage(registry->GetOrLoadFile("Textures/CloudsMap.png"), true);
 		LoadClouds(noise, noiseLength);
 	}
-	for (const auto& entry : manifest.at("materials"))
-	{
-		LoadMaterial(entry, catalog);
-	}
+	source.LoadMaterials();
 	m_files.Clear();
 	for (uint32_t i = 0; i < m_geometry.Num(); ++i)
 	{
@@ -486,11 +397,14 @@ void Package::Load(const uint8_t* noise, size_t noiseLength)
 			}
 		}
 	}
-	for (const auto& material : manifest.at("terrainMaterials"))
+	for (size_t i = 0; i < m_materialSources.Num(); ++i)
 	{
-		for (const auto slot : m_materials[material.get<size_t>()].metadata.m_textureSamplers)
+		if (!m_materialSources[i].layers.IsEmpty())
 		{
-			RequestImage(slot);
+			for (const auto slot : m_materials[i].metadata.m_textureSamplers)
+			{
+				RequestImage(slot);
+			}
 		}
 	}
 }
@@ -550,48 +464,53 @@ void Package::BindSamplers(const FileId& id, RHIFrameGraph& graph)
 	}
 }
 
-uint32_t Package::FindModel(FileId id, int32_t mesh, const TVector<MaterialPtr>& materials) const
+uint32_t Package::VegetationModel(FileId id, int32_t mesh, FileId material)
+{
+	if (!id)
+	{
+		return UINT32_MAX;
+	}
+	TVector<MaterialPtr> materials;
+	if (material)
+	{
+		auto* registry = App::GetSubmodule<AssetRegistry>();
+		const auto& defaults = registry->GetAssetInfoPtr<ModelAssetInfoPtr>(id)->GetDefaultMaterials();
+		auto value = registry->LoadAssetFromFile<Sailor::Material>(material);
+		for (size_t i = 0; i < (std::max)(size_t{ 1 }, defaults.Num()); ++i)
+		{
+			materials.Add(value);
+		}
+	}
+	return FindModel(id, mesh, materials);
+}
+
+uint32_t Package::FindModel(FileId id, int32_t mesh, const TVector<MaterialPtr>& materials)
 {
 	const uint32_t* index = nullptr;
 	if (!m_geometryById.Find(id, index))
 	{
 		return UINT32_MAX;
 	}
-	uint32_t best = UINT32_MAX;
-	size_t bestMatch = 0;
-	for (const auto source : m_geometry[*index].variants)
+	auto& variants = m_geometry[*index].variants;
+	for (const auto source : variants)
 	{
-		const auto& overrides = m_models[source].overrides;
-		if (m_models[source].meshIndex != mesh)
+		const auto& variant = m_models[source];
+		if (variant.meshIndex == mesh && variant.overrides.Num() == materials.Num() &&
+			std::equal(variant.overrides.begin(), variant.overrides.end(), materials.begin(),
+				[](FileId uid, const MaterialPtr& m) { return uid == (m ? m->GetFileId() : FileId{}); }))
 		{
-			if (best == UINT32_MAX && m_models[source].meshIndex == Sailor::Model::AllMeshes && overrides.IsEmpty())
-			{
-				best = source;
-			}
-			continue;
-		}
-		// A partial override can match several permutations. Prefer the most specific.
-		size_t match = 1;
-		for (size_t i = 0; i < overrides.Num(); ++i)
-		{
-			if (!overrides[i])
-			{
-				continue;
-			}
-			if (i >= materials.Num() || !materials[i] || materials[i]->GetFileId() != overrides[i])
-			{
-				match = 0;
-				break;
-			}
-			++match;
-		}
-		if (match > bestMatch)
-		{
-			bestMatch = match;
-			best = source;
+			return source;
 		}
 	}
-	return best;
+	Model model{ *index, mesh };
+	for (const auto& material : materials)
+	{
+		model.overrides.Add(material ? material->GetFileId() : FileId{});
+	}
+	const auto source = static_cast<uint32_t>(m_models.Num());
+	variants.Add(source);
+	m_models.Add(std::move(model));
+	return source;
 }
 
 bool Package::RequestGeometry(uint32_t index, bool retry)
@@ -614,13 +533,13 @@ bool Package::RequestGeometry(uint32_t index, bool retry)
 
 bool Package::Request(uint32_t source)
 {
-	if (source >= m_models.Num())
+	if (source >= TerrainBase ? source - TerrainBase >= m_terrainModels.Num() : source >= m_models.Num())
 	{
 		throw std::runtime_error("Unknown packaged mesh.");
 	}
-	auto& model = m_models[source];
+	auto& model = source >= TerrainBase ? m_terrainModels[source - TerrainBase] : m_models[source];
 	bool ready = true;
-	if (source < m_sourceCount)
+	if (source < TerrainBase)
 	{
 		const auto id = m_geometry[model.geometry].fileId;
 		if (!AssetRegistry::Source::Get().m_entries[id].cached)
@@ -691,12 +610,12 @@ void Package::ReleaseGeometry(FileId id)
 void Package::Publish(const Frame& frame)
 {
 	auto* meshes = frame.world.GetECS<StaticMeshRendererECS>();
-	m_models.Resize(m_sourceCount + frame.terrain.Num());
+	m_terrainModels.Resize(frame.terrain.Num());
 	for (size_t i = 0; i < frame.terrain.Num(); ++i)
 	{
 		const auto& terrain = frame.terrain[i];
 		const auto& chunk = *terrain.chunk;
-		auto& model = m_models[m_sourceCount + i];
+		auto& model = m_terrainModels[i];
 		if (model.topology && model.revision == chunk.revision)
 		{
 			continue;
@@ -738,7 +657,7 @@ void Package::Publish(const Frame& frame)
 				live = { identity, source, {}, component ? component->GetModel() : ModelPtr{} };
 			}
 		}
-		else if (live.identity == identity && live.source < m_sourceCount && Request(live.source))
+		else if (live.identity == identity && live.source < m_models.Num() && Request(live.source))
 		{
 			// Keep the current model and its mip floor until a replacement is drawable.
 			source = live.source;
@@ -749,7 +668,7 @@ void Package::Publish(const Frame& frame)
 			meshes->SetPackagedInstance(i, nullptr);
 			continue;
 		}
-		const auto& model = m_models[source];
+		const auto& model = source >= TerrainBase ? m_terrainModels[source - TerrainBase] : m_models[source];
 		RHISceneInstanceRecord record;
 		record.m_producerKey = identity;
 		auto topology = model.topology;

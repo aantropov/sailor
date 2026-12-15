@@ -127,6 +127,18 @@ add_executable(YamlUtilsContractTests
     YamlUtilsContractTests.cpp
 )
 
+# Drive the same C++ package writer from the editor contract tests, without a browser or SDK.
+add_executable(AssetPackageFixture AssetPackageFixture.cpp
+    ${SAILOR_RUNTIME_DIR}/AssetRegistry/Packaging/AssetPackage.cpp
+    ${SAILOR_RUNTIME_DIR}/AssetRegistry/Packaging/ModelPackage.cpp
+    ${SAILOR_RUNTIME_DIR}/AssetRegistry/Packaging/TexturePackage.cpp
+    ${SAILOR_RUNTIME_DIR}/AssetRegistry/Packaging/ShaderPackage.cpp)
+target_link_libraries(AssetPackageFixture PRIVATE Sailor::Runtime)
+target_compile_definitions(AssetPackageFixture PRIVATE STB_IMAGE_STATIC STB_IMAGE_IMPLEMENTATION)
+if(WIN32)
+    sailor_stage_workspace_test_runtime(AssetPackageFixture)
+endif()
+
 foreach(suite IN ITEMS EcsLifecycleContractTests ScenePublicationContractTests PrefabDocumentContractTests ReflectionProbeContractTests)
     add_executable(${suite} ${suite}.cpp)
     target_compile_features(${suite} PRIVATE cxx_std_20)

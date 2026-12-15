@@ -1,4 +1,6 @@
 #include "WorldStreamingComponent.h"
+#include "AssetRegistry/World/WorldDependencies.h"
+#include "Math/Bounds.h"
 #include "AssetRegistry/AssetRegistry.h"
 #include "Engine/GameObject.h"
 #include "Engine/World.h"
@@ -18,6 +20,7 @@ namespace Sailor
 		};
 		Tasks::TaskPtr<LoadedManifest> m_task;
 		TUniquePtr<WorldStreaming::WorldChunkStreamer> m_streamer;
+		Math::Frustum m_view;
 		float m_reportTime = 0;
 	};
 
@@ -98,22 +101,21 @@ namespace Sailor
 		{
 			return;
 		}
-		glm::vec3 observer;
-		if (m_observer)
+		Math::Transform transform;
+		CameraData camera;
+		const bool hasCamera = GetWorld()->GetECS<CameraECS>()->TryGetActiveCamera(transform, camera);
+		if (!hasCamera && !m_observer)
 		{
-			observer = glm::vec3(m_observer->GetTransformComponent().GetWorldPosition());
+			return;
 		}
-		else
+		if (hasCamera)
 		{
-			Math::Transform transform;
-			CameraData camera;
-			if (!GetWorld()->GetECS<CameraECS>()->TryGetActiveCamera(transform, camera))
-			{
-				return;
-			}
-			observer = glm::vec3(transform.m_position);
+			m_streaming->m_view.ExtractFrustumPlanes(transform.Matrix(), camera.GetAspect(), camera.GetFov(),
+				camera.GetZNear(), camera.GetZFar());
 		}
-		m_streaming->m_streamer->Update(observer);
+		const auto observer = m_observer ? glm::vec3(m_observer->GetTransformComponent().GetWorldPosition()) :
+			glm::vec3(transform.m_position);
+		m_streaming->m_streamer->Update(observer, hasCamera ? &m_streaming->m_view : nullptr);
 		m_streaming->m_reportTime += deltaTime;
 		if (m_streaming->m_reportTime >= 5.0f)
 		{
@@ -134,4 +136,9 @@ namespace Sailor
 	{
 		return m_streaming && m_streaming->m_streamer ? m_streaming->m_streamer->GetStatistics() : WorldStreaming::Statistics{};
 	}
+}
+
+void Sailor::WorldStreamingComponent::CollectDependencies(const YAML::Node& props, WorldDependencies& out)
+{
+	out.manifests.Insert(props["manifestPath"].as<std::string>());
 }

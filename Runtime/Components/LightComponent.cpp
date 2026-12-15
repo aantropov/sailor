@@ -1,4 +1,5 @@
 #include "Components/LightComponent.h"
+#include "AssetRegistry/World/WorldDependencies.h"
 #include "Engine/GameObject.h"
 #include "ECS/TransformECS.h"
 #include "ECS/LightingECS.h"
@@ -170,5 +171,13 @@ void LightComponent::SetShadowFilter(ELightShadowFilter value)
 	{
 		lightData.m_shadowFilter = value;
 		lightData.MarkDirty();
+	}
+}
+
+void Sailor::LightComponent::CollectDependencies(const YAML::Node& props, WorldDependencies& out)
+{
+	if (props["shadowType"].as<std::string>("PCF") != "None")
+	{
+		out.startup["shadows"] = true;
 	}
 }

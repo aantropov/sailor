@@ -140,10 +140,10 @@ async function start() {
         throw new Error("WebGPU is unavailable. Open this game in a WebGPU browser on localhost or HTTPS.");
     }
     let diagnostic;
-    const [adapter, game, manifest, scene, catalog, { programs, requiredLimits }] = await Promise.all([
+    const [adapter, game, content, scene, catalog, { programs, requiredLimits }] = await Promise.all([
         navigator.gpu.requestAdapter({ powerPreference: "high-performance" }),
         createSailor({ canvas, printErr: text => { diagnostic = text; console.error(text); } }),
-        load("game.json").then(r => r.json()), load("scene.world").then(r => r.arrayBuffer()),
+        load("files.json").then(r => r.json()), load("scene.world").then(r => r.arrayBuffer()),
         load("assets.yaml").then(r => r.arrayBuffer()),
         load("shaders.json").then(r => r.json())
     ]);
@@ -151,7 +151,6 @@ async function start() {
     {
         throw new Error("No WebGPU device is available. Check browser hardware acceleration.");
     }
-    document.title = loading.querySelector("h1").textContent = manifest.name;
     progress.value = 1;
     message.textContent = "Preparing graphics…";
     const features = ["float32-filterable"];
@@ -191,7 +190,7 @@ async function start() {
     resize();
     game.preinitializedWebGPUDevice = device;
     const files = prepareAssets(game, load, stop, device.limits.maxTextureDimension2D);
-    const clouds = manifest.sky ? await (await load("Clouds.bin")).arrayBuffer() : new ArrayBuffer(0);
+    const clouds = programs.sky ? await (await load("Clouds.bin")).arrayBuffer() : new ArrayBuffer(0);
     if (run.signal.aborted)
     {
         return;
@@ -199,12 +198,13 @@ async function start() {
     progress.value = 3;
     message.textContent = "Starting world…";
     bindInput(game);
-    const objects = await startGame(game, scene, catalog, manifest,
+    const objects = await startGame(game, scene, catalog, content,
         file => load(file).then(response => response.arrayBuffer()), canvas.width, canvas.height);
-    if (objects !== manifest.objects)
+    if (objects < 0)
     {
         throw new Error(diagnostic || "The scene does not match the build.");
     }
+    document.title = loading.querySelector("h1").textContent = game.worldName;
     run.signal.addEventListener("abort", () => game._SailorCloseAudio(), { once: true });
     if (!initRenderer(game, programs, clouds))
     {

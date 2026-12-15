@@ -1,4 +1,5 @@
 #include "WorldChunkStreamer.h"
+#include "Math/Bounds.h"
 #include "AssetRegistry/World/WorldPrefabImporter.h"
 #include "AssetRegistry/Model/ModelImporter.h"
 #include "AssetRegistry/Material/MaterialImporter.h"
@@ -44,8 +45,15 @@ namespace Sailor::WorldStreaming
 		WorldPtr m_world;
 		Manifest m_manifest;
 		TVector<Instance> m_instances;
-		TVector<TPair<float, size_t>> m_order;
-		glm::vec2 m_lastPosition{ std::numeric_limits<float>::infinity() };
+		struct Transition
+		{
+			float distance;
+			size_t index;
+			EChunkDetail wanted;
+		};
+		TVector<Transition> m_order;
+		TVector<glm::vec3> m_viewCorners;
+		glm::vec3 m_lastPosition{ std::numeric_limits<float>::infinity() };
 		Statistics m_totals;
 		std::string m_diagnostic;
 
@@ -364,12 +372,12 @@ namespace Sailor::WorldStreaming
 				}
 				const auto& properties = components[0].GetProperties();
 				const YAML::Node* model = nullptr;
-				if (!properties.Find("model", model) || !model->IsMap() || !(*model)["fileId"].IsScalar())
+				if (!properties.Find("model", model))
 				{
 					Fail(index, "chunk world requires a model asset reference");
 					return false;
 				}
-				const FileId modelId((*model)["fileId"].Scalar());
+				const auto modelId = model->as<FileId>(FileId::Invalid);
 				const auto& representation = Representation(index, instance.m_loading);
 				if (!modelId || !representation.m_models.Contains(modelId))
 				{
@@ -467,40 +475,61 @@ namespace Sailor::WorldStreaming
 		}
 		m_state->m_instances.Clear();
 		m_state->m_order.Clear();
-		m_state->m_lastPosition = glm::vec2(std::numeric_limits<float>::infinity());
+		m_state->m_viewCorners.Clear();
+		m_state->m_lastPosition = glm::vec3(std::numeric_limits<float>::infinity());
 	}
 
-	void WorldChunkStreamer::Update(const glm::vec3& observer)
+	void WorldChunkStreamer::Update(const glm::vec3& observer, const Math::Frustum* view)
 	{
 		auto& state = *m_state;
-		if (!std::isfinite(observer.x) || !std::isfinite(observer.z))
+		if (!std::isfinite(observer.x) || !std::isfinite(observer.y) || !std::isfinite(observer.z))
 		{
 			return;
 		}
-		const glm::vec2 position(observer.x, observer.z);
-		if (state.m_lastPosition != position)
+		// Rotating the camera or changing its projection can expose distant chunks in place.
+		const bool viewChanged = view ? state.m_viewCorners != view->GetCorners() : !state.m_viewCorners.IsEmpty();
+		if (state.m_lastPosition != observer || viewChanged)
 		{
-			state.m_lastPosition = position;
+			state.m_lastPosition = observer;
+			if (view)
+			{
+				state.m_viewCorners = view->GetCorners();
+			}
+			else
+			{
+				state.m_viewCorners.Clear(false);
+			}
 			state.m_order.Clear(false);
 			state.m_order.Reserve(state.m_instances.Num());
 			for (size_t i = 0; i < state.m_instances.Num(); ++i)
 			{
 				const auto& instance = state.m_instances[i];
-				const float distance = DistanceToChunk(state.m_manifest.m_chunks[i], observer);
-				if (instance.m_requests || SelectDetail(state.m_manifest, distance, instance.m_resident) != instance.m_resident)
+				const auto& chunk = state.m_manifest.m_chunks[i];
+				const float distance = DistanceToChunk(chunk, observer);
+				auto wanted = SelectDetail(state.m_manifest, distance, instance.m_resident);
+				if (view && wanted == EChunkDetail::Unloaded)
 				{
-					state.m_order.Emplace(distance, i);
+					Math::AABB bounds;
+					bounds.m_min = chunk.m_min;
+					bounds.m_max = chunk.m_max;
+					if (view->OverlapsAABB(bounds))
+					{
+						wanted = EChunkDetail::ProxyFar;
+					}
+				}
+				if (instance.m_requests || wanted != instance.m_resident)
+				{
+					state.m_order.Add({ distance, i, wanted });
 				}
 			}
-			state.m_order.Sort([](const auto& a, const auto& b) { return a.First() < b.First(); });
+			state.m_order.Sort([](const auto& a, const auto& b) { return a.distance < b.distance; });
 		}
 		uint32_t published = 0;
 		// Keep only unfinished transitions while the observer stays in place.
 		state.m_order.RemoveAll([&](const auto& entry)
 		{
-			const auto& [distance, i] = entry;
+			const auto& [distance, i, wanted] = entry;
 			auto& instance = state.m_instances[i];
-			const auto wanted = SelectDetail(state.m_manifest, distance, instance.m_resident);
 			if (wanted == EChunkDetail::Unloaded)
 			{
 				state.Unload(i);
@@ -521,7 +550,7 @@ namespace Sailor::WorldStreaming
 
 		// Publishing or retiring an old request can free a slot anywhere in the
 		// queue. Assign those slots from the nearest unfinished chunk again.
-		for (const auto& [distance, i] : state.m_order)
+		for (const auto& [distance, i, wanted] : state.m_order)
 		{
 			if (state.m_totals.m_pendingChunks >= state.m_manifest.m_maxConcurrentLoads)
 			{
@@ -530,7 +559,7 @@ namespace Sailor::WorldStreaming
 			const auto& instance = state.m_instances[i];
 			if (!instance.m_requests && state.m_world->GetCurrentFrame() >= instance.m_retryFrame)
 			{
-				state.Start(i, SelectDetail(state.m_manifest, distance, instance.m_resident));
+				state.Start(i, wanted);
 			}
 		}
 	}

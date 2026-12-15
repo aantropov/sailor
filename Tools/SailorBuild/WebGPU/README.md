@@ -20,8 +20,8 @@ driver. The editor and the command line use the same exporter.
 
 The first build configures a separate wasm32 vcpkg manifest. It installs the
 native shader tools and target libraries. Emscripten downloads its EmDawnWebGPU
-port on first use. The Node.js bundled with emsdk runs the shader compiler and
-validates the exported world. The site needs no build tools.
+port on first use. The Node.js bundled with emsdk runs the engine to collect resource
+requests, compiles shaders and validates the exported world. The site needs no build tools.
 
 ## Export and run
 
@@ -79,10 +79,25 @@ A click or key press may be needed for sound.
   independently of render resolution. The WebGPU overlay supports the default
   font atlas and built-in widgets. Custom GPU textures and draw callbacks are
   unsupported.
-- Export resolves project assets before engine assets and expands linked prefabs
-  with their instance overrides. Keep the imported sidecars alongside the
-  source content. The exporter reads glTF and GLB meshes, material overrides,
-  textures and referenced audio clips. Instances share geometry and index LODs.
+- The editor and CLI select a startup world and invoke the engine. Both
+  targets use [CollectWorldDependencies](../../../Runtime/AssetRegistry/World/WorldDependencies.cpp)
+  to inspect reflected scene data, linked prefabs, overrides and static
+  chunks. This step creates no gameplay objects. The build preserves the
+  original world and prefab documents. The player resolves linked instances
+  when loading the world.
+- Desktop builds run the native asset registry on a private content copy.
+  With a startup world, `--prepare-game-assets --world` also loads the game
+  module and validates the required FileIds before packaging the folders or
+  archives.
+- The HTTP build runs `SailorAssetBuilder` under Node.js. CMake links this
+  tool and the player against the same engine and game objects. The
+  [C++ writer](../../../Runtime/AssetRegistry/Packaging) uses the model
+  importer for mesh and LOD slots, the engine's texture decoder and mip
+  filter, and the frame graph, material and shader asset readers. Node.js
+  mounts the content directories, hashes payloads and runs the shader tools.
+  The builder and its host filesystem stay outside the published site.
+  Keep the imported sidecars alongside the source content.
+  Instances share geometry and index LODs.
   For authored mesh LODs, declare `MSFT_lod` and select a glTF scene.
   Reference the lower-detail nodes from the base node only. A lower-detail
   node cannot also be visible in the scene or shared between LOD chains.
@@ -116,19 +131,46 @@ A click or key press may be needed for sound.
   are mounted in the WASM file system under `Content/`. Local writes live
   only for the page session. Avoid placing private files in these locations.
 
+## Declaring game dependencies
+
+Desktop and WebGPU builds use the same read-only source index in
+`AssetRegistry`. Both register the game module before collecting dependencies.
+Reflected `FileId` and asset object references are discovered recursively in
+value types and lists. A string containing a GUID is still a string.
+
+A component can declare additional dependencies using a public static
+`void CollectDependencies(const YAML::Node& props, Sailor::WorldDependencies& out)`
+method. Include `AssetRegistry/World/WorldDependencies.h` in the implementation.
+Use `out.Require(id)` for assets selected by code. The build runs the hook on
+serialized properties without creating a live gameplay object. The hook
+supplements the references found by reflection.
+
 ## Scene and package layout
 
-`scene.world` contains the world name and prefabs. Components refer to assets by
-`FileId`. Changing the order or size of packaged data leaves these references
-intact. `assets.yaml` stores the read-only catalog, graphics settings
-and streaming metadata. The registry creates typed metadata before loading
-prefabs. Components and game code use the usual asset factories. A normal
-unload request runs during garbage collection. The `Force` variant waits for
-outstanding work and reports failure while a consumer still holds the object.
+`scene.world`, streamed `.world` files and referenced `.prefab` files are
+byte-for-byte copies of their sources. A linked instance keeps its source
+`FileId`, identity map and overrides in the world. At startup, `WorldPrefab`
+resolves each source and reconciles its IDs. `World::Instantiate` creates
+independent gameplay objects and resolves references inside each hierarchy.
+Only the editor keeps authoring links on live objects.
 
-The player uses `game.json` to locate models, material bindings, textures
-and source files. Each model has a single `<FileId>.glb` file with a
-32-digit hexadecimal name. Export copies self-contained GLBs byte for
+Asset references use `FileId` regardless of package order. The HTTP site
+is one loose content root. Its `assets.yaml` maps IDs to virtual paths,
+typed metadata and published resources such as GLBs and texture levels.
+The registry creates typed metadata before loading prefabs. Graphics
+settings come from the site's `ProjectSettings.yaml`. The startup world
+provides the title and the objects. Components and game code use the usual
+asset factories. A normal unload request runs during garbage collection.
+The `Force` variant waits for outstanding work and reports failure while
+a consumer still holds the object.
+
+`files.json` maps virtual paths to HTTP payloads and inline file contents
+for the browser filesystem. The runtime reads sampler references from
+the material and renderer files. A model entry lists the local material
+slots of each source mesh. This lets the importer allocate stable mesh
+handles while the GLB downloads. The GLB supplies geometry and skinning,
+and the component supplies material overrides. Each model has a single
+`<FileId>.glb` file with a 32-digit hexadecimal name. Export copies self-contained GLBs byte for
 byte. For glTF sources with external buffers or images, it packs them
 into a self-contained GLB. The player mounts other binary resources
 as hash-named `*.data` files and places manifests and inline text at
@@ -214,7 +256,7 @@ webGPU:
   maxResolution: { width: 1920, height: 1080 }
 ```
 
-The exporter applies the override to each declared preset in `assets.yaml`.
+The exporter applies the override to each declared preset in the published `ProjectSettings.yaml`.
 It leaves the project file unchanged. Without this section the browser uses
 the same per-preset limits as the desktop player.
 
@@ -348,10 +390,14 @@ Builds stage into a temporary directory and publish only after validation.
 The project log is in `Cache/BuildLogs`. The default build tree is
 `Cache/GameBuild/WebGPU/<configuration>/<project-key>` under the engine.
 Use `--engine-build-dir` for a dedicated alternate tree. After a successful
-build, `--no-build-runtime` reuses the matching binary for content or shader
+build, `--no-build-runtime` reuses the matching player and builder for content or shader
 iterations. Rebuild normally after changing C++ or the platform toolchain.
 
 ## Run the browser tests
+
+Build the native `AssetPackageFixture` CMake target before running
+`dotnet test Editor.Tests` to exercise the C++ package writer. The tests
+look in `Binaries` or use `SAILOR_ASSET_PACKAGE_FIXTURE` for a custom output path.
 
 The smoke test uses Playwright on the test host. The example installs the
 test dependencies outside the checkout.
