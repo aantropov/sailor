@@ -380,12 +380,12 @@ void Editor::PushMessage(std::string_view msg)
 		numMessages + 1,
 		std::memory_order_relaxed));
 
-	m_messagesQueue.push(oss.str());
+	m_messagesQueue.Push(oss.str());
 }
 
 bool Editor::PullMessage(std::string& msg)
 {
-	if (m_messagesQueue.try_pop(msg))
+	if (m_messagesQueue.TryPop(msg))
 	{
 		m_numMessages.fetch_sub(1, std::memory_order_relaxed);
 		return true;

@@ -47,6 +47,12 @@ bool PostProcessNode::IsShaderReady() const
 
 void PostProcessNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transferCommandList, RHI::RHICommandListPtr commandList, const RHI::RHISceneViewSnapshot& sceneView)
 {
+	DrawFullscreen(frameGraph, transferCommandList, commandList, sceneView);
+}
+
+RHITexturePtr PostProcessNode::DrawFullscreen(RHIFrameGraphPtr& frameGraph, const RHICommandListPtr& transferCommandList,
+	const RHICommandListPtr& commandList, const RHISceneViewSnapshot& sceneView)
+{
 	SAILOR_PROFILE_FUNCTION();
 	ResetDrawCallStats();
 
@@ -64,7 +70,7 @@ void PostProcessNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 
 	if (!m_pShader || !m_pShader->IsReady() || !target)
 	{
-		return;
+		return {};
 	}
 
 	const std::string shaderName = GetName().ToString() + ":" + GetString("shader"_h);
@@ -112,7 +118,7 @@ void PostProcessNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 			!driver->UpdateShaderBinding(bindings, binding.m_name, GetSampledAttachment(binding.m_name, frameGraph.GetRawPtr())))
 		{
 			commands->EndDebugRegion(commandList);
-			return;
+			return {};
 		}
 	}
 
@@ -170,7 +176,8 @@ void PostProcessNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 	commands->BindMaterial(commandList, m_postEffectMaterial);
 	commands->BindVertexBuffer(commandList, mesh->m_vertexBuffer, 0);
 	commands->BindIndexBuffer(commandList, mesh->m_indexBuffer, 0);
-	if (commands->BindShaderBindings(commandList, m_postEffectMaterial, { sceneView.m_frameBindings, bindings, sceneView.m_rhiLightsData }))
+	const bool bBound = commands->BindShaderBindings(commandList, m_postEffectMaterial, { sceneView.m_frameBindings, bindings, sceneView.m_rhiLightsData });
+	if (bBound)
 	{
 		commands->SetViewport(commandList,
 			0, 0,
@@ -185,6 +192,7 @@ void PostProcessNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 	commands->EndRenderPass(commandList);
 
 	commands->EndDebugRegion(commandList);
+	return bBound ? target : RHITexturePtr{};
 }
 
 void PostProcessNode::Clear()

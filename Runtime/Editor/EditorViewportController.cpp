@@ -391,7 +391,7 @@ bool EditorViewport::ResolveGameObjectBounds(
 			}
 		}
 		else if (auto collisionShape =
-			component.DynamicCast<CollisionShapeComponent>())
+			component.DynamicCast<CollisionComponent>())
 		{
 			collisionShape->TryGetWorldBounds(worldMatrix, componentBounds);
 		}

@@ -2,7 +2,6 @@
 
 #include "FrameGraph/PostProcessNode.h"
 #include "RHI/MotionHistory.h"
-#include "RHI/RenderSubmission.h"
 
 namespace Sailor::Framegraph
 {
@@ -18,11 +17,6 @@ namespace Sailor::Framegraph
 		SAILOR_API void Clear() override;
 
 	private:
-		struct CameraHistory
-		{
-			TSharedPtr<const RHI::RHIMotionHistoryFrame> m_frame;
-			RHI::RHISubmissionCompletionTokenPtr m_completion;
-		};
-		TVector<CameraHistory> m_history;
+		RHI::RHIMotionHistory m_history;
 	};
 }

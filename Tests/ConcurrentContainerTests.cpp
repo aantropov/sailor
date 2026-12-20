@@ -11,6 +11,7 @@
 
 #include "Containers/ConcurrentMap.h"
 #include "Containers/ConcurrentSet.h"
+#include "Containers/DispatchQueue.h"
 #include "Core/StringHash.h"
 #include "Engine/Object.h"
 #include "Memory/WeakPtr.hpp"
@@ -22,6 +23,19 @@ namespace
 	void Require(bool condition, const char* message)
 	{
 		if (!condition) throw std::runtime_error(message);
+	}
+
+	void TestDispatchQueue()
+	{
+		TDispatchQueue<int> queue;
+		int value = -1;
+		Require(!queue.TryPop(value), "An empty queue must not return an item");
+		queue.Push(12);
+		queue.Push(34);
+		Require(queue.TryPop(value) && value == 12, "The first item must be dispatched first");
+		queue.Push(56);
+		Require(queue.TryPop(value) && value == 34 && queue.TryPop(value) && value == 56, "FIFO order must be preserved");
+		Require(!queue.TryPop(value), "Each item must be dispatched once");
 	}
 
 	struct Key
@@ -548,6 +562,7 @@ int main()
 {
 	try
 	{
+		TestDispatchQueue();
 		TestBucketCountsAndBorrowedIteration();
 		TestBorrowedEquality();
 		TestTryLockOwnership();

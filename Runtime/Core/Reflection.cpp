@@ -1,4 +1,5 @@
 #include "Reflection.h"
+#include "AssetRegistry/World/WorldDependencies.h"
 #include "Core/YamlUtils.h"
 #include "Engine/InstanceId.h"
 #include "Containers/Containers.h"
@@ -445,6 +446,29 @@ bool Reflection::ConstructObject(const std::string& typeName, void* destination)
 	return false;
 }
 
+void TypeInfo::CollectReference(const YAML::Node& value, WorldDependencies& out)
+{
+	if (!value.IsMap() || value["fileId"])
+	{
+		out.Require(FileId::FromReference(value));
+	}
+}
+
+void TypeInfo::CollectDependencies(const YAML::Node& properties, WorldDependencies& out) const
+{
+	for (const auto& field : m_assetProperties)
+	{
+		if (const auto value = properties[field.m_first]; value && !value.IsNull())
+		{
+			(*field.m_second)(value, out);
+		}
+	}
+	if (m_collectDependencies)
+	{
+		m_collectDependencies(properties, out);
+	}
+}
+
 YAML::Node TypeInfo::Serialize() const
 {
 	YAML::Node res{};
@@ -637,7 +661,9 @@ YAML::Node Reflection::ExportEngineTypes()
 	nodes.Add(ReflectEnumValues<ELightShadowFilter>());
 	nodes.Add(ReflectEnumValues<EAnimationPlayMode>());
 	nodes.Add(ReflectEnumValues<Physics::ERigidBodyMotionType>());
-	nodes.Add(ReflectEnumValues<Physics::ECollisionShapeType>());
+	// Mesh shapes have their own component and require a model reference.
+	using Shape = Physics::ECollisionShapeType;
+	nodes.Add(ReflectEnumValues<Shape, Shape::Box, Shape::Sphere, Shape::Capsule>());
 	nodes.Add(ReflectEnumValues<RHI::EFormat>());
 	nodes.Add(ReflectEnumValues<RHI::ETextureFiltration>());
 	nodes.Add(ReflectEnumValues<RHI::ETextureClamping>());
@@ -728,7 +754,14 @@ bool Utils::TryGetComponentInstanceId(
 
 ObjectPtr IReflectable::ResolveAssetDependency(const FileId& fileId, bool bImmediate)
 {
-	return App::GetSubmodule<AssetRegistry>()->LoadAssetFromFile<Object>(fileId, bImmediate);
+	auto asset = App::GetSubmodule<AssetRegistry>()->LoadAssetFromFile<Object>(fileId, bImmediate);
+#if defined(SAILOR_WEBGPU)
+	if (fileId && !asset)
+	{
+		throw std::runtime_error("Missing browser asset " + fileId.ToString());
+	}
+#endif
+	return asset;
 }
 
 ObjectPtr IReflectable::ResolveExternalDependency(const InstanceId& componentInstanceId, const TMap<InstanceId, ObjectPtr>& resolveContext)

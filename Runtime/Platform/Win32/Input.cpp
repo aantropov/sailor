@@ -1,7 +1,7 @@
 #include "Input.h"
 #include "Core/SpinLock.h"
 #include "Containers/Vector.h"
-#include "Submodules/ImGuiApi.h"
+#include "Submodules/ImGuiInput.h"
 #include <algorithm>
 #include <utility>
 #if defined(_WIN32)
@@ -245,5 +245,5 @@ void GlobalInput::ApplyEvent(const Platform::InputEvent& event)
 	default:
 		break;
 	}
-	ImGuiApi::HandleInput(event);
+	ImGuiInput::HandleInput(event);
 }

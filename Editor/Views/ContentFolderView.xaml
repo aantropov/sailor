@@ -6,16 +6,19 @@
              xmlns:content="clr-namespace:SailorEditor.Content">
 
     <Border Style="{StaticResource DockPanelBorder}">
-        <Grid x:Name="ContentDropSurface"
-              RowSpacing="0"
-              ColumnSpacing="0"
-              Padding="4"
-              BackgroundColor="Transparent">
-            <CollectionView x:Name="ContentList"
-                            Margin="0,4,0,0"
-                            SelectionMode="None"
-                            VerticalOptions="Fill"
-                            HorizontalOptions="Fill" />
+        <Grid RowDefinitions="Auto,*" RowSpacing="0">
+            <controls:TreeFilterBar x:Name="Search" Placeholder="Search folders and files (regex)" Margin="4,0" />
+            <Grid Grid.Row="1" x:Name="ContentDropSurface"
+                  RowSpacing="0"
+                  ColumnSpacing="0"
+                  Padding="4"
+                  BackgroundColor="Transparent">
+                <CollectionView x:Name="ContentList"
+                                Margin="0,4,0,0"
+                                SelectionMode="None"
+                                VerticalOptions="Fill"
+                                HorizontalOptions="Fill" />
+            </Grid>
         </Grid>
     </Border>
 </ContentView>

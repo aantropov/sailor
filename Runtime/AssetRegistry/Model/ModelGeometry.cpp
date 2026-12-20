@@ -42,13 +42,9 @@ void Sailor::ModelGeometry::SanitizeVertexFrame(RHI::VertexP3N3T3B3UV2C4I4W4& ve
 	}
 
 	glm::vec3 tangentInput;
-	glm::vec3 tangent(0.0f);
-	if (TryNormalizeDirection(vertex.m_tangent, tangentInput))
-	{
-		TryNormalizeDirection(tangentInput - normal * glm::dot(tangentInput, normal), tangent);
-	}
-
-	if (!TryNormalizeDirection(tangent, tangent))
+	glm::vec3 tangent;
+	if (!TryNormalizeDirection(vertex.m_tangent, tangentInput) ||
+		!TryNormalizeDirection(tangentInput - normal * glm::dot(tangentInput, normal), tangent))
 	{
 		const glm::vec3 axis = std::abs(normal.y) < 0.999f ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(1.0f, 0.0f, 0.0f);
 		if (!TryNormalizeDirection(glm::cross(axis, normal), tangent))

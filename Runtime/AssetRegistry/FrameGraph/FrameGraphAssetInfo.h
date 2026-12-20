@@ -28,6 +28,7 @@ namespace Sailor
 
 		virtual void GetDefaultMeta(YAML::Node& outDefaultYaml) const override;
 		AssetInfoPtr CreateAssetInfo() const override;
+		IAssetFactory* GetFactory() override;
 
 		virtual ~FrameGraphAssetInfoHandler() = default;
 	};

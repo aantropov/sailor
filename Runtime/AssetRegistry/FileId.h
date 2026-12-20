@@ -23,6 +23,7 @@ namespace Sailor
 		static const FileId Invalid;
 
 		static FileId CreateNewFileId();
+		static FileId FromReference(const YAML::Node& reference);
 		const std::string& ToString() const;
 
 		FileId() = default;

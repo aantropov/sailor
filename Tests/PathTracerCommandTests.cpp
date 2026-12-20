@@ -1506,6 +1506,7 @@ namespace Sailor::Tests
 			else if (argc > 1 && std::string_view(argv[1]) == "--gpu-world-streaming")
 			{
 				RunWorldStreamingCommandTests(workspace.Get());
+				RunPrefabImporterCommandTests(workspace.Get());
 			}
 			else if (argc > 1 && std::string_view(argv[1]) == "--gpu-packed-arenas")
 			{
@@ -1793,7 +1794,7 @@ namespace Sailor::Tests
 				arguments.AddRange({ "--workspace", root.c_str(), "--editor", "--port", "0", "--world", "" });
 				return RunGIShutdownCommandTests(static_cast<int>(arguments.Num()), arguments.GetData(), workspace.Get());
 			}
-			arguments.AddRange({ "--workspace", root.c_str(), "--editor", "--port", "0", "--pathtracer",
+			arguments.AddRange({ "--workspace", root.c_str(), "--editor", "--port", "0", "--null-audio", "--pathtracer",
 				"--in", "Quad.gltf", "--out", output.c_str(), "--camera", "Front", "--height", "16",
 				"--samples", "1", "--ambientSamples", "1", "--bounces", "1", "--ambient", "000000" });
 			Require(App::Initialize(arguments.GetData(), static_cast<int32_t>(arguments.Num())) == EAppInitializationResult::Completed,

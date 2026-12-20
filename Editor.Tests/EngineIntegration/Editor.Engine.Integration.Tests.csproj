@@ -12,6 +12,7 @@
   <ItemGroup>
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.2.2" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="SkiaSharp" Version="2.88.7" />
     <PackageReference Include="xunit" Version="2.9.2" />
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2">
       <PrivateAssets>all</PrivateAssets>
@@ -65,6 +66,7 @@
     <Compile Include="../../Editor/Content/ProjectContentStore.cs" Link="Content/ProjectContentStore.cs" />
     <Compile Include="../../Editor/Content/PrefabOverrideApplier.cs" Link="Content/PrefabOverrideApplier.cs" />
     <Compile Include="../../Editor/Workflow/WorkflowProjections.cs" Link="Workflow/WorkflowProjections.cs" />
+    <Compile Include="../../Editor/Workflow/TreeFilter.cs" Link="Workflow/TreeFilter.cs" />
     <Compile Include="../../Editor/Services/EngineLaunchContract.cs" Link="Services/EngineLaunchContract.cs" />
     <Compile Include="../../Editor/Services/EditorTypeCacheStore.cs" Link="Services/EditorTypeCacheStore.cs" />
     <Compile Include="../../Editor/Services/GlobalIlluminationContracts.cs" Link="Services/GlobalIlluminationContracts.cs" />

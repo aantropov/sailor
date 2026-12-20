@@ -165,6 +165,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.editor == 'true'
     runs-on: windows-latest
+    env:
+      SAILOR_EDITOR_SDK: 10.0.404
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -175,11 +177,17 @@ jobs:
         with:
           dotnet-version: |
             9.0.x
-            10.0.x
-      - name: Install MAUI workload
-        run: dotnet workload install maui
+            ${{ env.SAILOR_EDITOR_SDK }}
+      - name: Install Windows MAUI workload
+        shell: bash
+        run: |
+          dotnet new globaljson --sdk-version "$SAILOR_EDITOR_SDK" --roll-forward disable
+          dotnet --version
+          dotnet workload install maui-windows --version "$SAILOR_EDITOR_SDK"
       - name: Build editor
-        run: dotnet build Editor/SailorEditor.csproj -c Release -f net10.0-windows10.0.19041.0
+        run: >-
+          dotnet build Editor/SailorEditor.csproj -c Release -f net10.0-windows10.0.19041.0
+          -p:SailorReleaseTargetFramework=net10.0-windows10.0.19041.0
       - name: Test editor contracts
         run: dotnet test Editor.Tests/Editor.Contracts.Tests.csproj -c Release
       - name: Build MCP bridge

@@ -57,6 +57,9 @@ public sealed class GameBuildServiceTests : IDisposable
             Path.GetDirectoryName(Path.GetDirectoryName(invocation.FileName)) == invocation.WorkingDirectory);
         var prepare = runner.Invocations.Where(invocation => invocation.Arguments.Contains("--prepare-game-assets")).ToArray();
         Assert.Equal(2, prepare.Length);
+        Assert.DoesNotContain("--write-asset-catalog", prepare[0].Arguments);
+        Assert.Contains("--write-asset-catalog", prepare[1].Arguments);
+        Assert.Contains(runner.Invocations, call => call.Arguments.Contains("--validate-asset-catalog"));
         Assert.All(prepare, invocation => Assert.True(WorkspacePathPolicy.IsInsideRoot(invocation.WorkingDirectory, invocation.Arguments[^1])));
         Assert.DoesNotContain(prepare, invocation => invocation.Arguments.Contains(Workspace) || invocation.Arguments.Contains(Engine));
     }
@@ -177,7 +180,7 @@ public sealed class GameBuildServiceTests : IDisposable
         const string scene = "Levels/Первый ' остров.world";
         var sceneFile = Path.Combine(Workspace, "Content", scene);
         Directory.CreateDirectory(Path.GetDirectoryName(sceneFile)!);
-        File.WriteAllText(sceneFile, "scene");
+        File.WriteAllText(sceneFile, "prefabs: []");
         var executable = "SailorEngine-" + configuration + (OperatingSystem.IsWindows() ? ".exe" : "");
         File.WriteAllText(Path.Combine(Engine, "bin", executable), "runtime");
         var result = await new GameBuildService(runner).BuildAsync(Request() with
@@ -185,6 +188,10 @@ public sealed class GameBuildServiceTests : IDisposable
             Configuration = configuration, StartupScene = scene
         });
         Assert.True(result.Succeeded, result.Error);
+        var preparation = Assert.Single(runner.Invocations.Where(call =>
+            call.Arguments.Contains("--prepare-game-assets") && call.Arguments.Contains("--world")));
+        Assert.Equal(scene, preparation.Arguments[2]);
+        Assert.Equal(preparation.WorkingDirectory, preparation.Arguments[^1]);
         var invocation = Assert.IsType<WorkspaceProcessInvocation>(result.RunInvocation);
         Assert.Equal(Path.Combine(result.OutputDirectory, "bin", executable), invocation.FileName);
         Assert.Equal(result.OutputDirectory, invocation.WorkingDirectory);

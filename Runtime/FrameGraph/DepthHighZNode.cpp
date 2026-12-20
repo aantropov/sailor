@@ -31,7 +31,7 @@ void DepthHighZNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr
 
 	const size_t numMipBindings = highZRenderTarget->GetMipLevels() - 1;
 	if (!depthSurface && depthAttachment == frameGraph->GetRenderTarget("DepthBuffer"_h) &&
-		App::GetSubmodule<RHI::Renderer>()->GetMsaaSamples() != EMsaaSamples::Samples_1)
+		frameGraph->UsesMsaa())
 	{
 		// Read the attachment written by the depth prepasses, before native resolve
 		// can lose uncovered samples. The device may clamp the requested MSAA count.
@@ -68,8 +68,21 @@ void DepthHighZNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr
 		m_computeDepthHighZBindings.Clear();
 		m_computeDepthHighZBindings.Resize(numMipBindings);
 
-		// Keep every descriptor valid at the tail; the pushed mip count prevents
-		// writes through unused outputs that alias the final mip view.
+		// Writable storage views must be disjoint even for outputs disabled
+		// by the mip count. Retain the two tail views through the bindings.
+		auto output = [&](uint32_t mip) -> RHITexturePtr
+		{
+			if (mip < highZRenderTarget->GetMipLevels())
+			{
+				return highZRenderTarget->GetMipLayer(mip);
+			}
+#if defined(SAILOR_WEBGPU)
+			return driver->CreateTexture(nullptr, 0, glm::ivec3(1), 1, ETextureType::Texture2D,
+				highZRenderTarget->GetFormat(), ETextureFiltration::Nearest, ETextureClamping::Clamp, Storage_Bit);
+#else
+			return highZRenderTarget->GetMipLayer(highZRenderTarget->GetMipLevels() - 1u);
+#endif
+		};
 		for (uint32_t i = 0; i < highZRenderTarget->GetMipLevels() - 1; ++i)
 		{
 			auto readMipLevel = highZRenderTarget->GetMipLayer(i);
@@ -79,18 +92,18 @@ void DepthHighZNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr
 			driver->AddStorageImageToShaderBindings(m_computeDepthHighZBindings[i], "inputDepth"_h, readMipLevel, 0);
 			driver->AddStorageImageToShaderBindings(m_computeDepthHighZBindings[i], "outputDepth"_h, writeMipLevel, 1);
 			driver->AddStorageImageToShaderBindings(m_computeDepthHighZBindings[i], "outputDepth1"_h,
-				highZRenderTarget->GetMipLayer(glm::min(i + 2u, highZRenderTarget->GetMipLevels() - 1u)), 2);
+				output(i + 2u), 2);
 			driver->AddStorageImageToShaderBindings(m_computeDepthHighZBindings[i], "outputDepth2"_h,
-				highZRenderTarget->GetMipLayer(glm::min(i + 3u, highZRenderTarget->GetMipLevels() - 1u)), 3);
+				output(i + 3u), 3);
 		}
 
 		m_computePrepassDepthHighZBindings = driver->CreateShaderBindings();
 		driver->AddSamplerToShaderBindings(m_computePrepassDepthHighZBindings, "inputDepth"_h, depthAttachment->GetDepthAspect(), 0);
 		driver->AddStorageImageToShaderBindings(m_computePrepassDepthHighZBindings, "outputDepth"_h, highZRenderTarget->GetMipLayer(0), 1);
 		driver->AddStorageImageToShaderBindings(m_computePrepassDepthHighZBindings, "outputDepth1"_h,
-			highZRenderTarget->GetMipLayer(glm::min(1u, highZRenderTarget->GetMipLevels() - 1u)), 2);
+			output(1u), 2);
 		driver->AddStorageImageToShaderBindings(m_computePrepassDepthHighZBindings, "outputDepth2"_h,
-			highZRenderTarget->GetMipLayer(glm::min(2u, highZRenderTarget->GetMipLevels() - 1u)), 3);
+			output(2u), 3);
 		m_boundDepth = depthAttachment;
 		m_boundPyramid = highZRenderTarget;
 	}

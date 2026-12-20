@@ -116,12 +116,13 @@ namespace Sailor
 		TMap<std::string, float> m_defaultUniformsFloat;
 	};
 
-	class ShaderCompiler final : public TSubmodule<ShaderCompiler>, public IAssetInfoHandlerListener,
-		public IAssetRegistryContentListener, public IAssetFactory
+	class ShaderCompiler final : public TSubmodule<ShaderCompiler>, public IAssetFactory
 	{
 		const bool bShouldAutoCompileAllPermutations = false;
 
 	public:
+		struct Source;
+
 		// Keep pre-release generated shader artifacts at version 1.
 		static constexpr uint32_t CacheProducerVersion = 1;
 
@@ -132,13 +133,13 @@ namespace Sailor
 
 		SAILOR_API virtual ~ShaderCompiler() override;
 
-		SAILOR_API virtual void OnImportAsset(AssetInfoPtr assetInfo) override;
-		SAILOR_API virtual void OnRegisterAsset(AssetInfoPtr assetInfo, bool bWasExpired) override;
-		SAILOR_API virtual void OnUpdateAssetInfo(AssetInfoPtr assetInfo, bool bWasExpired) override;
-		SAILOR_API void OnAssetScanStarted() override;
-		SAILOR_API Tasks::TaskPtr<bool> OnAssetScanFinished() override;
-		SAILOR_API virtual Tasks::TaskPtr<bool> OnEffectiveContentChanged(
-			const std::string& virtualPath) override;
+		SAILOR_API void OnImportAsset(AssetInfoPtr assetInfo);
+		SAILOR_API void OnRegisterAsset(AssetInfoPtr assetInfo, bool bWasExpired);
+		SAILOR_API void OnUpdateAssetInfo(AssetInfoPtr assetInfo, bool bWasExpired);
+		SAILOR_API void OnAssetScanStarted();
+		SAILOR_API Tasks::TaskPtr<bool> OnAssetScanFinished();
+		SAILOR_API Tasks::TaskPtr<bool> OnEffectiveContentChanged(
+			const std::string& virtualPath);
 		SAILOR_API bool RecoverMissingShaderCacheStorage();
 
 		SAILOR_API bool LoadAsset(FileId uid, TObjectPtr<Object>& out, bool bImmediate = true) override;
@@ -149,12 +150,9 @@ namespace Sailor
 
 	protected:
 
-		ShaderCache m_shaderCache;
 		Memory::ObjectAllocatorPtr m_allocator;
 
-		TConcurrentMap<FileId, TVector<TPair<uint32_t, Tasks::TaskPtr<ShaderSetPtr>>>> m_promises;
-		TConcurrentMap<FileId, TSharedPtr<ShaderAsset>> m_shaderAssetsCache;
-		TConcurrentMap<FileId, TVector<TPair<uint32_t, ShaderSetPtr>>> m_loadedShaders;
+		TUniquePtr<Source> m_source;
 
 		using ShaderReloadResults = TVector<TPair<FileId, bool>>;
 		struct ShaderResources

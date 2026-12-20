@@ -55,6 +55,9 @@ namespace Sailor::RHI
 		SAILOR_API bool CanPrepareFrame() const { return !m_bIsFrameQueued.load(std::memory_order_acquire); }
 		SAILOR_API bool PushFrame(const Sailor::FrameState& frame);
 		SAILOR_API void WaitIdle();
+		RHIRenderSubmissionContextPtr BeginSubmission(uint64_t id, uint32_t flightSlot,
+			uint64_t materialRevision, uint64_t resourceGeneration);
+		void PrepareSceneView(RHISceneViewPtr& view, RHIRenderSubmissionContextPtr& context);
 
 		SAILOR_API const Stats& GetStats() const { return m_stats; }
 		SAILOR_API GpuTimingSnapshot GetGpuTimings() const;
@@ -74,9 +77,11 @@ namespace Sailor::RHI
 
 		SAILOR_API FrameGraphPtr GetFrameGraph() { return m_frameGraph; }
 		// Render queues completed captures; only Main reads the published frame.
+#if !defined(SAILOR_WEBGPU)
 		SAILOR_API void QueueEditorReadback(ReadbackFramePtr frame);
 		SAILOR_API ReadbackFramePtr GetEditorReadback() const { return m_editorReadback; }
 		SAILOR_API bool HasEditorReadback() const { return m_bHasEditorReadback; }
+#endif
 
 		SAILOR_API static void MemoryStats();
 
@@ -111,7 +116,6 @@ namespace Sailor::RHI
 		void PruneCameraGraphEntries(WorldPtr world, uint64_t epoch);
 		void CaptureSceneView(FrameSubmission& submission, const Sailor::FrameState& frame);
 		bool AcquireSubmission(FrameSubmission& submission);
-		void PrepareSceneView(FrameSubmission& submission);
 		void RecordAndSubmitFrame(FrameSubmission& submission, const Sailor::FrameState& frame);
 		void CompleteFrame(FrameSubmission& submission);
 		void ReturnSceneView(RHISceneViewPtr& sceneView);
@@ -149,8 +153,10 @@ namespace Sailor::RHI
 		TRefPtr<Framegraph::SkyNode> m_skyNode;
 		SkyParameters m_publishedSkyParams;
 		int32_t m_publishedSolarMinute = -1;
+#if !defined(SAILOR_WEBGPU)
 		ReadbackFramePtr m_editorReadback{};
 		bool m_bHasEditorReadback = false;
+#endif
 		TConcurrentMap<WorldPtr, TList<TPair<RHISceneViewPtr,bool>>, 4, ERehashPolicy::Never> m_cachedSceneViews{};
 			TUniquePtr<IGraphicsDriver> m_driverInstance{};
 			Tasks::ITaskPtr m_previousRenderFrame{};

@@ -34,6 +34,10 @@ namespace Sailor::Workspace
 	class SAILOR_SHARED_API WorkspaceContext final
 	{
 	public:
+#if defined(SAILOR_WEBGPU)
+		WorkspaceContext() : m_root("/"), m_engineRoot("/"), m_engineContent("/Content"),
+			m_content("/Content"), m_cache("/Cache"), m_bPackaged(true) {}
+#endif
 		const std::filesystem::path& GetRoot() const noexcept { return m_root; }
 		const std::filesystem::path& GetManifest() const noexcept { return m_manifest; }
 		const std::filesystem::path& GetEngineRoot() const noexcept { return m_engineRoot; }

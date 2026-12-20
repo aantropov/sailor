@@ -2,7 +2,7 @@
 #include "Components/CameraComponent.h"
 #include "Platform/AtomicFile.h"
 #include "AssetRegistry/FileId.h"
-#include "AssetRegistry/AssetRegistry.h"
+#include "AssetRegistry/AssetLoading.h"
 #include "PrefabAssetInfo.h"
 #include "Core/Reflection.h"
 #include <filesystem>
@@ -698,151 +698,27 @@ void PrefabImporter::OnUpdateAssetInfo(AssetInfoPtr assetInfo, bool bWasExpired)
 
 void PrefabImporter::OnImportAsset(AssetInfoPtr assetInfo) {}
 
-bool PrefabImporter::LoadPrefab_Immediate(FileId uid, PrefabPtr& outPrefab)
-{
-	SAILOR_PROFILE_FUNCTION();
-
-	auto task = LoadPrefab(uid, outPrefab);
-	if (!task)
-	{
-		return false;
-	}
-
-	task->Wait();
-	return task->GetResult().IsValid() && outPrefab && outPrefab->IsReady();
-}
-
 Tasks::TaskPtr<PrefabPtr> PrefabImporter::LoadPrefab(FileId uid, PrefabPtr& outPrefab)
 {
 	SAILOR_PROFILE_FUNCTION();
-
-	// Check promises first
-	auto& promise = m_promises.At_Lock(uid, nullptr);
-	auto& loadedPrefab = m_loadedPrefabs.At_Lock(uid, PrefabPtr());
-
-	// Check loaded assets
-	if (loadedPrefab)
-	{
-		if (promise && !promise->IsFinished())
+	return AssetRegistryInternal::LoadPrefabDocument<PrefabAssetInfoPtr>(
+		uid, outPrefab, m_allocator, m_promises, m_loadedPrefabs, "Load prefab"_h,
+		[](PrefabPtr& prefab, const std::string& path, const std::string& text)
 		{
-			outPrefab = loadedPrefab;
-			auto res = promise;
-
-			m_loadedPrefabs.Unlock(uid);
-			m_promises.Unlock(uid);
-
-			return res;
-		}
-
-		if (loadedPrefab->IsReady())
-		{
-			outPrefab = loadedPrefab;
-			auto res = Tasks::TaskPtr<PrefabPtr>::Make(outPrefab);
-
-			m_loadedPrefabs.Unlock(uid);
-			m_promises.Unlock(uid);
-
-			return res;
-		}
-
-		loadedPrefab = nullptr;
-		promise = nullptr;
-	}
-
-	// There is no promise, we need to load prefab
-	if (PrefabAssetInfoPtr assetInfo = App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr<PrefabAssetInfoPtr>(uid))
-	{
-		SAILOR_PROFILE_TEXT(assetInfo->GetAssetFilepath());
-
-		PrefabPtr prefab = PrefabPtr::Make(m_allocator, uid);
-
-		promise = Tasks::CreateTaskWithResult<PrefabPtr>("Load prefab"_h,
-			[prefab, assetInfo]() mutable
+			std::string diagnostic;
+			const bool loaded = !text.empty() && External::GuardYamlExceptions(
+				[&]() { prefab->Deserialize(YAML::Load(text)); }, diagnostic) &&
+				prefab->ValidateForInstantiation(diagnostic);
+			prefab->m_bIsReady.store(loaded, std::memory_order_release);
+			if (!loaded)
 			{
-				std::string text;
-				std::string diagnostic;
-				bool bLoaded = AssetRegistry::ReadTextFile(assetInfo->GetAssetFilepath(), text);
-				if (bLoaded)
-				{
-					bLoaded = External::GuardYamlExceptions(
-						[&prefab, &text]()
-						{
-							prefab->Deserialize(YAML::Load(text));
-						},
-						diagnostic);
-				}
-
-				if (bLoaded)
-				{
-					bLoaded = prefab->ValidateForInstantiation(diagnostic);
-				}
-
-				prefab->m_bIsReady.store(bLoaded, std::memory_order_release);
-				if (!bLoaded)
-				{
-					SAILOR_LOG_ERROR(
-						"Cannot load prefab '%s': %s.",
-						assetInfo->GetAssetFilepath().c_str(),
-						diagnostic.empty() ? "cannot read the prefab file" : diagnostic.c_str());
-				}
-
-				return prefab;
-			}, EThreadType::Worker);
-
-		outPrefab = loadedPrefab = prefab;
-		promise->Run();
-
-		m_loadedPrefabs.Unlock(uid);
-		m_promises.Unlock(uid);
-
-		return promise;
-	}
-
-	outPrefab = nullptr;
-	m_loadedPrefabs.Unlock(uid);
-	m_promises.Unlock(uid);
-
-	return Tasks::TaskPtr<PrefabPtr>();
-}
-
-bool PrefabImporter::LoadAsset(FileId uid, TObjectPtr<Object>& out, bool bImmediate)
-{
-	PrefabPtr outAsset;
-	if (bImmediate)
-	{
-		bool bRes = LoadPrefab_Immediate(uid, outAsset);
-		out = outAsset;
-		return bRes;
-	}
-
-	LoadPrefab(uid, outAsset);
-	out = outAsset;
-	return true;
+				SAILOR_LOG_ERROR("Cannot load prefab '%s': %s.", path.c_str(),
+					diagnostic.empty() ? "missing or empty prefab file" : diagnostic.c_str());
+			}
+		});
 }
 
 void PrefabImporter::CollectGarbage()
 {
-	TVector<FileId> uidsToRemove;
-
-	m_promises.LockAll();
-	auto ids = m_promises.GetKeys();
-	m_promises.UnlockAll();
-
-	for (const auto& id : ids)
-	{
-		auto& promise = m_promises.At_Lock(id);
-
-		if (!promise.IsValid() || (promise.IsValid() && promise->IsFinished()))
-		{
-			FileId uid = id;
-			uidsToRemove.Emplace(uid);
-		}
-
-		m_promises.Unlock(id);
-	}
-
-	for (auto& uid : uidsToRemove)
-	{
-		m_promises.Remove(uid);
-	}
+	AssetRegistryInternal::CollectFinishedLoads(m_promises);
 }

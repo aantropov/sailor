@@ -7,10 +7,7 @@
 #include "FrameGraph/ShadowPrepassNode.h"
 #include "ECS/LightingECS.h"
 #include "AssetRegistry/AssetRegistry.h"
-
-#ifdef SAILOR_BUILD_WITH_VULKAN
-#include "GraphicsDriver/Vulkan/VulkanPipeline.h"
-#endif //SAILOR_BUILD_WITH_VULKAN
+#include "AssetRegistry/Shader/ShaderCompiler.h"
 
 using namespace Sailor;
 using namespace Sailor::RHI;
@@ -324,8 +321,8 @@ void DebugContext::UpdateDebugMesh(RHI::RHICommandListPtr transferCmdList)
 		}
 	}
 
-	const VkDeviceSize bufferSize = sizeof(RHI::VertexP3C4) * m_lineVertices.Num();
-	const VkDeviceSize indexBufferSize = sizeof(uint32_t) * m_lineVertices.Num();
+	const size_t bufferSize = sizeof(RHI::VertexP3C4) * m_lineVertices.Num();
+	const size_t indexBufferSize = sizeof(uint32_t) * m_lineVertices.Num();
 
 	const bool bShouldCreateVertexBuffer = !m_cachedMesh->m_vertexBuffer || m_cachedMesh->m_vertexBuffer->GetSize() < bufferSize;
 	const bool bNeedUpdateVertexBuffer = m_lineVerticesOffset != -1 || bShouldCreateVertexBuffer || m_bShouldUpdateMeshThisFrame;

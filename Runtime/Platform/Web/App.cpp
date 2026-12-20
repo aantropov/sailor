@@ -1,0 +1,443 @@
+#include "Sailor.h"
+#include "AssetRegistry/AssetModules.h"
+#include "Platform/Web/Assets.h"
+#include "Audio/AudioSystem.h"
+#include "Components/AudioListenerComponent.h"
+#include "Components/AudioSourceComponent.h"
+#include "Engine/GameObject.h"
+#include "Components/CameraComponent.h"
+#include "Components/WorldStreamingComponent.h"
+#include "Components/EditorComponent.h"
+#include "Components/LandscapeComponent.h"
+#include "Components/AnimatorComponent.h"
+#include "Components/MeshRendererComponent.h"
+#include "Components/ReflectionProbeComponent.h"
+#include "Components/SkyComponent.h"
+#include "Components/RigidBodyComponent.h"
+#include "Components/CollisionShapeComponent.h"
+#include "Components/ConvexCollisionComponent.h"
+#include "Components/BuoyancyComponent.h"
+#include "Components/UnknownComponent.h"
+#include "ECS/TransformECS.h"
+#include "ECS/LightingECS.h"
+#include "Physics/JoltRuntime.h"
+#include "Raytracing/SkyEnvironmentGenerator.h"
+#include "Workspace/WorkspaceModuleApi.h"
+#include "Platform/Web/Overlay.h"
+#include "Platform/Web/Package.h"
+#include "Settings/GraphicsSettingsReflection.h"
+#include <cstdarg>
+#include <emscripten.h>
+
+using namespace Sailor;
+
+void Sailor::LogMessage(ELogSeverity severity, const char* format, ...)
+{
+	auto* stream = severity == ELogSeverity::Error ? stderr : stdout;
+	va_list args;
+	va_start(args, format);
+	std::vfprintf(stream, format, args);
+	va_end(args);
+	std::fputc('\n', stream);
+}
+
+TUniquePtr<Platform::NativeWindow>& App::GetMainWindow()
+{
+	return s_pInstance->m_pMainWindow;
+}
+
+Platform::Window* App::GetMainWindowPlatform()
+{
+	return GetMainWindow().GetRawPtr();
+}
+
+App* App::s_pInstance = nullptr;
+App::App() = default;
+App::~App() = default;
+
+App* App::GetInstance()
+{
+	return s_pInstance;
+}
+
+namespace
+{
+	Settings::GraphicsSettings graphics;
+
+	void LoadGraphics(const YAML::Node& settings)
+	{
+		using Quality = Settings::EGraphicsQuality;
+		using Preset = YAML::convert<Settings::GraphicsQualityProfile>;
+		graphics = Settings::GraphicsSettings{};
+		graphics.m_defaultQuality = settings["defaultQuality"].as<Quality>();
+		const auto presets = settings["presets"];
+		for (const auto quality : magic_enum::enum_values<Quality>())
+		{
+			auto& profile = graphics.m_presets[static_cast<size_t>(quality)];
+			if (const auto overrides = presets[magic_enum::enum_name(quality)])
+			{
+				// Fill partial presets from engine defaults. The shared decoder derives
+				// omitted hysteresis from the texture budget.
+				auto values = Preset::encode(profile);
+				values.remove("textureStreamingHysteresisMiB");
+				for (const auto& entry : overrides)
+				{
+					const auto& name = entry.first.Scalar();
+					if (name != "runtimeGIProbes" && name != "maxGiProbeStatesPerSnapshot")
+					{
+						values[name] = entry.second;
+					}
+				}
+				Preset::decode(values, profile);
+			}
+			profile.m_bEnableGlobalIllumination = false;
+			if (profile.m_shadowCascadeCount > 4u)
+			{
+				throw std::runtime_error("WebGPU supports up to four shadow cascades.");
+			}
+		}
+	}
+}
+
+const Settings::GraphicsSettings& App::GetGraphicsSettings()
+{
+	return graphics;
+}
+
+Settings::EGraphicsQuality App::GetActiveGraphicsQuality()
+{
+	return ResolveActiveQuality(graphics.m_defaultQuality);
+}
+
+const Settings::GraphicsQualityProfile& App::GetActiveGraphicsSettings()
+{
+	return graphics.GetProfile(GetActiveGraphicsQuality());
+}
+
+const Workspace::WorkspaceContext& App::GetWorkspaceContext()
+{
+	static const Workspace::WorkspaceContext workspace;
+	return workspace;
+}
+
+bool App::IsEditorMode() { return false; }
+bool App::HasEditor() { return false; }
+bool App::IsShutdownRequested() { return !GetMainWindow()->IsRunning(); }
+void App::Stop() { GetMainWindow()->SetRunning(false); }
+
+#if defined(SAILOR_WORKSPACE_MODULE)
+extern "C" const Workspace::WorkspaceModuleApiV1* SailorGetWorkspaceModuleApiV1() noexcept;
+#endif
+
+namespace
+{
+	TUniquePtr<World> world;
+	uint32_t objectCount = 0;
+	TVector<glm::mat4> transforms;
+	TVector<uint32_t> sources;
+	TVector<TObjectPtr<WorldStreamingComponent>> streams;
+	FrameState previous;
+	Web::Overlay overlay;
+
+#if defined(SAILOR_WORKSPACE_MODULE)
+	void RegisterProject()
+	{
+		using namespace Sailor::Workspace;
+		using Registrations = TVector<Reflection::WorkspaceTypeRegistration>;
+		Registrations registrations;
+		const auto* module = SailorGetWorkspaceModuleApiV1();
+		const WorkspaceHostApiV1 host
+		{
+			sizeof(WorkspaceHostApiV1), WorkspaceHostApiVersion, &registrations,
+			[](void* context, const WorkspaceTypeDescriptorV1* type) noexcept -> uint32_t
+			{
+				if (!context || !type || type->structSize < sizeof(WorkspaceTypeDescriptorV1) ||
+					!type->typeInfo || !type->placementFactory)
+				{
+					return static_cast<uint32_t>(EWorkspaceModuleResult::InvalidArgument);
+				}
+				Reflection::WorkspaceTypeRegistration entry;
+				entry.m_typeInfo = static_cast<const TypeInfo*>(type->typeInfo);
+				entry.m_alignment = type->typeAlignment;
+				const auto* defaults = entry.m_typeInfo->GetDefaultValues();
+				if (!defaults || type->typeSize != entry.m_typeInfo->Size() || type->typeAlignment != entry.m_typeInfo->Alignment())
+				{
+					return static_cast<uint32_t>(EWorkspaceModuleResult::RegistrationFailed);
+				}
+				entry.m_defaultObject = Reflection::CreateReflectedData(*entry.m_typeInfo, YAML::Clone(*defaults));
+				entry.m_placementFactory = [create = type->placementFactory](void* address) -> IReflectable*
+				{
+					return static_cast<Component*>(create(address));
+				};
+				static_cast<Registrations*>(context)->Add(std::move(entry));
+				return static_cast<uint32_t>(EWorkspaceModuleResult::Success);
+			}
+		};
+		std::string error;
+		if (!module || module->structSize < sizeof(WorkspaceModuleApiV1) || module->apiVersion != WorkspaceModuleApiVersion ||
+			!module->moduleName || !module->moduleNameLength || module->moduleNameLength > 4096 ||
+			!module->registerTypes || module->registerTypes(&host) != 0 ||
+			!Reflection::RegisterWorkspaceTypes(std::string(module->moduleName, module->moduleNameLength), std::move(registrations), error))
+		{
+			throw std::runtime_error("Cannot register workspace components. " + error);
+		}
+	}
+#endif
+
+	void LoadWorld(const YAML::Node& scene)
+	{
+		WorldPrefab level(FileId::Invalid);
+		level.Deserialize(scene);
+		if (!level.IsReady())
+		{
+			throw std::runtime_error(level.GetLoadDiagnostic());
+		}
+		for (const auto& prefab : level.GetGameObjects())
+		{
+			for (const auto& component : prefab->GetComponents())
+			{
+				if (!component.IsValid())
+				{
+					throw std::runtime_error("Unregistered component " + component.GetTypeName());
+				}
+			}
+			if (!world->Instantiate(prefab, EPrefabInstanceIdPolicy::RequireExact))
+			{
+				throw std::runtime_error("Cannot instantiate browser scene.");
+			}
+		}
+		for (auto& object : world->GetGameObjects())
+		{
+			if (object->GetComponent<UnknownComponent>())
+			{
+				throw std::runtime_error("Cannot load object " + object->GetName());
+			}
+			if (auto stream = object->GetComponent<WorldStreamingComponent>())
+			{
+				if (!stream->PrepareManifest())
+				{
+					throw std::runtime_error("Invalid world chunk manifest " + stream->GetManifestPath());
+				}
+				streams.Add(std::move(stream));
+			}
+			++objectCount;
+		}
+		world->ResolveExternalDependencies();
+	}
+
+	void StartGame(const YAML::Node& scene, const YAML::Node& catalog)
+	{
+		constexpr EWorldBehaviourMask mask = static_cast<uint8_t>(EWorldBehaviourBit::Tickable)
+			| static_cast<uint8_t>(EWorldBehaviourBit::CallBeginPlay) | static_cast<uint8_t>(EWorldBehaviourBit::EcsTickable);
+		world = TUniquePtr<World>::Make(scene["name"].as<std::string>("Sailor"), mask);
+		AssetRegistry::Source::Get().LoadPackage(catalog["assets"], world->GetAllocator());
+		Web::Package::Get().Prepare();
+		LoadWorld(scene);
+		world->GetECS<LandscapeECS>()->Configure();
+		world->GetECS<TransformECS>()->Tick(0.0f);
+	}
+
+}
+
+EAppInitializationResult App::Initialize(const char**, int32_t)
+{
+	s_pInstance = new App();
+	GetMainWindow() = TUniquePtr<Platform::NativeWindow>::Make();
+	AddSubmodule(TSubmodule<Tasks::Scheduler>::Make());
+	RegisterAssetModules(false, [](const FileId& id, RHI::RHIFrameGraph& graph) { Web::Package::Get().BindSamplers(id, graph); });
+	AddSubmodule(TSubmodule<Physics::JoltRuntime>::Make());
+#if defined(SAILOR_WORKSPACE_MODULE)
+	RegisterProject();
+#endif
+	s_pInstance->m_initializationResult = EAppInitializationResult::Ready;
+	return s_pInstance->m_initializationResult;
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE int SailorStartPackage(const char* data, size_t length, int width, int height,
+	const char* catalog, size_t catalogLength)
+{
+	try
+	{
+		const auto manifest = YAML::Load(std::string(catalog, catalogLength));
+		if (manifest["version"].as<uint32_t>(0) != 1)
+		{
+			throw std::runtime_error("Unsupported asset catalog version.");
+		}
+		LoadGraphics(YAML::LoadFile("/ProjectSettings.yaml")["graphics"]);
+		App::Initialize();
+		App::GetMainWindow()->SetRenderArea({ width, height });
+		overlay.Initialize();
+		const auto scene = YAML::Load(std::string(data, length));
+		const auto name = scene["name"].as<std::string>("Sailor");
+		EM_ASM({ Module.worldName = UTF8ToString($0); }, name.c_str());
+		StartGame(scene, manifest);
+		return objectCount;
+	}
+	catch (const std::exception& error)
+	{
+		SAILOR_LOG_ERROR("Sailor startup failed. %s", error.what());
+		return -1;
+	}
+}
+
+// Polled only while the initial loading screen is visible.
+extern "C" EMSCRIPTEN_KEEPALIVE const uint32_t* SailorStreamProgress()
+{
+	static uint32_t progress[3];
+	progress[0] = progress[1] = progress[2] = 0;
+	for (const auto& stream : streams)
+	{
+		if (stream)
+		{
+			const auto stats = stream->GetStatistics();
+			progress[0] += stats.m_fullChunks + stats.m_proxyChunks;
+			progress[1] += stats.m_bHasObserver ? stats.m_queuedChunks : 1;
+			progress[2] |= stats.m_bFailed;
+		}
+	}
+	return streams.IsEmpty() ? nullptr : progress;
+}
+
+// The build validator publishes the effective settings, including engine defaults.
+extern "C" EMSCRIPTEN_KEEPALIVE bool SailorInitRenderer(const uint8_t* data, size_t length,
+	const uint8_t* clouds, size_t cloudBytes)
+{
+	try
+	{
+		Web::Initialize(*world, data, length, clouds, cloudBytes);
+		// Only a browser player with packaged clips needs an audio device.
+		if (AssetRegistry::Source::Get().m_hasAudio)
+		{
+			App::AddSubmodule(TSubmodule<AudioSystem>::Make());
+		}
+		return true;
+	}
+	catch (const std::exception& error)
+	{
+		SAILOR_LOG_ERROR("Renderer startup failed. %s", error.what());
+		return false;
+	}
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE uint32_t SailorFpsCap()
+{
+	return App::GetActiveGraphicsSettings().m_fpsCap;
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE float SailorDisplayScale()
+{
+	if (world)
+	{
+		for (const auto& camera : world->GetECS<CameraECS>()->GetActiveCameras())
+		{
+			if (!camera.GetRenderTarget())
+			{
+				return App::GetGraphicsSettings().GetProfile(camera.ResolveQuality()).m_resolutionFactor;
+			}
+		}
+	}
+	return App::GetActiveGraphicsSettings().m_resolutionFactor;
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE bool SailorTick(int time, int clientWidth, int clientHeight, bool warming)
+{
+	try
+	{
+		auto& window = App::GetMainWindow();
+		FrameState current(world.GetRawPtr(), time, Win32::GlobalInput::GetInputState(), window->GetCenterPointClient(), &previous);
+		overlay.Begin(window->GetRenderArea(), clientWidth, clientHeight, current.GetDeltaTime());
+		world->ResolveExternalDependencies();
+		world->Tick(current);
+		const auto* ui = overlay.End(window->GetRenderArea());
+		if (App::IsShutdownRequested())
+		{
+			return false;
+		}
+		App::CollectGarbage();
+		previous = std::move(current);
+		if (warming)
+		{
+			// BeginPlay and world streaming still tick behind the loading screen.
+			return true;
+		}
+		Math::Transform cameraTransform;
+		CameraData camera;
+		if (!world->GetECS<CameraECS>()->TryGetActiveCamera(cameraTransform, camera))
+		{
+			throw std::runtime_error("A game camera is required.");
+		}
+
+		const auto& cameraWorld = camera.GetInvViewMatrix();
+		sources.Clear(false);
+		transforms.Clear(false);
+		const auto& terrain = world->GetECS<LandscapeECS>()->Collect(glm::vec3(cameraWorld[3]), Web::Package::TerrainBase, sources, transforms);
+		Web::Render({ *world, previous, sources, transforms, terrain, ui });
+		return true;
+	}
+	catch (const std::exception& error)
+	{
+		SAILOR_LOG_ERROR("Sailor frame failed. %s", error.what());
+		return false;
+	}
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void SailorSetAudioSuspended(bool suspended)
+{
+	if (auto* audio = App::GetSubmodule<AudioSystem>())
+	{
+		audio->SetSuspended(suspended);
+	}
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void SailorCloseAudio()
+{
+	App::RemoveSubmodule<AudioSystem>();
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE bool SailorRunning()
+{
+	return !App::IsShutdownRequested();
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void SailorResize(int width, int height)
+{
+	App::GetMainWindow()->SetRenderArea({ width, height });
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE bool SailorKey(uint32_t key, bool down)
+{
+	Win32::GlobalInput::ApplyEvent({ .m_type = Platform::InputEvent::Type::Key, .m_key = key, .m_bIsPressed = down });
+	return ImGui::GetIO().WantCaptureKeyboard;
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void SailorCharacter(uint32_t character)
+{
+	Win32::GlobalInput::ApplyEvent({ .m_type = Platform::InputEvent::Type::CharacterUtf16, .m_key = character });
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void SailorButton(uint32_t button, bool down)
+{
+	if (down)
+	{
+		App::GetMainWindow()->ConsumeMouseDelta();
+	}
+	const auto cursor = Win32::GlobalInput::GetInputState().GetCursorPos();
+	Win32::GlobalInput::ApplyEvent({ .m_type = Platform::InputEvent::Type::MouseButton,
+		.m_x = float(cursor.x), .m_y = float(cursor.y), .m_button = int(button), .m_bIsPressed = down });
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void SailorMouse(int x, int y, float dx, float dy, float wheel)
+{
+	Win32::GlobalInput::ApplyEvent({ .m_type = Platform::InputEvent::Type::MousePos, .m_x = float(x), .m_y = float(y) });
+	App::GetMainWindow()->AddMouseDelta({ dx, dy });
+	if (wheel != 0)
+	{
+		Win32::GlobalInput::ApplyEvent({ .m_type = Platform::InputEvent::Type::MouseWheel, .m_y = wheel });
+	}
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void SailorFocus(bool active)
+{
+	App::GetMainWindow()->SetActive(active);
+	Win32::GlobalInput::ApplyEvent({ .m_type = Platform::InputEvent::Type::Focus, .m_bIsPressed = active });
+}

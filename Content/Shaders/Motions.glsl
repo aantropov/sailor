@@ -1,3 +1,8 @@
+#ifdef VERTEX
+// Match DepthOnly at the depth test, even when this variant also writes motion.
+invariant gl_Position;
+#endif
+
 // Main-pass instance layout is shared by MOTIONS and colour-only variants.
 struct ObjectMotionData
 {

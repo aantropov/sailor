@@ -11,7 +11,7 @@
 #include "Engine/World.h"
 #include "Engine/GameObject.h"
 #include "Math/Math.h"
-#include "Math/Noise.h"
+#include "FrameGraph/CloudNoise.h"
 #include "AssetRegistry/Texture/TextureImporter.h"
 #include "AssetRegistry/AssetRegistry.h"
 #include "EnvironmentNode.h"
@@ -159,75 +159,21 @@ TVector<uint8_t> SkyNode::LoadCloudsNoise(
 	return noise;
 }
 
-TVector<uint8_t> SkyNode::GenerateCloudsNoiseLow()
+template<bool Detail>
+static TVector<uint8_t> GenerateCloudsNoise()
 {
-	TVector<uint8_t> res;
-	res.Resize(CloudsNoiseLowResolution * CloudsNoiseLowResolution * CloudsNoiseLowResolution);
-
-	// This runs on the dedicated Background queue. Never wait for Worker jobs:
-	// frame preparation drains that queue and would stall behind cloud generation.
-	for (uint32_t z = 0; z < CloudsNoiseLowResolution; z++)
+	constexpr uint32_t size = CloudNoise::Resolution<Detail>;
+	TVector<uint8_t> result;
+	result.Resize(size * size * size);
+	for (uint32_t z = 0; z < size; ++z)
 	{
 		if (App::IsShutdownRequested())
 		{
 			return {};
 		}
-		for (uint32_t y = 0; y < CloudsNoiseLowResolution; y++)
-		{
-			for (uint32_t x = 0; x < CloudsNoiseLowResolution; x++)
-			{
-				uint8_t& value = res[x + y * CloudsNoiseLowResolution + z * CloudsNoiseLowResolution * CloudsNoiseLowResolution];
-
-				vec3 uv = vec3((float)x / CloudsNoiseLowResolution, (float)y / CloudsNoiseLowResolution, (float)z / CloudsNoiseLowResolution) + (0.5f / CloudsNoiseLowResolution);
-
-				const float tiling = 5.0f;
-
-				const float perlinNoiseLow = (Math::fBmTiledPerlin(uv * tiling, 4, (int32_t)tiling) + 1) * 0.5f;
-				const float cellularNoiseLow = Math::fBmTiledWorley(uv * tiling, 4, (int32_t)tiling);
-				const float cellularNoiseMid = Math::fBmTiledWorley(uv * tiling * 2.0f, 4, (int32_t)tiling * 2);
-				const float cellularNoiseHigh = Math::fBmTiledWorley(uv * tiling * 3.0f, 4, (int32_t)tiling * 3);
-
-				const float noise = Math::Remap(perlinNoiseLow, (cellularNoiseLow * 0.625f + cellularNoiseMid * 0.25f + cellularNoiseHigh * 0.125f) - 1.0f, 1.0f, 0.0f, 1.0f);
-
-				value = uint8_t(noise * 255.0f);
-			}
-		}
+		CloudNoise::GenerateSlice<Detail>(result.GetData() + z * size * size, z);
 	}
-
-	return res;
-}
-
-TVector<uint8_t> SkyNode::GenerateCloudsNoiseHigh()
-{
-	TVector<uint8_t> res;
-	res.Resize(CloudsNoiseHighResolution * CloudsNoiseHighResolution * CloudsNoiseHighResolution);
-
-	for (uint32_t z = 0; z < CloudsNoiseHighResolution; z++)
-	{
-		if (App::IsShutdownRequested())
-		{
-			return {};
-		}
-		for (uint32_t y = 0; y < CloudsNoiseHighResolution; y++)
-		{
-			for (uint32_t x = 0; x < CloudsNoiseHighResolution; x++)
-			{
-				uint8_t& value = res[x + y * CloudsNoiseHighResolution + z * CloudsNoiseHighResolution * CloudsNoiseHighResolution];
-
-				vec3 uv = vec3((float)x / CloudsNoiseHighResolution, (float)y / CloudsNoiseHighResolution, (float)z / CloudsNoiseHighResolution);
-
-				const float tiling = 5.0f;
-
-				float noise = 0.5f * (Math::fBmTiledPerlin(uv * tiling, 4, (int32_t)tiling) + 1) * 0.625f +
-					(Math::fBmTiledWorley(uv * tiling * 2.0f, 4, (int32_t)tiling * 2)) * 0.25f +
-					(Math::fBmTiledWorley(uv * tiling * 3.0f, 4, (int32_t)tiling * 3)) * 0.125f;
-
-				value = uint8_t(noise * 255.0f);
-			}
-		}
-	}
-
-	return res;
+	return result;
 }
 
 void SkyNode::SetLocation(float latitudeDegrees, float longitudeDegrees)
@@ -308,7 +254,8 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 		}
 	}
 
-	if (!m_pSunShaftsShader)
+	const bool bDrawSunShafts = m_skyParams.m_sunShaftsIntensity > 0.0f && IsOptionEnabled("SunShafts"_h);
+	if (bDrawSunShafts && !m_pSunShaftsShader)
 	{
 		if (auto shaderInfo = App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr("Shaders/SunShafts.shader"))
 		{
@@ -332,6 +279,10 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 
 	if (!m_pCloudsMapTexture)
 	{
+		m_pCloudsMapTexture = frameGraph->GetSampler("CloudsMap"_h);
+	}
+	if (!m_pCloudsMapTexture)
+	{
 		if (!m_clouds)
 		{
 			if (auto info = App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr("Textures/CloudsMap.png"))
@@ -346,6 +297,10 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 	auto prepareNoise = [&](auto& task, RHITexturePtr& texture,
 		uint32_t resolution, StringHash name, TVector<uint8_t> (*generate)())
 	{
+		if (!texture)
+		{
+			texture = frameGraph->GetSampler(name);
+		}
 		if (texture)
 		{
 			return;
@@ -388,9 +343,9 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 	};
 
 	prepareNoise(m_createNoiseHigh, m_pCloudsNoiseHighTexture,
-		CloudsNoiseHighResolution, "PerlinWorleyCloudsNoiseHigh"_h, &GenerateCloudsNoiseHigh);
+		CloudNoise::Resolution<true>, "PerlinWorleyCloudsNoiseHigh"_h, &GenerateCloudsNoise<true>);
 	prepareNoise(m_createNoiseLow, m_pCloudsNoiseLowTexture,
-		CloudsNoiseLowResolution, "PerlinWorleyCloudsNoiseLow"_h, &GenerateCloudsNoiseLow);
+		CloudNoise::Resolution<false>, "PerlinWorleyCloudsNoiseLow"_h, &GenerateCloudsNoise<false>);
 
 	if (!m_pCloudsNoiseFallbackTexture)
 	{
@@ -529,7 +484,6 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 		!m_pSkyShader || !m_pSkyShader->IsReady() ||
 		!m_pSkyEnvShader || !m_pSkyEnvShader->IsReady() ||
 		!m_pSunShader || !m_pSunShader->IsReady() ||
-		!m_pSunShaftsShader || !m_pSunShaftsShader->IsReady() ||
 		!m_pComposeShader || !m_pComposeShader->IsReady())
 	{
 		commands->EndDebugRegion(commandList);
@@ -566,7 +520,10 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 		m_pSkyEnvMaterial = driver->CreateMaterial(vertexDescription, EPrimitiveTopology::TriangleList, renderState, m_pSkyEnvShader, m_pShaderBindings);
 		m_pSunMaterial = driver->CreateMaterial(vertexDescription, EPrimitiveTopology::TriangleList, renderState, m_pSunShader, m_pShaderBindings);
 		m_pComposeMaterial = driver->CreateMaterial(vertexDescription, EPrimitiveTopology::TriangleList, renderState, m_pComposeShader, m_pShaderBindings);
-
+	}
+	if (bDrawSunShafts && m_pSunShaftsShader && m_pSunShaftsShader->IsReady() && !m_pSunShaftsMaterial)
+	{
+		auto vertexDescription = driver->GetOrAddVertexDescription<RHI::VertexP3N3UV2C4>();
 		RenderState renderStateMultiply{ false, false, 0, false, ECullMode::Back, EBlendMode::Multiply, EFillMode::Fill, 0, false };
 		m_pSunShaftsMaterial = driver->CreateMaterial(vertexDescription, EPrimitiveTopology::TriangleList, renderStateMultiply, m_pSunShaftsShader, m_pShaderBindings);
 	}
@@ -855,7 +812,7 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 			commands->EndDebugRegion(commandList);
 		}
 
-		if (m_skyParams.m_sunShaftsIntensity > 0.0f)
+		if (bDrawSunShafts && m_pSunShaftsMaterial)
 		{
 			commands->BeginDebugRegion(commandList, "Sun Shafts"_h, DebugContext::Color_CmdPostProcess);
 			commands->BindVertexBuffer(commandList, mesh->m_vertexBuffer, 0);
@@ -878,10 +835,10 @@ void SkyNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transf
 	}
 	commands->EndDebugRegion(commandList);
 
-	// A large sun elevation jump makes the published sky lighting visibly stale.
-	// Finish that capture immediately and keep ordinary updates spread across frames.
+	// A new graph has no previous lighting to show while the six faces are captured.
+	// Publish the first sky and large sun jumps at once, then spread ordinary updates across frames.
 	constexpr float ImmediateCaptureElevationDelta = 0.25f;
-	const bool bImmediateCapture = m_bEnvironmentReady &&
+	const bool bImmediateCapture = !m_bEnvironmentReady ||
 		glm::abs(m_skyParams.m_lightDirection.y - m_readyEnvironmentParams.m_lightDirection.y) >
 			ImmediateCaptureElevationDelta;
 	const bool bRestartStaleCapture = bImmediateCapture &&

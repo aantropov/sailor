@@ -1,25 +1,11 @@
 #include "Sailor.h"
+#include "AssetRegistry/AssetModules.h"
+#include "AssetRegistry/World/WorldDependencies.h"
 #include "Workspace/WorkspacePackage.h"
 #include "Platform/Time.h"
 #include "Editor/EditorRuntimeBridge.h"
-#include "AssetRegistry/AssetRegistry.h"
-#include "AssetRegistry/Shader/ShaderCompiler.h"
-#include "AssetRegistry/Texture/TextureImporter.h"
-#include "AssetRegistry/Model/ModelImporter.h"
-#include "AssetRegistry/Animation/AnimationImporter.h"
-#include "AssetRegistry/Animation/AnimationAssetInfo.h"
-#include "AssetRegistry/Animation/AnimationControllerAssetInfo.h"
-#include "AssetRegistry/Animation/AnimationControllerImporter.h"
-#include "AssetRegistry/Audio/AudioAssetInfo.h"
-#include "AssetRegistry/Audio/AudioImporter.h"
-#include "AssetRegistry/Landscape/LandscapeVegetationAsset.h"
-#include "AssetRegistry/Material/MaterialImporter.h"
-#include "AssetRegistry/FrameGraph/FrameGraphAssetInfo.h"
-#include "AssetRegistry/FrameGraph/FrameGraphImporter.h"
 #include "AssetRegistry/GlobalIllumination/GIProbesAssetInfo.h"
 #include "AssetRegistry/GlobalIllumination/GIProbesImporter.h"
-#include "AssetRegistry/Prefab/PrefabImporter.h"
-#include "AssetRegistry/World/WorldPrefabImporter.h"
 #include "Core/Reflection.h"
 #if defined(_WIN32)
 #include "Platform/Win32/ConsoleWindow.h"
@@ -47,9 +33,7 @@
 #include <mutex>
 #include <thread>
 #include "Memory/MemoryBlockAllocator.hpp"
-#include "ECS/ECS.h"
 #include "FrameGraph/RHIFrameGraph.h"
-#include "FrameGraph/FrameGraphNode.h"
 #include "FrameGraph/EditorReadbackNode.h"
 #include "ECS/TransformECS.h"
 #include "Submodules/RenderDocApi.h"
@@ -116,7 +100,7 @@ const Settings::GraphicsSettings& App::GetGraphicsSettings()
 
 const Settings::GraphicsQualityProfile& App::GetActiveGraphicsSettings()
 {
-	return g_graphicsSettingsState.GetActiveProfile();
+	return GetGraphicsSettings().GetProfile(GetActiveGraphicsQuality());
 }
 
 Settings::EGraphicsQualitySelection App::GetSelectedGraphicsQuality()
@@ -131,7 +115,7 @@ const Settings::EditorGraphicsSettings& App::GetEditorGraphicsSettings()
 
 Settings::EGraphicsQuality App::GetActiveGraphicsQuality()
 {
-	return g_graphicsSettingsState.m_activeQuality;
+	return ResolveActiveQuality(g_graphicsSettingsState.m_activeQuality);
 }
 
 Settings::ERenderStatsMode App::GetRenderStatsMode()
@@ -284,51 +268,19 @@ namespace
 
 	AssetRegistry* InitializeAssetImporters(bool bCpuOnly)
 	{
-		auto* scheduler = App::GetSubmodule<Tasks::Scheduler>();
-		auto assetRegistry = App::AddSubmodule(TSubmodule<AssetRegistry>::Make());
-		App::AddSubmodule(TSubmodule<DefaultAssetInfoHandler>::Make(assetRegistry));
-
-		auto textureInfoHandler = App::AddSubmodule(TSubmodule<TextureAssetInfoHandler>::Make(assetRegistry));
-		auto shaderInfoHandler = App::AddSubmodule(TSubmodule<ShaderAssetInfoHandler>::Make(assetRegistry));
-		auto modelInfoHandler = App::AddSubmodule(TSubmodule<ModelAssetInfoHandler>::Make(assetRegistry));
-		auto animationInfoHandler = App::AddSubmodule(TSubmodule<AnimationAssetInfoHandler>::Make(assetRegistry));
-		auto animationControllerInfoHandler = App::AddSubmodule(TSubmodule<AnimationControllerAssetInfoHandler>::Make(assetRegistry));
-		auto animationSetInfoHandler = App::AddSubmodule(TSubmodule<AnimationSetAssetInfoHandler>::Make(assetRegistry));
-		auto audioInfoHandler = App::AddSubmodule(TSubmodule<AudioAssetInfoHandler>::Make(assetRegistry));
-		App::AddSubmodule(
-			TSubmodule<LandscapeVegetationAssetInfoHandler>::Make(assetRegistry));
-		auto materialInfoHandler = App::AddSubmodule(TSubmodule<MaterialAssetInfoHandler>::Make(assetRegistry));
-		auto frameGraphInfoHandler = App::AddSubmodule(TSubmodule<FrameGraphAssetInfoHandler>::Make(assetRegistry));
-		auto giProbesInfoHandler = App::AddSubmodule(TSubmodule<GIProbesAssetInfoHandler>::Make(assetRegistry));
-		auto prefabInfoHandler = App::AddSubmodule(TSubmodule<PrefabAssetInfoHandler>::Make(assetRegistry));
-		auto worldPrefabInfoHandler = App::AddSubmodule(TSubmodule<WorldPrefabAssetInfoHandler>::Make(assetRegistry));
-
-		if (bCpuOnly)
+		auto* registry = RegisterAssetModules(bCpuOnly);
+		auto* probes = App::AddSubmodule(TSubmodule<GIProbesAssetInfoHandler>::Make(registry));
+		if (!bCpuOnly)
 		{
-			App::AddSubmodule(TSubmodule<ModelImporter>::Make(modelInfoHandler, scheduler, assetRegistry));
-			return assetRegistry;
+			App::AddSubmodule(TSubmodule<GIProbesImporter>::Make(probes));
 		}
-
-		App::AddSubmodule(TSubmodule<TextureImporter>::Make(textureInfoHandler));
-		App::AddSubmodule(TSubmodule<ShaderCompiler>::Make(shaderInfoHandler));
-		App::AddSubmodule(TSubmodule<ModelImporter>::Make(modelInfoHandler, scheduler, assetRegistry));
-		App::AddSubmodule(TSubmodule<AnimationImporter>::Make(animationInfoHandler));
-		App::AddSubmodule(TSubmodule<AnimationControllerImporter>::Make(animationControllerInfoHandler, animationSetInfoHandler));
-		App::AddSubmodule(TSubmodule<AudioImporter>::Make(audioInfoHandler));
-		App::AddSubmodule(TSubmodule<MaterialImporter>::Make(materialInfoHandler));
-		App::AddSubmodule(TSubmodule<FrameGraphImporter>::Make(frameGraphInfoHandler));
-		App::AddSubmodule(TSubmodule<GIProbesImporter>::Make(giProbesInfoHandler));
-		App::AddSubmodule(TSubmodule<ECS::ECSFactory>::Make());
-		App::AddSubmodule(TSubmodule<FrameGraphBuilder>::Make());
-		App::AddSubmodule(TSubmodule<PrefabImporter>::Make(prefabInfoHandler));
-		App::AddSubmodule(TSubmodule<WorldPrefabImporter>::Make(worldPrefabInfoHandler));
-		return assetRegistry;
+		return registry;
 	}
 
 	bool ReloadAssetsOnEngineMainThread()
 	{
 		auto* assetRegistry = App::GetSubmodule<AssetRegistry>();
-		if (!assetRegistry)
+		if (!assetRegistry || assetRegistry->GetWorkspaceContext().IsPackaged())
 		{
 			return false;
 		}
@@ -421,6 +373,7 @@ bool App::IsEngineMainThreadReady()
 AppArgs ParseCommandLineArgs(const char** args, int32_t num)
 {
 	AppArgs params{};
+	bool hasWorld = false;
 
 	for (int32_t i = 1; i < num; i++)
 	{
@@ -462,6 +415,7 @@ AppArgs ParseCommandLineArgs(const char** args, int32_t num)
 		else if (arg == "--world")
 		{
 			params.m_world = Utils::GetArgValue(args, i, num);
+			hasWorld = true;
 		}
 		else if (arg == "--new-world")
 		{
@@ -475,6 +429,15 @@ AppArgs ParseCommandLineArgs(const char** args, int32_t num)
 		{
 			params.m_bForceNullAudioDevice = true;
 		}
+		else if (arg == "--write-asset-catalog")
+		{
+			params.m_bWriteAssetCatalog = true;
+		}
+		else if (arg == "--validate-asset-catalog")
+		{
+			params.m_bValidateAssetCatalog = true;
+			params.m_bRunConsole = false;
+		}
 		else if (arg == "--prepare-game-assets")
 		{
 			params.m_bPrepareGameAssets = true;
@@ -482,6 +445,10 @@ AppArgs ParseCommandLineArgs(const char** args, int32_t num)
 		}
 	}
 
+	if ((params.m_bPrepareGameAssets || params.m_bValidateAssetCatalog) && !hasWorld)
+	{
+		params.m_world.clear();
+	}
 	return params;
 }
 
@@ -570,11 +537,11 @@ EAppInitializationResult App::Initialize(const char** commandLineArgs, int32_t n
 		s_pInstance->s_workspace += "/";
 	}
 
-	if (params.m_bPrepareGameAssets)
+	if (params.m_bPrepareGameAssets || params.m_bValidateAssetCatalog)
 	{
-		if (s_pInstance->m_workspaceContext.IsPackaged())
+		if (params.m_bPrepareGameAssets == s_pInstance->m_workspaceContext.IsPackaged())
 		{
-			SAILOR_LOG_ERROR("Game asset preparation requires an unpackaged content copy.");
+			SAILOR_LOG_ERROR("Preparation requires an unpackaged copy and catalog validation requires a game package.");
 			SetExitCode(1);
 			return EAppInitializationResult::Failed;
 		}
@@ -582,15 +549,45 @@ EAppInitializationResult App::Initialize(const char** commandLineArgs, int32_t n
 		scheduler->Initialize();
 		auto* assetRegistry = InitializeAssetImporters(true);
 		std::string diagnostic;
-		const bool bScanned = assetRegistry->ValidateContentForPackaging(diagnostic) && assetRegistry->ScanContentFolder();
-		WaitForAssetTasks();
-		const bool bPrepared = assetRegistry->CompleteScanProcessing() && assetRegistry->ValidateContentForPackaging(diagnostic);
+		bool bPrepared = false;
+		if (params.m_bValidateAssetCatalog)
+		{
+			bPrepared = assetRegistry->LoadCatalog(s_pInstance->m_packageContentMounts, diagnostic) &&
+				assetRegistry->ValidateContentForPackaging(diagnostic);
+		}
+		else
+		{
+			const bool scanned = assetRegistry->ValidateContentForPackaging(diagnostic) && assetRegistry->ScanContentFolder();
+			WaitForAssetTasks();
+			bPrepared = scanned && assetRegistry->CompleteScanProcessing() && assetRegistry->ValidateContentForPackaging(diagnostic);
+		}
+		if (bPrepared && !params.m_world.empty())
+		{
+			// Load reflected game types without starting the renderer or instantiating the scene.
+			s_pInstance->m_pWorkspaceModuleManager = TUniquePtr<Workspace::WorkspaceModuleManager>::Make();
+			const auto& module = s_pInstance->m_pWorkspaceModuleManager->Load(
+				s_pInstance->m_workspaceContext, GetBuildConfig());
+			if (module.IsFailure())
+			{
+				diagnostic = module.m_message;
+				bPrepared = false;
+			}
+			else
+			{
+				AddSubmodule(TSubmodule<PrefabImporter>::Make(GetSubmodule<PrefabAssetInfoHandler>()));
+				bPrepared = ValidateWorldAssets(*assetRegistry, params.m_world, diagnostic);
+			}
+		}
+		if (bPrepared && params.m_bPrepareGameAssets && params.m_bWriteAssetCatalog)
+		{
+			bPrepared = assetRegistry->SaveCatalog(diagnostic);
+		}
 		if (!diagnostic.empty())
 		{
 			SAILOR_LOG_ERROR("%s", diagnostic.c_str());
 		}
-		SetExitCode(bScanned && bPrepared ? 0 : 1);
-		return bScanned && bPrepared ? EAppInitializationResult::Completed : EAppInitializationResult::Failed;
+		SetExitCode(bPrepared ? 0 : 1);
+		return bPrepared ? EAppInitializationResult::Completed : EAppInitializationResult::Failed;
 	}
 
 	g_graphicsSettingsState = Settings::LoadGraphicsSettings(
@@ -714,7 +711,19 @@ EAppInitializationResult App::Initialize(const char** commandLineArgs, int32_t n
 
 	auto* assetRegistry = InitializeAssetImporters(false);
 
-	assetRegistry->ScanContentFolder();
+	if (s_pInstance->m_workspaceContext.IsPackaged() && !params.m_bIsEditor)
+	{
+		if (!assetRegistry->LoadCatalog(s_pInstance->m_packageContentMounts, packageDiagnostic))
+		{
+			SAILOR_LOG_ERROR("%s", packageDiagnostic.c_str());
+			SetExitCode(1);
+			return EAppInitializationResult::Failed;
+		}
+	}
+	else
+	{
+		assetRegistry->ScanContentFolder();
+	}
 
 	if (params.m_bRunPathTracer)
 	{
@@ -988,12 +997,7 @@ void App::Start()
 		// Keep periodic cleanup when rendering is paused or the editor viewport is hidden.
 		if (bFrameSubmitted || garbageCollection.ResultMs() >= 1000)
 		{
-			uint32_t index = 0;
-			while (auto submodule = GetSubmodule(index))
-			{
-				submodule->CollectGarbage();
-				index++;
-			}
+			CollectGarbage();
 			garbageCollection.Start();
 		}
 

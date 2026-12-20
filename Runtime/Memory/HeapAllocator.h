@@ -7,12 +7,12 @@
 #include "Memory/MallocAllocator.hpp"
 #include "Memory/UniquePtr.hpp"
 
-#define InvalidIndexUINT64 UINT64_MAX
-
 namespace Sailor::Memory
 {
 	namespace Internal
 	{
+		inline constexpr size_t InvalidPageOffset = SIZE_MAX;
+
 		class SAILOR_API PoolAllocator
 		{
 		public:
@@ -21,10 +21,10 @@ namespace Sailor::Memory
 
 			struct Header
 			{
-				size_t m_next = InvalidIndexUINT64;
-				size_t m_nextFree = InvalidIndexUINT64;
-				size_t m_prev = InvalidIndexUINT64;
-				size_t m_prevFree = InvalidIndexUINT64;
+				size_t m_next = InvalidPageOffset;
+				size_t m_nextFree = InvalidPageOffset;
+				size_t m_prev = InvalidPageOffset;
+				size_t m_prevFree = InvalidPageOffset;
 				size_t m_pageIndex = 0;
 				size_t m_size = 0;
 				bool m_bIsFree : 1;
@@ -35,11 +35,11 @@ namespace Sailor::Memory
 			{
 			public:
 
-				size_t m_totalSize = InvalidIndexUINT64;
-				size_t m_occupiedSpace = InvalidIndexUINT64;
+				size_t m_totalSize = InvalidPageOffset;
+				size_t m_occupiedSpace = InvalidPageOffset;
 				void* m_pData = nullptr;
-				size_t m_firstFree = InvalidIndexUINT64;
-				size_t m_first = InvalidIndexUINT64;
+				size_t m_firstFree = InvalidPageOffset;
+				size_t m_first = InvalidPageOffset;
 				bool m_bIsInFreeList = true;
 
 				bool IsEmpty() const { return m_occupiedSpace == sizeof(Header) + m_first; }

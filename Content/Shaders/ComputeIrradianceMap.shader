@@ -13,7 +13,11 @@ glslCompute: |
 
   const float Epsilon = 0.00001;
 
+  #if defined(SAILOR_WEBGPU)
+  const uint NumSamples = 1024;
+  #else
   const uint NumSamples = 64 * 1024;
+  #endif
   const float InvNumSamples = 1.0 / float(NumSamples);
   
   layout(set=0, binding=0) uniform samplerCube envMap;
@@ -74,9 +78,14 @@ glslCompute: |
     return S * v.x + T * v.y + N * v.z;
   }
   
-  layout(local_size_x=32, local_size_y=32, local_size_z=1) in;
+  layout(local_size_x=ENVIRONMENT_GROUP_SIZE, local_size_y=ENVIRONMENT_GROUP_SIZE) in;
   void main(void)
   {
+    if(any(greaterThanEqual(gl_GlobalInvocationID.xy, uvec2(imageSize(irradianceMap)))))
+    {
+      return;
+    }
+
     vec3 N = GetSamplingVector();
     
     vec3 S, T;

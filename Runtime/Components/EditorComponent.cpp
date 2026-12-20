@@ -13,7 +13,6 @@
 #include "Core/Reflection.h"
 
 #include "RHI/Texture.h"
-#include "FrameGraph/CopyTextureToRamNode.h"
 
 using namespace Sailor;
 using namespace Sailor::Tasks;

@@ -36,8 +36,8 @@ prefabs:
         mobilityType: Stationary
         position:
           - 0
-          - 130
-          - 4200
+          - 9
+          - 23
           - 1
         rotation:
           - 0.015470634
@@ -100,10 +100,10 @@ prefabs:
           - 200
           - 1
         rotation:
-          - 0.183012709
-          - 0.683012724
-          - 0.183012709
-          - 0.683012724
+          - -0.2033867
+          - 0.1698535
+          - 0.0357419
+          - 0.9632873
         scale:
           - 1
           - 1
@@ -117,9 +117,9 @@ prefabs:
       - typename: Sailor::LightComponent
         overrideProperties:
           intensity:
-            - 17000
-            - 17000
-            - 17000
+            - 72000
+            - 72000
+            - 72000
           lightType: Directional
           bounds:
             - 100

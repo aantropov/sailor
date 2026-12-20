@@ -1,6 +1,8 @@
 #include "ECS/StaticMeshRendererECS.h"
 #include "ECS/TransformECS.h"
+#if !defined(SAILOR_WEBGPU)
 #include "ECS/ReflectionsECS.h"
+#endif
 #include "Engine/GameObject.h"
 #include "AssetRegistry/Model/ModelImporter.h"
 #include "AssetRegistry/Material/MaterialImporter.h"
@@ -38,6 +40,7 @@ namespace
 		return DynamicSpatialChange;
 	}
 
+#if !defined(SAILOR_WEBGPU)
 	uint64_t CalculateMaterialRenderMetadataSignature(
 		const TVector<MaterialPtr>& materials)
 	{
@@ -121,48 +124,14 @@ namespace
 		return true;
 	}
 
+#endif
 }
 
 uint32_t StaticMeshRendererData::ResolveLod(
 	float screenCoverage,
 	uint32_t numAvailableLods) const
 {
-	if (numAvailableLods == 0u)
-	{
-		return 0u;
-	}
-
-	const uint32_t highestAvailableLod = numAvailableLods - 1u;
-	const uint32_t minLod = (std::min)(m_minLod, highestAvailableLod);
-	const uint32_t maxLod = (std::max)(
-		minLod,
-		(std::min)(m_maxLod, highestAvailableLod));
-	uint32_t selectedLod = 0u;
-	const float coverage = (std::clamp)(
-		screenCoverage,
-		0.0f,
-		1.0f);
-	for (size_t thresholdIndex = 0;
-		thresholdIndex < m_screenCoverageThresholds.Num();
-		++thresholdIndex)
-	{
-		const float threshold = m_screenCoverageThresholds[thresholdIndex];
-		if (!std::isfinite(threshold) || coverage >= threshold)
-		{
-			break;
-		}
-
-		selectedLod = static_cast<uint32_t>(thresholdIndex + 1u);
-	}
-
-	const int32_t lodBias = App::GetInstance() ?
-		App::GetActiveGraphicsSettings().m_lodBias : 0;
-	return Settings::ApplyLodBias(
-		selectedLod,
-		numAvailableLods,
-		minLod,
-		maxLod,
-		lodBias);
+	return m_lodPolicy.Resolve(screenCoverage, numAvailableLods);
 }
 
 void StaticMeshRendererData::SetLodSettings(
@@ -172,15 +141,15 @@ void StaticMeshRendererData::SetLodSettings(
 {
 	TVector<float> thresholds = screenCoverageThresholds;
 	NormalizeLodSettings(minLod, maxLod, thresholds);
-	if (m_minLod == minLod && m_maxLod == maxLod &&
-		m_screenCoverageThresholds == thresholds)
+	if (m_lodPolicy.m_minLod == minLod && m_lodPolicy.m_maxLod == maxLod &&
+		m_lodPolicy.m_screenCoverageThresholds == thresholds)
 	{
 		return;
 	}
 
-	m_minLod = minLod;
-	m_maxLod = maxLod;
-	m_screenCoverageThresholds = std::move(thresholds);
+	m_lodPolicy.m_minLod = minLod;
+	m_lodPolicy.m_maxLod = maxLod;
+	m_lodPolicy.m_screenCoverageThresholds = std::move(thresholds);
 	MarkDirty();
 }
 
@@ -204,7 +173,9 @@ void StaticMeshRendererData::NormalizeLodSettings(
 void StaticMeshRendererECS::BeginPlay()
 {
 	m_rhiScene = RHI::RHIScenePtr::Make();
+#if !defined(SAILOR_WEBGPU)
 	m_lastMaterialContentRevision = Material::GetGlobalContentRevision();
+#endif
 	m_giMaterialRevision = 0;
 	PublishSceneVersion();
 }
@@ -391,6 +362,88 @@ void StaticMeshRendererECS::MarkDirty(GameObjectPtr owner)
 	}
 }
 
+#if defined(SAILOR_WEBGPU)
+// Packaged meshes are resolved after the world tick, once their streamed
+// resources are resident. Publish them through the same scene and octrees.
+void StaticMeshRendererECS::Tick(float) {}
+void StaticMeshRendererECS::OnComponentUnregistered(size_t, StaticMeshRendererData&) {}
+
+void StaticMeshRendererECS::SetPackagedInstance(size_t slot, const RHI::RHISceneInstanceRecord* record)
+{
+	using namespace RHI;
+	const RenderInstanceHandle* handle = nullptr;
+	m_renderInstanceHandles.Find(slot, handle);
+	if (!handle && !record)
+	{
+		return;
+	}
+
+	bool shadowsChanged = false;
+	if (handle)
+	{
+		RHISceneInstanceRecord old;
+		if (!m_rhiScene->ResolveCurrent(*handle, old))
+		{
+			throw std::runtime_error("Stale packaged render instance.");
+		}
+		shadowsChanged = old.CastsShadow() && !old.UsesShadowOverlay();
+		if (record && record->m_producerKey == old.m_producerKey)
+		{
+			SceneChangeMask changes = 0u;
+			if (record->m_topology != old.m_topology)
+			{
+				changes |= ToMask(ESceneChangeBit::MeshOrLodTopology) | ToMask(ESceneChangeBit::Material);
+			}
+			if (record->m_mobility != old.m_mobility)
+			{
+				changes |= ToMask(ESceneChangeBit::Mobility);
+			}
+			if (record->m_worldMatrix != old.m_worldMatrix)
+			{
+				changes |= ToMask(ESceneChangeBit::Transform);
+			}
+			if (record->m_renderFlags != old.m_renderFlags)
+			{
+				changes |= ToMask(ESceneChangeBit::ShadowState);
+			}
+			if (record->m_skeletonOffset != old.m_skeletonOffset)
+			{
+				changes |= ToMask(ESceneChangeBit::SkeletonOffset);
+			}
+			if (record->m_reflectionProbeIndex != old.m_reflectionProbeIndex)
+			{
+				changes |= ToMask(ESceneChangeBit::ReflectionProbe);
+			}
+			if (!changes)
+			{
+				return;
+			}
+			m_rhiScene->UpdateInstance(*handle, *record, changes | ToMask(ESceneChangeBit::Bounds));
+		}
+		else
+		{
+			m_rhiScene->RemoveInstance(*handle);
+			m_renderInstanceHandles.Remove(slot);
+			handle = nullptr;
+		}
+		m_pendingSpatialChangeMask |= GetSpatialChangeMask(old.m_mobility);
+	}
+	if (!handle && record)
+	{
+		m_renderInstanceHandles[slot] = m_rhiScene->AddInstance(*record);
+	}
+	if (record)
+	{
+		m_pendingSpatialChangeMask |= GetSpatialChangeMask(record->m_mobility);
+		shadowsChanged |= record->CastsShadow() && !record->UsesShadowOverlay();
+	}
+	if (shadowsChanged)
+	{
+		++m_shadowCastersRevision;
+	}
+	m_bHasPendingSceneChanges = true;
+}
+#else
 uint64_t StaticMeshRendererECS::GetGlobalIlluminationGeometryRevision() const noexcept
 {
 	if (!m_publishedSceneVersion ||
@@ -728,10 +781,7 @@ void StaticMeshRendererECS::Tick(float deltaTime)
 			auto& proxy = result.m_staticProxy.emplace();
 			proxy.m_meshes = std::move(selectedMeshes);
 			proxy.m_meshModelMatrices = std::move(selectedMatrices);
-			proxy.m_lodPolicy.m_bEnabled = true;
-			proxy.m_lodPolicy.m_minLod = data.m_minLod;
-			proxy.m_lodPolicy.m_maxLod = data.m_maxLod;
-			proxy.m_lodPolicy.m_screenCoverageThresholds = data.m_screenCoverageThresholds;
+			proxy.m_lodPolicy = data.GetLodPolicy();
 			proxy.m_overrideMaterials.Reserve(proxy.m_meshes.Num());
 			proxy.m_renderQueueTags.Reserve(proxy.m_meshes.Num());
 			proxy.m_baseColorFactors.Reserve(proxy.m_meshes.Num());
@@ -1037,6 +1087,8 @@ void StaticMeshRendererECS::Tick(float deltaTime)
 		PublishSceneVersion(spatialChangeMask);
 	}
 }
+
+#endif
 
 void StaticMeshRendererECS::CopySceneView(RHI::RHISceneViewPtr& outProxies)
 {

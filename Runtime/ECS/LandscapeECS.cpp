@@ -27,8 +27,10 @@ using namespace Sailor::Tasks;
 
 void LandscapeECS::BeginPlay()
 {
+#if !defined(SAILOR_WEBGPU)
 	m_rhiScene = RHI::RHIScenePtr::Make();
 	PublishSceneVersion();
+#endif
 }
 
 void LandscapeECS::MarkDirty(GameObjectPtr owner)
@@ -179,6 +181,7 @@ void LandscapeECS::UpdatePhysicsTransform(LandscapeData& data, const Math::Trans
 	data.m_physicsScale = scale;
 }
 
+#if !defined(SAILOR_WEBGPU)
 void LandscapeECS::UpdateChunkVegetation(size_t componentIndex, size_t chunkIndex,
 	const TVector<LandscapeVegetationInstance>& placements, const TVector<uint32_t>& profiles)
 {
@@ -763,3 +766,5 @@ void LandscapeECS::Tick(float)
 		PublishSceneVersion();
 	}
 }
+
+#endif

@@ -1,5 +1,4 @@
 #include "Components/Tests/VisualTestCaseComponent.h"
-#include "FrameGraph/CPUPathTracerNode.h"
 #include "FrameGraph/CopyTextureToRamNode.h"
 #include "RHI/Renderer.h"
 #include "Platform/Time.h"
@@ -12,8 +11,6 @@ void VisualTestCaseComponent::BeginPlay()
 	m_startTimeMs = Utils::GetCurrentTimeMs();
 	m_framesSinceStart = 0;
 	m_capture.Clear();
-
-	m_bPendingPathTracerConfig = m_bEnablePathTracer && !ConfigurePathTracer();
 }
 
 void VisualTestCaseComponent::Tick(float deltaTime)
@@ -21,11 +18,6 @@ void VisualTestCaseComponent::Tick(float deltaTime)
 	if (IsFinished())
 	{
 		return;
-	}
-
-	if (m_bPendingPathTracerConfig)
-	{
-		m_bPendingPathTracerConfig = !ConfigurePathTracer();
 	}
 
 	m_framesSinceStart++;
@@ -79,33 +71,4 @@ void VisualTestCaseComponent::Tick(float deltaTime)
 		return;
 	}
 	MarkFailed(error);
-}
-
-bool VisualTestCaseComponent::ConfigurePathTracer()
-{
-	auto renderer = App::GetSubmodule<RHI::Renderer>();
-	if (!renderer || !renderer->GetFrameGraph())
-	{
-		return false;
-	}
-
-	auto cpuPathTracerNode = renderer->GetFrameGraph()->GetRHI()->GetGraphNode(Framegraph::CPUPathTracerNode::GetName()).DynamicCast<Framegraph::CPUPathTracerNode>();
-	if (!cpuPathTracerNode)
-	{
-		return false;
-	}
-
-	Tasks::CreateTask("Configure visual-test path tracer"_h,
-		[node = cpuPathTracerNode, bIsEnabled = m_bEnablePathTracerNode, samples = m_samplesPerFrame,
-			bounces = m_maxBounces, blend = m_blend, biasBase = m_rayBiasBase, biasScale = m_rayBiasScale]() mutable
-		{
-			node->SetFloat("enabled"_h, bIsEnabled ? 1.0f : 0.0f);
-			node->SetFloat("samplesPerFrame"_h, samples);
-			node->SetFloat("maxBounces"_h, bounces);
-			node->SetFloat("blend"_h, blend);
-			node->SetFloat("rayBiasBase"_h, biasBase);
-			node->SetFloat("rayBiasScale"_h, biasScale);
-		}, EThreadType::Render)->Run();
-
-	return true;
 }

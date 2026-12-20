@@ -1,3 +1,5 @@
+#include "AssetRegistry/Model/GltfImporterUtils.h"
+#include "Math/Math.h"
 #include "AssetRegistry/Model/GltfModelImporterInternal.h"
 
 #include <algorithm>
@@ -399,4 +401,46 @@ namespace Sailor::GltfImporterInternal
 			   (accessor.normalized && (accessor.componentType == TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE ||
 										   accessor.componentType == TINYGLTF_COMPONENT_TYPE_UNSIGNED_SHORT));
 	}
+}
+
+bool Sailor::GltfImporterUtils::ReadInverseBind(const tinygltf::Model& gltfModel, TVector<glm::mat4>& outMatrices)
+{
+	using namespace Sailor::GltfImporterInternal;
+	outMatrices.Clear();
+	if (!gltfModel.skins.empty())
+	{
+		const auto& gltfSkin = gltfModel.skins[0];
+		const size_t numBones = gltfSkin.joints.size();
+		outMatrices.Resize(numBones);
+		for (size_t i = 0; i < numBones; ++i)
+		{
+			outMatrices[i] = glm::mat4(1.0f);
+		}
+
+		GltfAccessorView inverseBindView;
+		if (gltfSkin.inverseBindMatrices >= 0)
+		{
+			if (!TryGetAccessorView(
+					gltfModel, gltfSkin.inverseBindMatrices, TINYGLTF_TYPE_MAT4, numBones, inverseBindView) ||
+				!IsFloatAccessor(*inverseBindView.m_accessor))
+			{
+				return false;
+			}
+
+			for (size_t i = 0; i < numBones; ++i)
+			{
+				for (size_t component = 0; component < 16; ++component)
+				{
+					outMatrices[i][static_cast<int32_t>(component / 4)][static_cast<int32_t>(component % 4)] =
+						ReadAccessorFloat(inverseBindView, i, component);
+				}
+
+				if (!Math::AllFinite(outMatrices[i]))
+				{
+					return false;
+				}
+			}
+		}
+	}
+	return true;
 }

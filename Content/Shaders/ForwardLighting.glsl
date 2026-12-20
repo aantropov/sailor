@@ -144,7 +144,12 @@ layout(std430, set = 1, binding = 23) readonly buffer ReflectionProbesSSBO
 {
   ReflectionProbeData instance[];
 } reflectionProbes;
+#ifdef SAILOR_WEBGPU
+layout(set = 1, binding = 24) uniform samplerCubeArray reflectionTextures;
+layout(set = 1, binding = 25) uniform samplerCubeArray reflectionSheen;
+#else
 layout(set = 1, binding = 24) uniform samplerCube reflectionTextures[MAX_REFLECTION_TEXTURES];
+#endif
 
 layout(std430, set = 1, binding = 6) readonly buffer LightsMatricesSSBO
 {
@@ -178,7 +183,7 @@ layout(set = 4, binding = 1) uniform sampler2D textureSamplers[];
 layout(set = 4, binding = 0) uniform sampler2D textureSamplers[];
 #endif
 
-// The source is the current view's linearized prepass, including masked casters.
+// Either linear depth or a visibility/receiver-depth mask from this view.
 layout(set = 2, binding = 5) uniform sampler2D g_contactShadowDepth;
 layout(std140, set = 2, binding = 6) uniform ContactShadowParameters
 {
@@ -188,6 +193,7 @@ layout(std140, set = 2, binding = 6) uniform ContactShadowParameters
   uint steps;
   float thickness;
   float bias;
+  uint useMask;
 } contactShadows;
 
 const float Epsilon = 0.00001;
@@ -331,6 +337,9 @@ float CalculateLocalLightShadow(
     return 1.0;
   }
 
+#ifdef SAILOR_WEBGPU
+  webLocalPage = int(DecodeShadowAtlasIndex(packedAtlasTile));
+#endif
   return CalculateLocalPcfShadow(
     shadowMaps[nonuniformEXT(shadowSamplerIndex)],
     lightsMatrices.instance[shadowMapIndex],
@@ -350,6 +359,15 @@ float TraceDirectionalContactShadow(vec3 worldPosition, vec3 directionToLight)
     return 1.0;
   }
 
+  if(contactShadows.useMask != 0u)
+  {
+    vec2 uv = gl_FragCoord.xy / vec2(frame.viewportSize);
+    vec2 contact = textureLod(g_contactShadowDepth, uv, 0.0).rg;
+    // Reject samples from a different surface at half-resolution silhouettes.
+    float tolerance = 0.055 - 0.009 * receiver.z;
+    float mismatch = smoothstep(tolerance, 2.0 * tolerance, abs(contact.y + receiver.z));
+    return mix(contact.x, 1.0, mismatch);
+  }
   vec3 viewRay = mat3(frame.view) * directionToLight * contactShadows.rayLength;
   vec4 clipOrigin = frame.projection * vec4(receiver, 1.0);
   vec4 clipRay = frame.projection * vec4(viewRay, 0.0);
@@ -534,7 +552,7 @@ vec3 LocalReflectionDirection(vec3 worldPosition, vec3 direction)
   return worldPosition + direction * distance - localReflection.positionBlend.xyz;
 }
 
-#ifdef POSITIONAL_REFLECTION_FALLBACK
+#if defined(POSITIONAL_REFLECTION_FALLBACK) || defined(SAILOR_WEBGPU)
 bool ForwardReflectionProbeCovers(ReflectionProbeData probe, vec3 position, bool sheen,
                                  out float distanceSquared)
 {
@@ -583,7 +601,7 @@ vec3 SampleForwardEnvironment(
     CalculateSpecularEnvironmentLod(textureQueryLevels(distantMap), roughness)).rgb;
   distant *= CalculateSpecularOcclusion(min(ambientOcclusion, environmentVisibility), cosLo, roughness);
   uint probeIndex = reflectionProbeIndex;
-  #ifdef POSITIONAL_REFLECTION_FALLBACK
+  #if defined(POSITIONAL_REFLECTION_FALLBACK) || defined(SAILOR_WEBGPU)
   probeIndex = FindCoveringForwardReflectionProbe(worldPosition, sheen);
   #endif
   if(probeIndex < MAX_REFLECTION_PROBES && probeIndex < uint(reflectionProbes.instance.length()))
@@ -606,11 +624,21 @@ vec3 SampleForwardEnvironment(
     float exitDistance = -projection + sqrt(max(0.0,
       projection * projection + radius * radius - distanceSquared));
     vec3 capturedDirection = worldPosition + direction * exitDistance - probe.capturePosition.xyz;
+    #ifdef SAILOR_WEBGPU
+    int firstMip = int(probe.textureIndices.w);
+    float lod = float(firstMip) + CalculateSpecularEnvironmentLod(textureQueryLevels(reflectionTextures) - firstMip, roughness);
+    vec4 ray = vec4(capturedDirection, float(textureIndex));
+    vec3 captured = sheen ? textureLod(reflectionSheen, ray, lod).rgb : textureLod(reflectionTextures, ray, lod).rgb;
+    #else
     vec3 captured = textureLod(reflectionTextures[nonuniformEXT(textureIndex)], capturedDirection,
       CalculateSpecularEnvironmentLod(textureQueryLevels(reflectionTextures[nonuniformEXT(textureIndex)]), roughness)).rgb;
+    #endif
     captured *= CalculateSpecularOcclusion(ambientOcclusion, cosLo, roughness);
     return mix(distant, captured, weight);
   }
+  #ifdef SAILOR_WEBGPU
+  return distant;
+  #else
   float weight = LocalReflectionWeight(worldPosition);
   if(weight <= 0.0) return distant;
   vec3 captured = textureLod(localMap, LocalReflectionDirection(worldPosition, direction),
@@ -619,6 +647,7 @@ vec3 SampleForwardEnvironment(
   // must not remove their outgoing radiance; material AO still applies.
   captured *= CalculateSpecularOcclusion(ambientOcclusion, cosLo, roughness);
   return mix(distant, captured, weight);
+  #endif
 }
 
 vec3 SampleForwardEnvironment(

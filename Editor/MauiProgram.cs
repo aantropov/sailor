@@ -161,7 +161,7 @@ namespace SailorEditor
             builder.Services.AddSingleton<IWorkspaceProcessRunner, WorkspaceProcessRunner>();
             builder.Services.AddSingleton<GameBuildService>();
             builder.Services.AddSingleton<GameBuildWindowService>();
-            builder.Services.AddSingleton(new WorldChunkPreparationService(WorldChunkGeometry.SimplifyNative));
+            builder.Services.AddSingleton(new WorldChunkPreparationService(WorldChunkPreparationService.SimplifyNative));
             builder.Services.AddSingleton<WorldChunksWindowService>();
             builder.Services.AddSingleton(services =>
             {

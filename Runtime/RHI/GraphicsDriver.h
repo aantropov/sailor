@@ -58,9 +58,18 @@ namespace Sailor::Platform
 
 namespace Sailor::RHI
 {
+	class RHISceneReflectionsSnapshot;
+
 	class IGraphicsDriver
 	{
 	public:
+		// Metal binds a dense array per batch. WebGPU binds the material's own views.
+#if defined(SAILOR_BUILD_WITH_VULKAN) && !defined(__APPLE__)
+		static constexpr bool UsesGlobalTextureArray = true;
+#else
+		static constexpr bool UsesGlobalTextureArray = false;
+#endif
+
 		static constexpr uint32_t InvalidGpuFrameTimeRange =
 			(std::numeric_limits<uint32_t>::max)();
 
@@ -71,6 +80,8 @@ namespace Sailor::RHI
 
 		SAILOR_API virtual bool StartGpuTracking() = 0;
 		SAILOR_API virtual RHI::GpuStats FinishGpuTracking() = 0;
+		SAILOR_API virtual bool SupportsIndirectFirstInstance() const = 0;
+		SAILOR_API virtual bool PrefersDirectDraws() const { return false; }
 		SAILOR_API virtual bool SupportsGpuFrameTimeQueries() const = 0;
 		SAILOR_API virtual bool BeginGpuFrameTimeQuery(uint64_t generation) = 0;
 		SAILOR_API virtual uint32_t BeginGpuFrameTimeRange(
@@ -269,6 +280,9 @@ namespace Sailor::RHI
 		SAILOR_API void TrackDelayedInitialization(IDelayedInitialization* pResource, RHIFencePtr handle);
 
 		SAILOR_API virtual RHI::RHITexturePtr GetOrAddMsaaFramebufferRenderTarget(RHI::EFormat textureFormat, glm::ivec2 extent, uint32_t attachmentIndex = 0u) = 0;
+
+		// Backends with independent cubemap bindings consume the snapshot directly.
+		SAILOR_API virtual void PrepareReflectionTextures(RHISceneReflectionsSnapshot&) {}
 
 	protected:
 

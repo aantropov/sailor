@@ -22,6 +22,7 @@
     <PackageReference Include="ModelContextProtocol" Version="2.1.0" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
     <PackageReference Include="SkiaSharp" Version="2.88.7" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="2.88.7" />
     <PackageReference Include="YamlDotNet" Version="15.1.1" />
     <PackageReference Update="Microsoft.Maui.Controls.Compatibility" Version="10.0.60" />
     <PackageReference Include="Microsoft.Maui.Platforms.Linux.Gtk4" Version="0.1.0-preview.14.26555.2" />

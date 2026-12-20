@@ -1,4 +1,5 @@
 #include "RenderSceneNode.h"
+#include "RHI/RenderQueue.h"
 #include "RHI/PackedDrawCommands.hpp"
 #include "RHI/MaterialPreparationCache.h"
 #include "RHI/SceneView.h"
@@ -39,9 +40,9 @@ namespace
 			return false;
 		}
 		const auto tag = material->GetRenderState().GetTag();
-		if (queueTagHash == HashString("OpaqueAndMasked"))
+		if (queueTagHash == RenderQueue::OpaqueAndMasked)
 		{
-			return tag == HashString("Opaque") || tag == HashString("Masked");
+			return tag == RenderQueue::Opaque || tag == RenderQueue::Masked;
 		}
 		return tag == queueTagHash;
 	}
@@ -195,6 +196,22 @@ RHI::ESortingOrder RenderSceneNode::GetSortingOrder() const
 	}
 
 	return RHI::ESortingOrder::FrontToBack;
+}
+
+bool Details::BindBatchTextures(TextureBindingCache& cache, uint64_t frame, RHIBatch& batch,
+	const TVector<uint32_t>& requested, const RHIMaterialPtr& depthSource)
+{
+#if defined(SAILOR_WEBGPU)
+	// A depth-only pipeline samples the source material's own views.
+	if (depthSource)
+	{
+		batch.m_textureBindings = depthSource->GetBindings();
+		return batch.m_textureBindings.IsValid();
+	}
+#endif
+	bool current = false;
+	batch.m_textureBindings = GetTextureBindingSet(cache, requested, frame, batch.m_supportedMeshesPerBatch, current);
+	return current;
 }
 
 RHIShaderBindingSetPtr Details::GetTextureBindingSet(
@@ -621,12 +638,12 @@ void RenderSceneNode::BuildStableArenas(const RHISceneViewSnapshot& sceneView,
 	for (const EMobilityType mobility : { EMobilityType::Static, EMobilityType::Stationary })
 	{
 		const size_t arenaPayloadIndex = TPackedDrawPacket<PerInstanceData>::ToSegmentIndex(mobility);
-		size_t payloadRevision = Fnv1aOffsetBasis;
+		size_t payloadRevision = size_t(Fnv1aOffsetBasis);
 		HashCombine(payloadRevision, arenaPayloadIndex, queueTagHash,
 			sceneView.m_submissionContext->GetMaterialRevision(), sceneView.GetMobilityRevision(mobility));
 		HashCombine(payloadRevision, sceneView.m_previousMotionFrame ?
 			sceneView.m_previousMotionFrame->m_mobilityRevisions[static_cast<size_t>(mobility)] : 0ull);
-		size_t arenaCacheSlot = Fnv1aOffsetBasis;
+		size_t arenaCacheSlot = size_t(Fnv1aOffsetBasis);
 		HashCombine(arenaCacheSlot, 0u, arenaPayloadIndex);
 		if (auto payload = m_pagedArenaCache.Find(arenaCacheSlot, payloadRevision, sceneView.m_frame, &sceneState))
 		{
@@ -806,6 +823,10 @@ void RenderSceneNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 				continue;
 			}
 			const auto& mesh = sceneView.ResolveMesh(proxy, i);
+			if (mesh && mesh->m_indexCount == 0u)
+			{
+				continue;
+			}
 			RHIBatch batch;
 			if (!TryPrepareBatch(material, mesh, preparedMaterials, batch))
 			{
@@ -813,27 +834,10 @@ void RenderSceneNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 				continue;
 			}
 
-			uint32_t supportedMeshesPerBatch = (std::numeric_limits<uint32_t>::max)();
-#if defined(__APPLE__)
-			bool bCurrentTextureBindings = false;
-			const auto& requestedTextures =
-				source->m_materialTextureSamplers.Num() > i ?
-				source->m_materialTextureSamplers[i] :
-				Details::GetDefaultRequestedTextures();
-			batch.m_textureBindings = Details::GetTextureBindingSet(
-				m_textureBindingCache,
-				requestedTextures,
-				sceneView.m_frame,
-				supportedMeshesPerBatch,
-				bCurrentTextureBindings);
-			resources.m_bPacketComplete &= bCurrentTextureBindings;
-#else
-			batch.m_textureBindings = App::GetSubmodule<TextureImporter>()->GetTextureSamplersBindingSet();
-#endif
-			batch.m_supportedMeshesPerBatch = supportedMeshesPerBatch;
+			resources.m_bPacketComplete &= Details::BindBatchTextures(m_textureBindingCache, sceneView.m_frame,
+				batch, source->m_materialTextureSamplers, i);
 			if (!batch.m_textureBindings)
 			{
-				resources.m_bPacketComplete = false;
 				continue;
 			}
 			const uint64_t stableKey = BuildPackedDrawStableKey(
@@ -916,27 +920,10 @@ void RenderSceneNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 
 				const auto& preparedMaterial = preparedMaterials.Get(material);
 
-				uint32_t supportedMeshesPerBatch = (std::numeric_limits<uint32_t>::max)();
-#if defined(__APPLE__)
-				bool bCurrentTextureBindings = false;
-				const auto& requestedTextures =
-					meshIndex < group.m_materialTextureSamplers.Num() ?
-					group.m_materialTextureSamplers[meshIndex] :
-					Details::GetDefaultRequestedTextures();
-				batchTemplate.m_textureBindings = Details::GetTextureBindingSet(
-					m_textureBindingCache,
-					requestedTextures,
-					sceneView.m_frame,
-					supportedMeshesPerBatch,
-					bCurrentTextureBindings);
-				resources.m_bPacketComplete &= bCurrentTextureBindings;
-#else
-				batchTemplate.m_textureBindings = App::GetSubmodule<TextureImporter>()->GetTextureSamplersBindingSet();
-#endif
-				batchTemplate.m_supportedMeshesPerBatch = supportedMeshesPerBatch;
+				resources.m_bPacketComplete &= Details::BindBatchTextures(m_textureBindingCache, sceneView.m_frame,
+					batchTemplate, group.m_materialTextureSamplers, meshIndex);
 				if (!batchTemplate.m_textureBindings)
 				{
-					resources.m_bPacketComplete = false;
 					continue;
 				}
 
@@ -954,6 +941,10 @@ void RenderSceneNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 					}
 					const auto& mesh = sceneView.ResolveInstancedMesh(
 						proxy, groupIndex, instanceIndex, meshIndex);
+					if (mesh && mesh->m_indexCount == 0u)
+					{
+						continue;
+					}
 					if (!mesh)
 					{
 						resources.m_bPacketComplete = false;
@@ -1099,11 +1090,18 @@ void RenderSceneNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 		GetResolvedAttachment("globalIlluminationProbeCellIndicesSampler"_h, frameGraph.GetRawPtr());
 	const auto& contactSettings = frameGraph->GetCameraQualityProfile().m_contactShadows;
 	RHITexturePtr contactDepth;
+	bool bUseContactMask = false;
 	if (contactSettings.m_strength > 0.0f)
 	{
 		contactDepth = frameGraph->GetCurrentLinearDepth(depthResolve ? depthResolve : depthAttachment);
 		if (contactDepth)
 		{
+			const auto& mask = frameGraph->GetContactShadowMask();
+			if (mask && mask == GetSampledAttachment("contactShadowMask"_h, frameGraph.GetRawPtr()))
+			{
+				contactDepth = mask;
+				bUseContactMask = true;
+			}
 			commands->ImageMemoryBarrier(commandList, contactDepth, RHI::EImageLayout::ShaderReadOnlyOptimal);
 		}
 	}
@@ -1124,7 +1122,7 @@ void RenderSceneNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 	}
 	std::string_view gpuCullingSetting;
 	TryGetString("GPUCulling"_h, gpuCullingSetting);
-	const bool bGpuCullingRequested = gpuCullingSetting == "true";
+	const bool bGpuCullingRequested = gpuCullingSetting == "true" && driver->SupportsIndirectFirstInstance();
 	std::string_view occlusionCullingSetting;
 	TryGetString("OcclusionCulling"_h, occlusionCullingSetting);
 	const bool bOcclusionCullingRequested =
@@ -1173,7 +1171,7 @@ void RenderSceneNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 
 	const ContactShadowParameters contact{ contactDepth ? contactSettings.m_strength : 0.0f,
 		contactSettings.m_distance, contactSettings.m_rayLength, contactSettings.m_steps,
-		contactSettings.m_thickness, contactSettings.m_bias };
+		contactSettings.m_thickness, contactSettings.m_bias, bUseContactMask ? 1u : 0u };
 	if (resources->m_contactShadows != contact)
 	{
 		auto binding = resources->m_perInstanceData->GetOrAddShaderBinding("contactShadows"_h);
@@ -1313,7 +1311,7 @@ void RenderSceneNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 				resolves.Add(reflectionFallbackResolve);
 			}
 			bRenderPassStarted = commands->BeginRenderPass(commandList, attachments, resolves, depthAttachment, depthResolve, renderArea,
-				glm::ivec2(0), false, glm::vec4(0), 0.0f, !colorSurface || colorSurface->NeedsResolve(), true);
+				glm::ivec2(0), false, glm::vec4(0), 0.0f, colorSurface ? colorSurface->NeedsResolve() : frameGraph->UsesMsaa(), true);
 			return bRenderPassStarted;
 		};
 

@@ -8,6 +8,7 @@
 #include "FrameGraph/FrameGraphNode.h"
 #include "FrameGraph/SkyNode.h"
 #include "FrameGraph/LocalReflection.h"
+#include "FrameGraph/ReflectionFilter.h"
 #include "RHI/Fence.h"
 #include <array>
 #include <atomic>
@@ -88,13 +89,10 @@ namespace Sailor::Framegraph
 		LocalReflectionParameters m_localParameters{};
 
 		ShaderSetPtr m_pComputeIrradianceShader{};
-		ShaderSetPtr m_pComputeSpecularShader{};
-		ShaderSetPtr m_pComputeSheenShader{};
+		ReflectionFilter m_filter;
 		ShaderSetPtr m_pComputeBrdfShader{};
 
 		RHI::RHIShaderBindingSetPtr m_computeIrradianceBindings{};
-		RHI::RHIShaderBindingSetPtr m_computeSpecularBindings{};
-		RHI::RHIShaderBindingSetPtr m_computeSheenBindings{};
 		RHI::RHIShaderBindingSetPtr m_computeBrdfBindings{};
 
 		// Render-owned, oldest first. Consumers retain their own references after eviction.

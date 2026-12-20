@@ -6,6 +6,10 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="YamlDotNet" Version="15.1.1" />
+    <Compile Include="../../Editor/Workspace/WebGpu*.cs" Link="%(Filename)%(Extension)" />
+    <Compile Include="../../Editor/Workspace/WorkspaceManifest.cs" Link="WorkspaceManifest.cs" />
+    <Compile Include="../../Editor/Workspace/WorkspaceYamlVersionProbe.cs" Link="WorkspaceYamlVersionProbe.cs" />
     <Compile Include="../../Editor/Workspace/GameBuildSettings.cs" Link="GameBuildSettings.cs" />
     <Compile Include="../../Editor/Workspace/GameBuildService.cs" Link="GameBuildService.cs" />
     <Compile Include="../../Editor/Workspace/GameBuildEnvironment.cs" Link="GameBuildEnvironment.cs" />

@@ -15,15 +15,11 @@ glslCompute: |
   const uint NumSamples = 1024;
   const float InvNumSamples = 1.0 / float(NumSamples);
 
-  //layout(constant_id=0) const int NumMipLevels = 1;
-  const int NumMipLevels = 9;
   layout(set=0, binding=0) uniform samplerCube rawEnvMap;
-  layout(set=0, binding=1, rgba16f) restrict writeonly uniform imageCube envMap[NumMipLevels];
+  layout(set=0, binding=1, rgba16f) restrict writeonly uniform imageCube envMap;
   
   layout(push_constant) uniform PushConstants
   {
-    // Output texture mip level (without base mip level).
-    int level;
     // Roughness value to pre-filter for.
     float roughness;
   } pushConstants;
@@ -42,7 +38,7 @@ glslCompute: |
   {
       vec2 st =
         (vec2(gl_GlobalInvocationID.xy) + vec2(0.5)) /
-        vec2(imageSize(envMap[pushConstants.level]));
+        vec2(imageSize(envMap));
       vec2 uv = 2.0 * vec2(st.x, 1.0-st.y) - vec2(1.0);
   
       vec3 ret;
@@ -73,11 +69,11 @@ glslCompute: |
     return S * v.x + T * v.y + N * v.z;
   }
   
-  layout(local_size_x=32, local_size_y=32, local_size_z=1) in;
+  layout(local_size_x=ENVIRONMENT_GROUP_SIZE, local_size_y=ENVIRONMENT_GROUP_SIZE) in;
   void main(void)
   {
     // Make sure we won't write past output when computing higher mipmap levels.
-    ivec2 outputSize = imageSize(envMap[pushConstants.level]);
+    ivec2 outputSize = imageSize(envMap);
     if(gl_GlobalInvocationID.x >= outputSize.x || gl_GlobalInvocationID.y >= outputSize.y) 
     {
       return;
@@ -132,5 +128,5 @@ glslCompute: |
     }
     color /= weight;
 
-    imageStore(envMap[pushConstants.level], ivec3(gl_GlobalInvocationID), vec4(color, 1.0));
+    imageStore(envMap, ivec3(gl_GlobalInvocationID), vec4(color, 1.0));
   }

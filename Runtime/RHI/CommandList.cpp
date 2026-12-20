@@ -1,10 +1,8 @@
 #include "CommandList.h"
 #include "Types.h"
-#include "GraphicsDriver/Vulkan/VulkanApi.h"
 
 using namespace Sailor;
 using namespace Sailor::RHI;
-using namespace Sailor::GraphicsDriver::Vulkan;
 
 uint32_t RHICommandList::GetGPUCost() const
 {
@@ -22,6 +20,8 @@ uint32_t RHICommandList::GetNumRecordedCommands() const
 
 #if defined(SAILOR_BUILD_WITH_VULKAN)
 	res = m_vulkan.m_commandBuffer->GetNumRecordedCommands();
+#elif defined(SAILOR_WEBGPU)
+	res = m_recordedCommands;
 #endif
 
 	return res;

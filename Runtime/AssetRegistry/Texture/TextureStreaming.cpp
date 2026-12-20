@@ -1,7 +1,6 @@
 #include "TextureStreaming.h"
 #include "TextureStreamingInternal.h"
 #include "ECS/CameraECS.h"
-#include "GraphicsDriver/Vulkan/VulkanImageView.h"
 #include "RHI/Mesh.h"
 #include "RHI/Texture.h"
 #include "RHI/SceneView.h"
@@ -25,7 +24,7 @@ namespace Sailor::TextureStreaming
 	uint32_t State::MipForSize(uint32_t pixels) const
 	{
 		const uint32_t edge = (std::max)(m_width, m_height);
-		return std::bit_width((std::max)(1u, edge / (std::max)(1u, pixels))) - 1u;
+		return (std::min)(m_lastMip, std::bit_width((std::max)(1u, edge / (std::max)(1u, pixels))) - 1u);
 	}
 
 	uint64_t State::Bytes(uint32_t mip) const
@@ -63,7 +62,7 @@ namespace Sailor::TextureStreaming
 	{
 		if (m_residentMip == NoMip)
 		{
-			return (std::max)(PreviewMip((std::max)(m_width, m_height)), m_targetMip);
+			return (std::max)(Preview(), m_targetMip);
 		}
 		return m_targetMip < m_residentMip ? m_residentMip - 1u : m_targetMip;
 	}
@@ -122,7 +121,7 @@ namespace Sailor::TextureStreaming
 			if (!t->m_pixels && !t->m_bShadowOnly && now - t->m_lastSeen >= IdleSeconds)
 			{
 				// Off-screen materials can return before the next demand sample.
-				reduce(*t, t->m_bCanEvict ? NoMip : PreviewMip((std::max)(t->m_width, t->m_height)));
+				reduce(*t, t->m_bCanEvict ? NoMip : t->Preview());
 			}
 		}
 		for (State* t : textures)
@@ -148,7 +147,7 @@ namespace Sailor::TextureStreaming
 					{
 						return;
 					}
-					const auto limit = PreviewMip((std::max)(t->m_width, t->m_height), edge);
+					const auto limit = t->Preview(edge);
 					if (t->m_targetMip < limit)
 					{
 						reduce(*t, t->m_targetMip + 1u);
@@ -159,13 +158,26 @@ namespace Sailor::TextureStreaming
 		}
 	}
 
+	TUniquePtr<Controller> Controller::Create()
+	{
+		const auto& profile = App::GetActiveGraphicsSettings();
+		if (!profile.m_textureStreamingBudgetMiB)
+		{
+			return {};
+		}
+		auto controller = TUniquePtr<Controller>::Make();
+		controller->m_stats.m_budgetBytes = uint64_t(profile.m_textureStreamingBudgetMiB) << 20u;
+		controller->m_stats.m_hysteresisBytes = uint64_t(profile.m_textureStreamingHysteresisMiB) << 20u;
+		return controller;
+	}
+
 	uint64_t Controller::ChooseMips()
 	{
 		m_stats.m_residentBytes = m_stats.m_pendingBytes = m_stats.m_retiringBytes = 0;
 		m_stats.m_shadowOnly = 0;
 		m_stats.m_shadowOnlyBytes = 0;
 		m_stats.m_visible = m_stats.m_pending = m_stats.m_resident = 0;
-		for (const auto& active : m_active)
+		for (auto* active : m_plan)
 		{
 			const auto pixels = active->m_slot < m_demand.Num() ? m_demand[active->m_slot] : 0u;
 			active->m_pixels = pixels ? (std::max)(PreviewSize, std::bit_ceil(pixels)) : 0u;
@@ -176,12 +188,11 @@ namespace Sailor::TextureStreaming
 			{
 				active->m_lastSeen = m_time;
 			}
-			m_plan.Add(active.GetRawPtr());
 		}
 		const uint64_t available = m_stats.m_budgetBytes - (std::min)(m_stats.m_pinnedBytes, m_stats.m_budgetBytes);
 		// Scale the first RGBA8 mip chain to the space available per image.
 		const uint64_t headroom = (std::min)(available, m_stats.m_hysteresisBytes);
-		const uint64_t perTexture = (available - headroom) / (std::max)(size_t(1), m_active.Num());
+		const uint64_t perTexture = (available - headroom) / (std::max)(size_t(1), m_plan.Num());
 		uint32_t preview = PreviewSize;
 		while (preview > 1 && preview * preview * 16u / 3u > perTexture)
 		{
@@ -192,19 +203,25 @@ namespace Sailor::TextureStreaming
 		return available;
 	}
 
+	uint64_t Controller::UploadReservation(const State& texture, uint32_t mip, uint64_t available) const
+	{
+		const uint64_t bytes = texture.Bytes(mip);
+		const uint64_t committed = m_stats.m_residentBytes + m_stats.m_pendingBytes + m_stats.m_retiringBytes;
+		if (committed + bytes <= available)
+		{
+			return bytes;
+		}
+		// Allow one replacement to overlap its old image so a full budget cannot
+		// stall reclamation. A refinement must fit after the old image retires.
+		if (m_stats.m_pending || (mip < texture.m_residentMip && committed - texture.m_residentBytes + bytes > available))
+		{
+			return 0;
+		}
+		return bytes;
+	}
+
 	void Controller::PrepareUploads()
 	{
-		m_retiring.RemoveAll([](const auto& image)
-			{
-				// Queued Vulkan descriptors can hold the view after releasing the RHI wrapper.
-				const auto& view = image->m_vulkan.m_imageView;
-				return !image.IsShared() && (!view || !view.IsShared());
-			});
-		for (const auto& image : m_retiring)
-		{
-			m_stats.m_retiringBytes += image->GetSize();
-		}
-
 		// Reclaim excess detail before refining large surfaces.
 		m_plan.RemoveAll([](const State* t)
 			{
@@ -276,7 +293,22 @@ void Sailor::TextureImporter::UpdateStreamingDemand(const RHI::RHISceneView& sce
 		auto projectedSize = [&](const Math::AABB& bounds)
 			{
 				const float coverage = RHI::CalculateScreenCoverage(bounds, camera.GetViewMatrix(), camera.GetProjectionMatrix());
-				return static_cast<uint32_t>(std::ceil(std::sqrt(coverage * extent.x * extent.y)));
+				float pixels = std::sqrt(coverage * extent.x * extent.y);
+				const auto& projection = camera.GetProjectionMatrix();
+				if (coverage > 0.f && projection[2].w != 0.f)
+				{
+					const auto center = camera.GetViewMatrix() * glm::vec4(bounds.GetCenter(), 1.0f);
+					const auto radius = bounds.GetExtents();
+					// A close surface can fill several viewports. Clipping the mesh
+					// does not change the texel density of its visible portion.
+					const float edge = (std::max)({ radius.x, radius.y, radius.z });
+					if (edge > -center.z)
+					{
+						const float projected = edge * std::abs(projection[1].y) * extent.y / (std::max)(-center.z, .01f);
+						pixels = (std::max)(pixels, (std::min)(projected, 65536.f));
+					}
+				}
+				return static_cast<uint32_t>(std::ceil(pixels));
 			};
 		for (const auto& proxy : view.m_proxies)
 		{
@@ -285,7 +317,7 @@ void Sailor::TextureImporter::UpdateStreamingDemand(const RHI::RHISceneView& sce
 			{
 				// One chunk can cover the screen while individual facades are tiny.
 				auto bounds = proxy.GetWorldBounds();
-				if (source->m_meshes.Num() > 1 && i < source->m_meshes.Num() &&
+				if (i < source->m_meshes.Num() &&
 					source->m_meshes[i] && source->m_meshes[i]->m_bounds.IsValid())
 				{
 					bounds = source->m_meshes[i]->m_bounds;

@@ -31,6 +31,10 @@ option(SAILOR_VULKAN_MSAA_IMPACTS_TEXTURE_SAMPLING "Vulkan MSAA impacts texture 
 
 set(SAILOR_RUNTIME_DIR "${PROJECT_SOURCE_DIR}/Runtime/")
 set(SAILOR_EXTERNAL_DIR "${PROJECT_SOURCE_DIR}/External/")
+if(EMSCRIPTEN)
+  include(CMake/SailorWeb.cmake)
+  return()
+endif()
 set(SAILOR_BINARIES_DIR "${PROJECT_SOURCE_DIR}/Binaries/" CACHE PATH "Standalone executable output directory")
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${SAILOR_BINARIES_DIR}")
 

@@ -84,9 +84,12 @@ public sealed record ContactShadowSettings
     public double Bias { get; init; } = 0.012;
 }
 
+public readonly record struct GraphicsResolution(int Width, int Height);
+
 public sealed record GraphicsQualityPresetSettings
 {
     public double ResolutionFactor { get; init; }
+    public GraphicsResolution MaxResolution { get; init; }
     public int FpsCap { get; init; }
     public int MsaaSamples { get; init; }
     public GraphicsShadowQuality ShadowQuality { get; init; }
@@ -447,6 +450,13 @@ public static class GraphicsSettingsValidator
             preset.ResolutionFactor is < 0.25 or > 2.0)
         {
             AddRangeIssue(issues, $"{path}.resolutionFactor", "Resolution factor", "0.25 and 2.0");
+        }
+
+        var (width, height) = preset.MaxResolution;
+        if (width < 0 || height < 0 || (width == 0) != (height == 0))
+        {
+            issues.Add(new GraphicsSettingsValidationIssue(
+                $"{path}.maxResolution", "Enter two positive dimensions or 0 × 0 for no limit."));
         }
 
         if (preset.FpsCap is < 1 or > 1000)
@@ -945,6 +955,9 @@ public static class GraphicsSettingsYamlCodec
         ICollection<GraphicsSettingsValidationIssue> issues)
     {
         var preset = ReadMapping(parent, key, path, issues);
+        var limit = preset.Children.ContainsKey("maxResolution")
+            ? ReadMapping(preset, "maxResolution", $"{path}.maxResolution", issues)
+            : null;
         var budget = ReadOptionalInt(preset, "textureStreamingBudgetMiB",
             $"{path}.textureStreamingBudgetMiB", defaults.TextureStreamingBudgetMiB, issues);
         var hysteresis = budget > 0 && budget <= defaults.TextureStreamingHysteresisMiB
@@ -952,6 +965,9 @@ public static class GraphicsSettingsYamlCodec
         return new GraphicsQualityPresetSettings
         {
             ResolutionFactor = ReadDouble(preset, "resolutionFactor", $"{path}.resolutionFactor", issues),
+            MaxResolution = limit is null ? default : new GraphicsResolution(
+                ReadInt(limit, "width", $"{path}.maxResolution.width", issues),
+                ReadInt(limit, "height", $"{path}.maxResolution.height", issues)),
             FpsCap = ReadInt(preset, "fpsCap", $"{path}.fpsCap", issues),
             MsaaSamples = ReadInt(preset, "msaaSamples", $"{path}.msaaSamples", issues),
             ShadowQuality = ReadEnum<GraphicsShadowQuality>(preset, "shadowQuality", $"{path}.shadowQuality", issues),
@@ -1047,6 +1063,12 @@ public static class GraphicsSettingsYamlCodec
         GraphicsQualityPresetSettings settings)
     {
         SetScalar(preset, "resolutionFactor", settings.ResolutionFactor);
+        if (settings.MaxResolution != default || preset.Children.ContainsKey("maxResolution"))
+        {
+            var limit = GetWritableMapping(preset, "maxResolution");
+            SetScalar(limit, "width", settings.MaxResolution.Width);
+            SetScalar(limit, "height", settings.MaxResolution.Height);
+        }
         SetScalar(preset, "fpsCap", settings.FpsCap);
         SetScalar(preset, "msaaSamples", settings.MsaaSamples);
         SetScalar(preset, "shadowQuality", settings.ShadowQuality);

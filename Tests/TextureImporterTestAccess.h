@@ -23,12 +23,12 @@ namespace Sailor
 			int32_t&, int32_t&, uint32_t&);
 		static Decoder ExchangeDecoder(TextureImporter& importer, Decoder decoder)
 		{
-			return std::exchange(importer.m_decodeTexture, decoder);
+			return std::exchange(importer.m_source->m_decodeTexture, decoder);
 		}
 		static Tasks::ITaskPtr GetLastAccess(TextureImporter& importer, FileId id)
 		{
 			TextureImporter::TextureEntry entry;
-			importer.m_textures.TryGet(id, entry);
+			importer.m_source->m_textures.TryGet(id, entry);
 			return entry.m_lastAccess;
 		}
 	};

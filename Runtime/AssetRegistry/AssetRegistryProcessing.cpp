@@ -90,12 +90,12 @@ bool AssetRegistry::RestoreAssetImportTime(AssetInfoPtr info, const FileRevision
 		return false;
 	}
 
-	std::lock_guard<std::mutex> lock(m_assetProcessingMutex);
-	if (m_assetProcessingStates.ContainsKey(info->GetFileId()))
+	std::lock_guard<std::mutex> lock(m_source->m_assetProcessingMutex);
+	if (m_source->m_assetProcessingStates.ContainsKey(info->GetFileId()))
 	{
 		return false;
 	}
-	return m_assetCache.RestoreAssetImportTime(info, sourceRevision);
+	return m_source->m_assetCache.RestoreAssetImportTime(info, sourceRevision);
 }
 
 void AssetRegistry::CacheAsset(const AssetInfoPtr info)
@@ -105,8 +105,8 @@ void AssetRegistry::CacheAsset(const AssetInfoPtr info)
 		return;
 	}
 
-	std::lock_guard<std::mutex> lock(m_assetProcessingMutex);
-	if (m_assetProcessingStates.ContainsKey(info->GetFileId()))
+	std::lock_guard<std::mutex> lock(m_source->m_assetProcessingMutex);
+	if (m_source->m_assetProcessingStates.ContainsKey(info->GetFileId()))
 	{
 		return;
 	}
@@ -115,22 +115,22 @@ void AssetRegistry::CacheAsset(const AssetInfoPtr info)
 	AssetScanSourceRevisionCache* sourceRevisionCache = GetActiveAssetScanSourceRevisionCache();
 	if (sourceRevisionCache == nullptr)
 	{
-		m_assetCache.Update(info);
+		m_source->m_assetCache.Update(info);
 		return;
 	}
 
 	FileRevision sourceRevision;
 	if (!sourceRevisionCache->TryGet(info->GetAssetFilepath(), sourceRevision))
 	{
-		m_assetCache.Remove(info->GetFileId());
+		m_source->m_assetCache.Remove(info->GetFileId());
 		return;
 	}
 	if (!info->m_importedSourceRevision.m_bIsValid || info->m_importedSourceRevision != sourceRevision)
 	{
-		m_assetCache.Remove(info->GetFileId());
+		m_source->m_assetCache.Remove(info->GetFileId());
 		return;
 	}
-	m_assetCache.Update(info->GetFileId(),
+	m_source->m_assetCache.Update(info->GetFileId(),
 		info->GetAssetImportTime(),
 		info->GetAssetFilepath(),
 		sourceRevision,
@@ -142,10 +142,10 @@ void AssetRegistry::CacheAsset(const AssetInfoPtr info)
 AssetRegistry::AssetProcessingToken AssetRegistry::BeginAssetProcessing(AssetInfoPtr info)
 {
 	AssetProcessingToken token;
-	std::lock_guard<std::mutex> lock(m_assetProcessingMutex);
+	std::lock_guard<std::mutex> lock(m_source->m_assetProcessingMutex);
 	if (info == nullptr || !info->GetFileId())
 	{
-		m_bScanProcessingFailed |= m_bScanProcessingActive;
+		m_source->m_bScanProcessingFailed |= m_source->m_bScanProcessingActive;
 		return token;
 	}
 
@@ -158,23 +158,23 @@ AssetRegistry::AssetProcessingToken AssetRegistry::BeginAssetProcessing(AssetInf
 	FileRevision metadataRevision;
 	const bool bHasMetadataRevision = Utils::TryGetFileRevision(info->GetMetaFilepath(), metadataRevision);
 	const std::string assetInfoType = info->GetAssetInfoType();
-	const bool bAlreadyInvalidated = m_scanInvalidatedAssets.Contains(token.m_fileId) && !m_assetCache.Contains(token.m_fileId);
-	m_assetCache.Remove(token.m_fileId);
-	const bool bRetryWatermarkPersisted = bAlreadyInvalidated || m_assetCache.SaveCache();
+	const bool bAlreadyInvalidated = m_source->m_scanInvalidatedAssets.Contains(token.m_fileId) && !m_source->m_assetCache.Contains(token.m_fileId);
+	m_source->m_assetCache.Remove(token.m_fileId);
+	const bool bRetryWatermarkPersisted = bAlreadyInvalidated || m_source->m_assetCache.SaveCache();
 	token.m_assetImportTime = Utils::GetFileModificationTime(token.m_sourcePath);
 	if (token.m_assetImportTime <= 0 || !bHasMetadataRevision || metadataFilename.empty() || assetInfoType.empty() ||
 		!Utils::TryGetFileRevision(token.m_sourcePath, token.m_sourceRevision))
 	{
-		m_assetProcessingStates[token.m_fileId] = AssetProcessingState{token, metadataFilename, assetInfoType, true};
-		m_bScanProcessingFailed |= m_bScanProcessingActive;
+		m_source->m_assetProcessingStates[token.m_fileId] = Source::AssetProcessingState{token, metadataFilename, assetInfoType, true};
+		m_source->m_bScanProcessingFailed |= m_source->m_bScanProcessingActive;
 		SAILOR_LOG_ERROR("Cannot capture asset processing revision after invalidating its cache watermark: %s",
 			token.m_sourcePath.c_str());
 		return {};
 	}
 	if (!bRetryWatermarkPersisted)
 	{
-		m_assetProcessingStates[token.m_fileId] = AssetProcessingState{token, metadataFilename, assetInfoType, true};
-		m_bScanProcessingFailed |= m_bScanProcessingActive;
+		m_source->m_assetProcessingStates[token.m_fileId] = Source::AssetProcessingState{token, metadataFilename, assetInfoType, true};
+		m_source->m_bScanProcessingFailed |= m_source->m_bScanProcessingActive;
 		SAILOR_LOG_ERROR(
 			"Cannot start retry-safe asset processing because its invalidated cache watermark was not persisted: %s",
 			token.m_sourcePath.c_str());
@@ -188,24 +188,24 @@ AssetRegistry::AssetProcessingToken AssetRegistry::BeginAssetProcessing(AssetInf
 
 	info->m_assetImportTime = token.m_assetImportTime;
 	info->m_importedSourceRevision = token.m_sourceRevision;
-	m_assetProcessingStates[token.m_fileId] = AssetProcessingState{token, metadataFilename, assetInfoType, false};
-	if (m_bCollectScanProcessingTasks)
+	m_source->m_assetProcessingStates[token.m_fileId] = Source::AssetProcessingState{token, metadataFilename, assetInfoType, false};
+	if (m_source->m_bCollectScanProcessingTasks)
 	{
-		m_scanInvalidatedAssets.Insert(token.m_fileId);
+		m_source->m_scanInvalidatedAssets.Insert(token.m_fileId);
 	}
 	return token;
 }
 
 void AssetRegistry::CompleteAssetProcessing(const AssetProcessingToken& token, bool bSucceeded)
 {
-	std::lock_guard<std::mutex> lock(m_assetProcessingMutex);
+	std::lock_guard<std::mutex> lock(m_source->m_assetProcessingMutex);
 	if (!token)
 	{
 		return;
 	}
 
-	auto processingState = m_assetProcessingStates.Find(token.m_fileId);
-	if (processingState == m_assetProcessingStates.end() || !processingState.Value().m_token.Matches(token))
+	auto processingState = m_source->m_assetProcessingStates.Find(token.m_fileId);
+	if (processingState == m_source->m_assetProcessingStates.end() || !processingState.Value().m_token.Matches(token))
 	{
 		return;
 	}
@@ -213,7 +213,7 @@ void AssetRegistry::CompleteAssetProcessing(const AssetProcessingToken& token, b
 	if (!bSucceeded)
 	{
 		processingState.Value().m_bRejected = true;
-		m_bScanProcessingFailed |= m_bScanProcessingActive;
+		m_source->m_bScanProcessingFailed |= m_source->m_bScanProcessingActive;
 		SAILOR_LOG_ERROR("Asset processing failed; invalidated the cached source watermark for retry: %s",
 			token.m_sourcePath.c_str());
 		return;
@@ -224,7 +224,7 @@ void AssetRegistry::CompleteAssetProcessing(const AssetProcessingToken& token, b
 		currentSourceRevision != token.m_sourceRevision)
 	{
 		processingState.Value().m_bRejected = true;
-		m_bScanProcessingFailed |= m_bScanProcessingActive;
+		m_source->m_bScanProcessingFailed |= m_source->m_bScanProcessingActive;
 		SAILOR_LOG_ERROR(
 			"Asset source changed while it was being processed; invalidated its cached source watermark for retry: %s",
 			token.m_sourcePath.c_str());
@@ -238,57 +238,57 @@ void AssetRegistry::CompleteAssetProcessing(const AssetProcessingToken& token, b
 	if (!Utils::TryGetFileRevision(PathToUtf8(metadataPath), currentMetadataRevision))
 	{
 		processingState.Value().m_bRejected = true;
-		m_bScanProcessingFailed |= m_bScanProcessingActive;
+		m_source->m_bScanProcessingFailed |= m_source->m_bScanProcessingActive;
 		SAILOR_LOG_ERROR(
 			"Asset metadata disappeared while its source was being processed: %s", PathToUtf8(metadataPath).c_str());
 		return;
 	}
-	if (m_scanInvalidatedAssets.Contains(token.m_fileId))
+	if (m_source->m_scanInvalidatedAssets.Contains(token.m_fileId))
 	{
 		processingState.Value().m_completedMetadataRevision = currentMetadataRevision;
 		return;
 	}
-	m_assetCache.Update(acknowledgedToken.m_fileId,
+	m_source->m_assetCache.Update(acknowledgedToken.m_fileId,
 		acknowledgedToken.m_assetImportTime,
 		acknowledgedToken.m_sourcePath,
 		acknowledgedToken.m_sourceRevision,
 		processingState.Value().m_metadataFilename,
 		currentMetadataRevision,
 		processingState.Value().m_assetInfoType);
-	if (!m_assetCache.SaveCache())
+	if (!m_source->m_assetCache.SaveCache())
 	{
-		m_assetCache.Remove(acknowledgedToken.m_fileId);
+		m_source->m_assetCache.Remove(acknowledgedToken.m_fileId);
 		processingState.Value().m_bRejected = true;
-		m_bScanProcessingFailed |= m_bScanProcessingActive;
+		m_source->m_bScanProcessingFailed |= m_source->m_bScanProcessingActive;
 		SAILOR_LOG_ERROR("Cannot persist the completed asset processing watermark; preserving retry state: %s",
 			token.m_sourcePath.c_str());
 		return;
 	}
-	m_assetProcessingStates.Remove(acknowledgedToken.m_fileId);
+	m_source->m_assetProcessingStates.Remove(acknowledgedToken.m_fileId);
 }
 
 bool AssetRegistry::BeginScanProcessing(const TVector<FileId>& changedAssets)
 {
 	{
-		std::lock_guard<std::mutex> lock(m_assetProcessingMutex);
-		m_bScanProcessingActive = true;
+		std::lock_guard<std::mutex> lock(m_source->m_assetProcessingMutex);
+		m_source->m_bScanProcessingActive = true;
 		for (const FileId& fileId : changedAssets)
 		{
-			m_assetCache.Remove(fileId);
+			m_source->m_assetCache.Remove(fileId);
 		}
-		if (!m_assetCache.SaveCache())
+		if (!m_source->m_assetCache.SaveCache())
 		{
-			m_bScanProcessingFailed = true;
+			m_source->m_bScanProcessingFailed = true;
 			SAILOR_LOG_ERROR("Cannot persist the asset scan retry checkpoint; processing was not started.");
 			return false;
 		}
 		for (const FileId& fileId : changedAssets)
 		{
-			m_scanInvalidatedAssets.Insert(fileId);
+			m_source->m_scanInvalidatedAssets.Insert(fileId);
 		}
-		m_bCollectScanProcessingTasks = true;
+		m_source->m_bCollectScanProcessingTasks = true;
 	}
-	for (auto* listener : m_contentListeners)
+	for (auto* listener : m_source->m_contentListeners)
 	{
 		listener->OnAssetScanStarted();
 	}
@@ -297,12 +297,12 @@ bool AssetRegistry::BeginScanProcessing(const TVector<FileId>& changedAssets)
 
 bool AssetRegistry::CommitScanProcessing()
 {
-	std::lock_guard<std::mutex> lock(m_assetProcessingMutex);
+	std::lock_guard<std::mutex> lock(m_source->m_assetProcessingMutex);
 	TVector<FileId> completedAssets;
-	for (const FileId& fileId : m_scanInvalidatedAssets)
+	for (const FileId& fileId : m_source->m_scanInvalidatedAssets)
 	{
-		auto state = m_assetProcessingStates.Find(fileId);
-		if (state == m_assetProcessingStates.end() || state.Value().m_bRejected ||
+		auto state = m_source->m_assetProcessingStates.Find(fileId);
+		if (state == m_source->m_assetProcessingStates.end() || state.Value().m_bRejected ||
 			!state.Value().m_completedMetadataRevision.m_bIsValid)
 		{
 			continue;
@@ -315,44 +315,44 @@ bool AssetRegistry::CommitScanProcessing()
 			metadataRevision != state.Value().m_completedMetadataRevision)
 		{
 			state.Value().m_bRejected = true;
-			m_bScanProcessingFailed = true;
+			m_source->m_bScanProcessingFailed = true;
 			SAILOR_LOG_ERROR("Asset changed before the scan completion checkpoint: %s", token.m_sourcePath.c_str());
 			continue;
 		}
-		m_assetCache.Update(fileId, token.m_assetImportTime, token.m_sourcePath, sourceRevision,
+		m_source->m_assetCache.Update(fileId, token.m_assetImportTime, token.m_sourcePath, sourceRevision,
 			state.Value().m_metadataFilename, metadataRevision, state.Value().m_assetInfoType);
 		completedAssets.Add(fileId);
 	}
-	const bool bSaved = m_assetCache.SaveCache();
+	const bool bSaved = m_source->m_assetCache.SaveCache();
 	for (const FileId& fileId : completedAssets)
 	{
 		if (bSaved)
 		{
-			m_assetProcessingStates.Remove(fileId);
+			m_source->m_assetProcessingStates.Remove(fileId);
 		}
 		else
 		{
-			m_assetCache.Remove(fileId);
-			m_assetProcessingStates[fileId].m_bRejected = true;
+			m_source->m_assetCache.Remove(fileId);
+			m_source->m_assetProcessingStates[fileId].m_bRejected = true;
 		}
 	}
-	m_scanInvalidatedAssets.Clear();
-	m_bScanProcessingFailed |= !bSaved;
-	return !m_bScanProcessingFailed;
+	m_source->m_scanInvalidatedAssets.Clear();
+	m_source->m_bScanProcessingFailed |= !bSaved;
+	return !m_source->m_bScanProcessingFailed;
 }
 
 void AssetRegistry::FinishScanProcessing()
 {
-	for (auto* listener : m_contentListeners)
+	for (auto* listener : m_source->m_contentListeners)
 	{
 		TrackScanProcessingTask(listener->OnAssetScanFinished());
 	}
 	TVector<Tasks::TaskPtr<bool>> processingTasks;
 	{
-		std::lock_guard<std::mutex> lock(m_assetProcessingMutex);
-		m_bCollectScanProcessingTasks = false;
-		processingTasks = std::move(m_scanProcessingTasks);
-		m_scanProcessingTasks.Clear();
+		std::lock_guard<std::mutex> lock(m_source->m_assetProcessingMutex);
+		m_source->m_bCollectScanProcessingTasks = false;
+		processingTasks = std::move(m_source->m_scanProcessingTasks);
+		m_source->m_scanProcessingTasks.Clear();
 	}
 	bool bFinished = true;
 	for (const auto& task : processingTasks)
@@ -367,8 +367,8 @@ void AssetRegistry::FinishScanProcessing()
 			bSucceeded &= task && task->GetResult();
 		}
 		{
-			std::lock_guard<std::mutex> lock(m_assetProcessingMutex);
-			m_bScanProcessingFailed |= !bSucceeded;
+			std::lock_guard<std::mutex> lock(m_source->m_assetProcessingMutex);
+			m_source->m_bScanProcessingFailed |= !bSucceeded;
 		}
 		return CommitScanProcessing();
 	};
@@ -389,18 +389,18 @@ void AssetRegistry::FinishScanProcessing()
 		}
 	}
 	{
-		std::lock_guard<std::mutex> lock(m_assetProcessingMutex);
-		m_scanProcessingTasks.Add(commitTask);
+		std::lock_guard<std::mutex> lock(m_source->m_assetProcessingMutex);
+		m_source->m_scanProcessingTasks.Add(commitTask);
 	}
 	commitTask->Run();
 }
 
 void AssetRegistry::TrackScanProcessingTask(const Tasks::TaskPtr<bool>& processingTask)
 {
-	std::lock_guard<std::mutex> lock(m_assetProcessingMutex);
-	if (m_bCollectScanProcessingTasks)
+	std::lock_guard<std::mutex> lock(m_source->m_assetProcessingMutex);
+	if (m_source->m_bCollectScanProcessingTasks)
 	{
-		m_scanProcessingTasks.Add(processingTask);
+		m_source->m_scanProcessingTasks.Add(processingTask);
 	}
 }
 
@@ -408,17 +408,17 @@ bool AssetRegistry::CompleteScanProcessing()
 {
 	TVector<Tasks::TaskPtr<bool>> processingTasks;
 	{
-		std::lock_guard<std::mutex> lock(m_assetProcessingMutex);
-		for (const auto& task : m_scanProcessingTasks)
+		std::lock_guard<std::mutex> lock(m_source->m_assetProcessingMutex);
+		for (const auto& task : m_source->m_scanProcessingTasks)
 		{
 			if (task && !task->IsFinished())
 			{
 				return false;
 			}
 		}
-		processingTasks = std::move(m_scanProcessingTasks);
-		m_scanProcessingTasks.Clear();
-		m_bCollectScanProcessingTasks = false;
+		processingTasks = std::move(m_source->m_scanProcessingTasks);
+		m_source->m_scanProcessingTasks.Clear();
+		m_source->m_bCollectScanProcessingTasks = false;
 	}
 
 	bool bSucceeded = true;
@@ -427,10 +427,10 @@ bool AssetRegistry::CompleteScanProcessing()
 		bSucceeded &= processingTask && processingTask->IsFinished() && processingTask->GetResult();
 	}
 	{
-		std::lock_guard<std::mutex> lock(m_assetProcessingMutex);
-		bSucceeded &= !m_bScanProcessingFailed;
-		m_bScanProcessingActive = false;
-		m_bScanProcessingFailed = false;
+		std::lock_guard<std::mutex> lock(m_source->m_assetProcessingMutex);
+		bSucceeded &= !m_source->m_bScanProcessingFailed;
+		m_source->m_bScanProcessingActive = false;
+		m_source->m_bScanProcessingFailed = false;
 	}
 	return bSucceeded;
 }

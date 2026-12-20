@@ -1,5 +1,5 @@
 #include "AssetRegistry/Audio/AudioImporter.h"
-#include "AssetRegistry/AssetRegistry.h"
+#include "AssetRegistry/AssetLoading.h"
 #include "Platform/FileSystem.h"
 
 #include <filesystem>
@@ -102,39 +102,23 @@ bool AudioImporter::LoadAsset(FileId uid, TObjectPtr<Object>& out, bool bImmedia
 Tasks::TaskPtr<AudioClipPtr> AudioImporter::LoadAudioClip(FileId uid, AudioClipPtr& outClip)
 {
 	auto& promise = m_promises.At_Lock(uid, nullptr);
-	auto& loadedClip = m_loadedClips.At_Lock(uid, AudioClipPtr{});
-	if (loadedClip)
+	auto& clip = m_loadedClips.At_Lock(uid, AudioClipPtr{});
+	if (!clip && !promise)
 	{
-		outClip = loadedClip;
-		auto result = promise ? promise : Tasks::TaskPtr<AudioClipPtr>::Make(outClip);
-		m_loadedClips.Unlock(uid);
-		m_promises.Unlock(uid);
-		return result;
-	}
-
-	if (!promise)
-	{
-		AudioClipPtr clip = AudioClipPtr::Make(m_allocator, uid);
-		promise = Tasks::CreateTaskWithResult<AudioClipPtr>(
-			"Load Audio Clip"_h,
-			[this, uid, clip]() mutable
+		clip = AudioClipPtr::Make(m_allocator, uid);
+		promise = Tasks::CreateTaskWithResult<AudioClipPtr>("Load Audio Clip"_h,
+			[this, uid, imported = AudioClipPtr(clip)]() mutable
 			{
-				AudioClipPtr imported = clip;
 				ImportAudioClip(uid, imported);
 				return imported;
-			},
-			EThreadType::Worker);
-		outClip = loadedClip = clip;
+			});
 		promise->Run();
 	}
-	else
-	{
-		outClip = loadedClip;
-	}
-
+	outClip = clip;
+	auto result = promise ? promise : Tasks::TaskPtr<AudioClipPtr>::Make(clip);
 	m_loadedClips.Unlock(uid);
 	m_promises.Unlock(uid);
-	return promise;
+	return result;
 }
 
 bool AudioImporter::LoadAudioClip_Immediate(FileId uid, AudioClipPtr& outClip)
@@ -175,21 +159,5 @@ bool AudioImporter::ImportAudioClip(FileId uid, AudioClipPtr& outClip)
 
 void AudioImporter::CollectGarbage()
 {
-	TVector<FileId> completed;
-	m_promises.LockAll();
-	const TVector<FileId> ids = m_promises.GetKeys();
-	m_promises.UnlockAll();
-	for (const FileId& id : ids)
-	{
-		Tasks::TaskPtr<AudioClipPtr> promise = m_promises.At_Lock(id);
-		if (!promise || promise->IsFinished())
-		{
-			completed.Add(id);
-		}
-		m_promises.Unlock(id);
-	}
-	for (const FileId& id : completed)
-	{
-		m_promises.Remove(id);
-	}
+	AssetRegistryInternal::CollectFinishedLoads(m_promises);
 }

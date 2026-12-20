@@ -52,6 +52,22 @@ internal sealed record WorldChunkResult(string StreamedWorld, string Manifest, s
 internal sealed class WorldChunkPreparationService(
     Func<uint[], WorldGeometry.Vertex[], int, float, uint[]> simplify)
 {
+    internal static uint[] SimplifyNative(uint[] indices, WorldGeometry.Vertex[] vertices, int targetIndexCount, float error)
+    {
+        var output = new uint[indices.Length];
+        var pinned = GCHandle.Alloc(vertices, GCHandleType.Pinned);
+        try
+        {
+            nuint count = Protocol.EngineProtocolNative.SailorSimplifyWorldChunk(output, indices, (nuint)indices.Length,
+                pinned.AddrOfPinnedObject(), (nuint)vertices.Length, (nuint)targetIndexCount, error);
+            return output[..checked((int)count)];
+        }
+        finally
+        {
+            pinned.Free();
+        }
+    }
+
     static readonly Guid AssetNamespace = new("7cfba947-e89d-4ca5-a117-f262eec28a45");
     static readonly ISerializer Yaml = new SerializerBuilder().DisableAliases().Build();
     static readonly JsonSerializerOptions ReportJson = new(JsonSerializerDefaults.Web) { WriteIndented = true };

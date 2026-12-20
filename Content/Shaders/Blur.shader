@@ -91,7 +91,7 @@ glslFragment: |
     #ifdef EVSM
         outColor = GaussianBlur_Evsm(colorSampler, fragTexcoord, texelSize, ivec2(data.blurRadius.xy));
     #else
-        outColor.xyz = GaussianBlur(colorSampler, fragTexcoord, texelSize, uint(data.blurRadius.x));
+        outColor = GaussianBlur(colorSampler, fragTexcoord, texelSize, uint(data.blurRadius.x));
     #endif
   #endif
   

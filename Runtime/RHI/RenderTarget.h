@@ -3,12 +3,11 @@
 
 #if defined(SAILOR_BUILD_WITH_VULKAN)
 #include "GraphicsDriver/Vulkan/VulkanGraphicsDriver.h"
+using namespace GraphicsDriver::Vulkan;
 #endif
 
 #include "Texture.h"
 #include "Types.h"
-
-using namespace GraphicsDriver::Vulkan;
 
 namespace Sailor::RHI
 {
@@ -37,6 +36,8 @@ namespace Sailor::RHI
 
 #if defined(SAILOR_BUILD_WITH_VULKAN)
 		friend class Sailor::GraphicsDriver::Vulkan::VulkanGraphicsDriver;
+#elif defined(SAILOR_WEBGPU)
+		friend class Sailor::GraphicsDriver::WebGPU::WebGPUGraphicsDriver;
 #endif
 	};
 };

@@ -3,11 +3,13 @@
 #include "Memory/WeakPtr.hpp"
 #include "RHI/Types.h"
 #include "Engine/Types.h"
+#if defined(SAILOR_BUILD_WITH_VULKAN)
 #include "GraphicsDriver/Vulkan/VulkanDevice.h"
 #include "GraphicsDriver/Vulkan/VulkanMemory.h"
 #include "GraphicsDriver/Vulkan/VulkanBufferMemory.h"
 #include "GraphicsDriver/Vulkan/VulkanApi.h"
 #include "GraphicsDriver/Vulkan/VulkanDescriptors.h"
+#endif
 
 namespace Sailor::RHI
 {
@@ -24,6 +26,8 @@ namespace Sailor::RHI
 			uint32_t m_storageInstanceIndex = 0;
 			bool m_bBindSsboWithOffset = false;
 		} m_vulkan;
+#elif defined(SAILOR_WEBGPU)
+		RHIBufferPtr m_buffer;
 #endif
 
 		SAILOR_API bool IsBind() const;

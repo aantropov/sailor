@@ -155,6 +155,7 @@ namespace Sailor
 
 	private:
 
+		friend class AssetRegistry;
 		void NotifyAssetInfo(AssetInfoPtr assetInfo, bool bReimport, bool bRegistered) const;
 	};
 

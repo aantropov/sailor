@@ -416,6 +416,7 @@ namespace Sailor::LandscapeInternal
 
 		BuildLandscapeLodGeometry(data, result);
 
+#if !defined(SAILOR_WEBGPU)
 		result.m_bakeTriangles.Reserve(result.m_collisionIndices.Num() / 3u);
 		for (size_t index = 0u; index + 2u < result.m_collisionIndices.Num(); index += 3u)
 		{
@@ -435,6 +436,7 @@ namespace Sailor::LandscapeInternal
 			triangle.m_centroid = (triangle.m_vertices[0] + triangle.m_vertices[1] + triangle.m_vertices[2]) / 3.0f;
 			result.m_bakeTriangles.Add(std::move(triangle));
 		}
+#endif
 
 		for (size_t profileIndex = 0u; profileIndex < data.m_vegetationProfiles.Num(); ++profileIndex)
 		{

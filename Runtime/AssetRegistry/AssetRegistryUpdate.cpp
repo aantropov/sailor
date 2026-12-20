@@ -55,10 +55,10 @@ bool AssetRegistry::UpdateAsset(const FileId& fileId,
 		result.m_bMetadataExpired = assetInfo->IsMetaExpired() || assetInfo->m_bPendingWasExpired;
 		result.m_bSourceExpired = assetInfo->IsAssetExpired();
 		// Acknowledgement updates the cache and removes the pending token together.
-		std::lock_guard<std::mutex> lock(m_assetProcessingMutex);
+		std::lock_guard<std::mutex> lock(m_source->m_assetProcessingMutex);
 		result.m_bCacheExpired = IsAssetExpired(assetInfo);
-		auto processingState = m_assetProcessingStates.Find(assetInfo->GetFileId());
-		if (processingState != m_assetProcessingStates.end() && !processingState.Value().m_bRejected)
+		auto processingState = m_source->m_assetProcessingStates.Find(assetInfo->GetFileId());
+		if (processingState != m_source->m_assetProcessingStates.end() && !processingState.Value().m_bRejected)
 		{
 			const AssetProcessingToken& token = processingState.Value().m_token;
 			FileRevision currentSourceRevision;
@@ -152,8 +152,8 @@ bool AssetRegistry::UpdateAsset(const FileId& fileId,
 		}
 	}
 
-	std::lock_guard<std::mutex> lock(m_assetProcessingMutex);
-	const bool bCacheSaved = !bReloadedAny || m_bCollectScanProcessingTasks || m_assetCache.SaveCache();
+	std::lock_guard<std::mutex> lock(m_source->m_assetProcessingMutex);
+	const bool bCacheSaved = !bReloadedAny || m_source->m_bCollectScanProcessingTasks || m_source->m_assetCache.SaveCache();
 	return bSucceeded && bCacheSaved;
 }
 
@@ -188,13 +188,13 @@ bool AssetRegistry::CanReuseSecondaryAssetId(const FileId& fileId,
 	}
 	else
 	{
-		std::lock_guard<std::recursive_mutex> lock(m_lazyAssetInfoMutex);
-		const auto lazy = m_lazyAssetInfos.Find(fileId);
-		if (lazy == m_lazyAssetInfos.end())
+		std::lock_guard<std::recursive_mutex> lock(m_source->m_lazyAssetInfoMutex);
+		const auto lazy = m_source->m_lazyAssetInfos.Find(fileId);
+		if (lazy == m_source->m_lazyAssetInfos.end())
 		{
 			return true;
 		}
-		const LazyAssetInfoRecord& record = lazy.Value();
+		const Source::LazyAssetInfoRecord& record = lazy.Value();
 		if ((!assetInfoType.empty() && record.m_assetInfoType != assetInfoType) || PathKey(PathFromUtf8(record.m_sourcePath)) != PathKey(sourcePath))
 		{
 			return false;
@@ -232,7 +232,7 @@ FileId AssetRegistry::RegisterGeneratedSecondaryAssetInfo(const std::filesystem:
 	}
 
 	const AssetMountDescriptor* metadataMount = nullptr;
-	for (const AssetMountDescriptor& mount : m_contentMounts)
+	for (const AssetMountDescriptor& mount : m_source->m_contentMounts)
 	{
 		if (mount.m_kind == EAssetMountKind::Workspace && mount.m_bWritable &&
 			IsInside(mount.m_root, canonicalMetadataPath))

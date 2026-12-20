@@ -1,4 +1,5 @@
 #include "WorldStreaming/WorldChunkStreamer.h"
+#include "Math/Bounds.h"
 #include "AssetRegistry/AssetRegistry.h"
 #include "AssetRegistry/World/WorldPrefabImporter.h"
 #include "AssetRegistry/Model/ModelImporter.h"
@@ -362,12 +363,12 @@ namespace Sailor::Tests
 			previous = std::move(frame);
 			models->CollectGarbage();
 		};
-		const auto settle = [&](glm::vec3 observer, EChunkDetail detail)
+		const auto settle = [&](glm::vec3 observer, EChunkDetail detail, const Math::Frustum* view = nullptr)
 		{
 			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
 			for (;;)
 			{
-				streamer.Update(observer);
+				streamer.Update(observer, view);
 				tick();
 				const auto stats = streamer.GetStatistics();
 				if (acceptedFrames > 0 && stats.m_pendingChunks == 0 && stats.m_fullChunks == (detail == EChunkDetail::Full ? 1u : 0u) &&
@@ -439,6 +440,16 @@ namespace Sailor::Tests
 		retained.Clear();
 		settle({ 30, 0, 0 }, EChunkDetail::Proxy);
 		settle({ 80, 0, 0 }, EChunkDetail::ProxyFar);
+		const glm::vec3 distant(0, 0, 140);
+		Math::Frustum view;
+		auto pose = glm::translate(glm::mat4(1), distant);
+		view.ExtractFrustumPlanes(pose, 1, 60, 0.1f, 300);
+		settle(distant, EChunkDetail::ProxyFar, &view);
+		pose = glm::rotate(pose, glm::radians(180.0f), glm::vec3(0, 1, 0));
+		view.ExtractFrustumPlanes(pose, 1, 60, 0.1f, 300);
+		settle(distant, EChunkDetail::Unloaded, &view);
+		view.ExtractFrustumPlanes(glm::translate(glm::mat4(1), distant), 1, 60, 0.1f, 300);
+		settle(distant, EChunkDetail::ProxyFar, &view);
 		settle({ 1000, 0, 0 }, EChunkDetail::Unloaded);
 		for (uint32_t i = 0; i < 8; ++i)
 		{
@@ -726,6 +737,34 @@ namespace Sailor::Tests
 		testMaterialFailure(true);
 		streamer.Clear();
 		tick();
+		// A load for the old viewpoint occupies the only slot when the observer moves.
+		// Its replacement is now farther away than the newly visible full-detail cell.
+		{
+			auto travel = manifest;
+			travel.m_maxConcurrentLoads = 1;
+			auto destination = chunk;
+			destination.m_name = "Destination";
+			destination.m_min.x += 30;
+			destination.m_max.x += 30;
+			destination.m_full = MakeRepresentation(workspace, "Destination full", source->GetDefaultMaterials());
+			travel.m_chunks.Add(destination);
+			streamer.SetManifest(std::move(travel));
+			streamer.Update({ 0, 0, 0 });
+			Drain();
+			Require(streamer.GetStatistics().m_pendingChunks == 1, "departure must occupy the only load slot");
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+			while (!streamer.GetStatistics().m_liveRoots)
+			{
+				streamer.Update({ 30, 0, 0 });
+				tick();
+				Require(streamer.GetDiagnostic().empty() && std::chrono::steady_clock::now() < deadline,
+					"waiting for the first publication after moving the observer");
+			}
+			Require(streamer.GetStatistics().m_fullChunks == 1 && !streamer.GetStatistics().m_proxyChunks,
+				"the nearest chunk must get the first free load slot after the observer moves");
+			streamer.Clear();
+			tick();
+		}
 		const auto controllerManifest = ManifestDocument(manifest);
 		Manifest parsed;
 		std::string parsedDiagnostic;
@@ -749,6 +788,7 @@ namespace Sailor::Tests
 		auto controller = controllerOwner->GetComponent<WorldStreamingComponent>();
 		Require(controller && controller->GetManifestPath() == "ControllerChunks.yaml",
 			"serialized controller properties must reach the shipping component");
+		Require(!controller->GetStatistics().m_bHasObserver, "a new component has not evaluated visibility yet");
 		const auto settleController = [&](bool loaded)
 		{
 			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
@@ -756,7 +796,9 @@ namespace Sailor::Tests
 			{
 				tick();
 				const auto stats = controller->GetStatistics();
-				if (stats.m_pendingChunks == 0 && stats.m_fullChunks == (loaded ? 1u : 0u) &&
+				Require(!stats.m_bFailed && stats.m_queuedChunks >= stats.m_pendingChunks,
+					"the warmup queue must include in-flight requests");
+				if (stats.m_bHasObserver && stats.m_queuedChunks == 0 && stats.m_fullChunks == (loaded ? 1u : 0u) &&
 					stats.m_proxyChunks == 0 && (loaded || stats.m_unloads > 0))
 				{
 					break;

@@ -49,15 +49,8 @@ prefabs:
           captureAfterFrames: 220
           quitAfterFinish: true
           minRunTimeSeconds: 2
-          rayBiasBase: 0.0500000007
           fileId: ""
-          enablePathTracer: false
-          enablePathTracerNode: true
-          samplesPerFrame: 1
           testName: GlobalIlluminationLandscapeEveningBounce
-          maxBounces: 1
-          blend: 1
-          rayBiasScale: 1
           instanceId: 15500000000040008000000000000011_15515515515515515511
   - gameObjects:
       - name: Evening Landscape

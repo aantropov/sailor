@@ -22,14 +22,7 @@ void LandscapeECS::UpdateTerrainRenderProxy(size_t componentIndex, size_t chunkI
 	// The scene record carries the owner transform; retained topology stays local.
 	const glm::mat4 localMatrix(1.0f);
 	RHI::RHISceneViewProxy proxy;
-	proxy.m_lodPolicy.m_bEnabled = !mesh->m_lods.IsEmpty();
-	proxy.m_lodPolicy.m_minLod = 0u;
-	proxy.m_lodPolicy.m_maxLod = mesh->GetNumLods() - 1u;
-	proxy.m_lodPolicy.m_cameraDistanceThresholds = data.m_lodDistances;
-	if (proxy.m_lodPolicy.m_cameraDistanceThresholds.Num() >= mesh->GetNumLods())
-	{
-		proxy.m_lodPolicy.m_cameraDistanceThresholds.Resize(mesh->GetNumLods() - 1u);
-	}
+	proxy.m_lodPolicy.SetDistanceLods(data.m_lodDistances, mesh->GetNumLods());
 	proxy.m_meshes.Add(mesh);
 	proxy.m_meshModelMatrices.Add(localMatrix);
 	auto rhiMaterial = data.m_runtimeMaterial->GetOrAddRHI(mesh->m_vertexDescription);

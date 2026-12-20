@@ -1,4 +1,5 @@
 #include "ShadowPrepassNode.h"
+#include "RHI/RenderQueue.h"
 #include "Core/StringHash.h"
 #include "RHI/PackedDrawCommands.hpp"
 #include "RHI/MaterialPreparationCache.h"
@@ -12,7 +13,6 @@
 #include "RHI/VertexDescription.h"
 #include "AssetRegistry/AssetRegistry.h"
 #include "AssetRegistry/Material/MaterialImporter.h"
-#include "AssetRegistry/Texture/TextureImporter.h"
 #include "ECS/LightingECS.h"
 
 #include <algorithm>
@@ -226,10 +226,7 @@ Tasks::TaskPtr<void, void> ShadowPrepassNode::Prepare(RHIFrameGraphPtr frameGrap
 	{
 		return {};
 	}
-	std::string_view virtualizeInstancePayloadsSetting;
-	const bool bVirtualizeInstancePayloads =
-		!TryGetString("VirtualizeInstancePayloads"_h, virtualizeInstancePayloadsSetting) ||
-		virtualizeInstancePayloadsSetting != "false";
+	const bool bVirtualizeInstancePayloads = IsOptionEnabled("VirtualizeInstancePayloads"_h);
 
 	// Material creation belongs to RHI; packet finalization only needs CPU data.
 	return Tasks::CreateTask("Prepare ShadowPrepassNode"_h,
@@ -242,15 +239,14 @@ Tasks::TaskPtr<void, void> ShadowPrepassNode::Prepare(RHIFrameGraphPtr frameGrap
 			auto submissionResources = sceneView.m_submissionContext->GetOrAddFrameGraphResources<SubmissionResources>(
 				this, sceneView.m_cameraIndex, 0u);
 			const uint32_t NumShadowPasses = static_cast<uint32_t>(sceneView.m_shadowMapsToUpdate.Num());
-			submissionResources->m_activeShadowViews.Clear(false);
+			submissionResources->ResetShadowViews();
 			submissionResources->m_activeShadowViews.Reserve(NumShadowPasses);
 			auto& bShadowPayloadComplete = submissionResources->m_shadowPayloadComplete;
-			bShadowPayloadComplete.Clear(false);
 			bShadowPayloadComplete.Resize(NumShadowPasses);
 			for (uint32_t passIndex = 0; passIndex < NumShadowPasses; ++passIndex)
 			{
 				const auto& shadowPass = sceneView.m_shadowMapsToUpdate[passIndex];
-				size_t viewKey = Fnv1aOffsetBasis;
+				uint64_t viewKey = Fnv1aOffsetBasis;
 				HashCombine(
 					viewKey,
 					shadowPass.m_lighMatrixIndex,
@@ -261,7 +257,6 @@ Tasks::TaskPtr<void, void> ShadowPrepassNode::Prepare(RHIFrameGraphPtr frameGrap
 				{
 					viewResources = TSharedPtr<SubmissionResources::ShadowViewResources>::Make();
 				}
-				viewResources->Begin(viewKey);
 				submissionResources->m_activeShadowViews.Add(viewResources);
 
 				bShadowPayloadComplete[passIndex].fill(true);
@@ -324,18 +319,16 @@ void ShadowPrepassNode::BuildStableArenas(const RHISceneViewSnapshot& sceneView,
 	auto& viewResources = *resources.m_activeShadowViews[passIndex];
 	auto& payloadComplete = resources.m_shadowPayloadComplete[passIndex];
 	const uint64_t materialSubmissionId = sceneView.m_submissionContext->GetSubmissionId();
-	const size_t opaqueQueueTag = "Opaque"_h.GetHash();
-	const size_t maskedQueueTag = "Masked"_h.GetHash();
 	RHIPackedDrawSceneState sceneState{ sceneView.m_sceneVersions };
 	HashCombine(sceneState.m_configurationRevision, static_cast<uint32_t>(shadowPass.m_shadowType),
 		sceneView.m_submissionContext->GetMaterialRevision());
 	for (const EMobilityType mobility : { EMobilityType::Static, EMobilityType::Stationary })
 	{
 		const size_t arenaPayloadIndex = TPackedDrawPacket<PerInstanceData>::ToSegmentIndex(mobility);
-		size_t payloadRevision = Fnv1aOffsetBasis;
+		size_t payloadRevision = size_t(Fnv1aOffsetBasis);
 		HashCombine(payloadRevision, arenaPayloadIndex, static_cast<uint32_t>(shadowPass.m_shadowType),
 			sceneView.m_submissionContext->GetMaterialRevision(), sceneView.GetMobilityRevision(mobility));
-		size_t arenaCacheSlot = Fnv1aOffsetBasis;
+		size_t arenaCacheSlot = size_t(Fnv1aOffsetBasis);
 		HashCombine(arenaCacheSlot, static_cast<uint32_t>(shadowPass.m_shadowType), arenaPayloadIndex);
 		if (auto payload = m_pagedArenaCache.Find(arenaCacheSlot, payloadRevision, sceneView.m_frame, &sceneState))
 		{
@@ -403,7 +396,7 @@ void ShadowPrepassNode::BuildStableArenas(const RHISceneViewSnapshot& sceneView,
 					const RHIMaterialPtr& customDepthMaterial,
 					const RHIMaterialVersionPtr& customDepthMaterialVersion, uint64_t stableKey)
 			{
-				if (renderQueueTag != opaqueQueueTag && renderQueueTag != maskedQueueTag)
+				if (renderQueueTag != RenderQueue::Opaque && renderQueueTag != RenderQueue::Masked)
 				{
 					return;
 				}
@@ -419,7 +412,7 @@ void ShadowPrepassNode::BuildStableArenas(const RHISceneViewSnapshot& sceneView,
 						RHIVertexDescription::DefaultBoneIdsBinding) &&
 					mesh->m_vertexDescription->HasAttribute(
 						RHIVertexDescription::DefaultBoneWeightsBinding);
-				const bool bMasked = renderQueueTag == maskedQueueTag;
+				const bool bMasked = renderQueueTag == RenderQueue::Masked;
 				auto depthMaterial = SelectShadowMaterial(
 					mesh->m_vertexDescription, shadowPass.m_shadowType, bSkinned, bMasked,
 					customDepthShader, customDepthMaterial, customDepthMaterialVersion, sceneView.m_frame);
@@ -536,8 +529,6 @@ void ShadowPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView
 	auto& viewResources = *resources.m_activeShadowViews[passIndex];
 	auto& payloadComplete = resources.m_shadowPayloadComplete[passIndex];
 	const uint64_t materialSubmissionId = sceneView.m_submissionContext->GetSubmissionId();
-	const size_t opaqueQueueTag = "Opaque"_h.GetHash();
-	const size_t maskedQueueTag = "Masked"_h.GetHash();
 	const Math::Frustum lightFrustum(shadowPass.m_lightMatrix);
 	for (const auto& proxy : shadowPass.m_meshList)
 	{
@@ -555,10 +546,14 @@ void ShadowPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView
 		{
 			const auto& shadowMesh = source->m_meshes[shadowMeshIndex];
 			const auto& mesh = sceneView.ResolveMesh(proxy, shadowMeshIndex);
+			if (mesh && mesh->m_indexCount == 0u)
+			{
+				continue;
+			}
 			if (!mesh)
 			{
-				if (shadowMesh.m_renderQueueTag == opaqueQueueTag ||
-					shadowMesh.m_renderQueueTag == maskedQueueTag)
+				if (shadowMesh.m_renderQueueTag == RenderQueue::Opaque ||
+					shadowMesh.m_renderQueueTag == RenderQueue::Masked)
 				{
 					payloadComplete[payloadIndex] = false;
 				}
@@ -567,7 +562,7 @@ void ShadowPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView
 			const glm::mat4 meshWorldMatrix = proxy.ResolveMeshWorldMatrix(shadowMesh);
 
 			const size_t renderQueueTag = shadowMesh.m_renderQueueTag;
-			if (renderQueueTag != opaqueQueueTag && renderQueueTag != maskedQueueTag)
+			if (renderQueueTag != RenderQueue::Opaque && renderQueueTag != RenderQueue::Masked)
 			{
 				continue;
 			}
@@ -598,7 +593,7 @@ void ShadowPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView
 					}
 				}
 			}
-			const bool bMasked = renderQueueTag == maskedQueueTag;
+			const bool bMasked = renderQueueTag == RenderQueue::Masked;
 			auto depthMaterial = SelectShadowMaterial(
 				mesh->m_vertexDescription, shadowPass.m_shadowType, bSkinned, bMasked,
 				shadowMesh.m_customDepthShader, shadowMesh.m_customDepthMaterial,
@@ -622,21 +617,8 @@ void ShadowPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView
 
 			if (bMasked || depthMaterial->GetRenderState().IsRequiredCustomDepthShader())
 			{
-				uint32_t supportedMeshesPerBatch = (std::numeric_limits<uint32_t>::max)();
-				bool bCurrentTextureBindings = false;
-	#if defined(__APPLE__)
-				batch.m_textureBindings = Framegraph::Details::GetTextureBindingSet(m_textureBindingCache,
-					shadowMesh.m_materialTextureSamplers, sceneView.m_frame, supportedMeshesPerBatch,
-					bCurrentTextureBindings);
-	#else
-				batch.m_textureBindings = App::GetSubmodule<TextureImporter>()->GetTextureSamplersBindingSet();
-				bCurrentTextureBindings = batch.m_textureBindings.IsValid();
-	#endif
-				batch.m_supportedMeshesPerBatch = supportedMeshesPerBatch;
-				if (!bCurrentTextureBindings)
-				{
-					payloadComplete[payloadIndex] = false;
-				}
+				payloadComplete[payloadIndex] &= Framegraph::Details::BindBatchTextures(m_textureBindingCache, sceneView.m_frame,
+					batch, shadowMesh.m_materialTextureSamplers, shadowMesh.m_customDepthMaterial);
 				if (!batch.m_textureBindings)
 				{
 					continue;
@@ -672,7 +654,7 @@ void ShadowPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView
 			{
 				const size_t renderQueueTag =
 					meshIndex < group.m_renderQueueTags.Num() ? group.m_renderQueueTags[meshIndex] : 0u;
-				if (renderQueueTag != opaqueQueueTag && renderQueueTag != maskedQueueTag)
+				if (renderQueueTag != RenderQueue::Opaque && renderQueueTag != RenderQueue::Masked)
 				{
 					continue;
 				}
@@ -689,7 +671,7 @@ void ShadowPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView
 						RHI::RHIVertexDescription::DefaultBoneIdsBinding) &&
 					sourceMesh->m_vertexDescription->HasAttribute(
 						RHI::RHIVertexDescription::DefaultBoneWeightsBinding);
-				const bool bMasked = renderQueueTag == maskedQueueTag;
+				const bool bMasked = renderQueueTag == RenderQueue::Masked;
 				ShaderSetPtr customDepthShader;
 				RHIMaterialPtr customDepthMaterial;
 				if (meshIndex < group.m_sourceMaterialShaders.Num() &&
@@ -719,25 +701,8 @@ void ShadowPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView
 					preparedMaterials.Get(depthMaterial).m_materialInstance;
 				if (bMasked || depthMaterial->GetRenderState().IsRequiredCustomDepthShader())
 				{
-					uint32_t supportedMeshesPerBatch = (std::numeric_limits<uint32_t>::max)();
-					bool bCurrentTextureBindings = false;
-	#if defined(__APPLE__)
-					const auto& requestedTextures = meshIndex < group.m_materialTextureSamplers.Num()
-						? group.m_materialTextureSamplers[meshIndex]
-						: Framegraph::Details::GetDefaultRequestedTextures();
-					batchTemplate.m_textureBindings = Framegraph::Details::GetTextureBindingSet(
-						m_textureBindingCache, requestedTextures, sceneView.m_frame, supportedMeshesPerBatch,
-						bCurrentTextureBindings);
-	#else
-					batchTemplate.m_textureBindings =
-						App::GetSubmodule<TextureImporter>()->GetTextureSamplersBindingSet();
-					bCurrentTextureBindings = batchTemplate.m_textureBindings.IsValid();
-	#endif
-					batchTemplate.m_supportedMeshesPerBatch = supportedMeshesPerBatch;
-					if (!bCurrentTextureBindings)
-					{
-						payloadComplete[payloadIndex] = false;
-					}
+					payloadComplete[payloadIndex] &= Framegraph::Details::BindBatchTextures(m_textureBindingCache, sceneView.m_frame,
+						batchTemplate, group.m_materialTextureSamplers, meshIndex, customDepthMaterial);
 					if (!batchTemplate.m_textureBindings)
 					{
 						continue;
@@ -773,6 +738,10 @@ void ShadowPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView
 					}
 					const auto& mesh = shadowLod ? shadowLod :
 						sceneView.ResolveInstancedMesh(proxy, groupIndex, instanceIndex, meshIndex);
+					if (mesh && mesh->m_indexCount == 0u)
+					{
+						continue;
+					}
 					if (!mesh)
 					{
 						payloadComplete[payloadIndex] = false;

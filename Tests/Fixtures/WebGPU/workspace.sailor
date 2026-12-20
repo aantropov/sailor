@@ -1,0 +1,12 @@
+manifestVersion: 1
+workspaceId: 47246d78-82fc-4ce4-952a-28c0656385ef
+name: WebGPU shader probe
+enginePath: ../../..
+contentPath: Content
+sourcePath: Source
+generatedProjectPath: Generated
+cachePath: Cache
+engineReferenceKind: source
+buildPath: Cache/Build
+logicOutputPath: Binaries
+logicModuleName: WebProbe

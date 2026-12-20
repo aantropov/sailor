@@ -39,6 +39,9 @@ namespace
 	{
 		RequireSetting(profile.m_resolutionFactor >= 0.25f && profile.m_resolutionFactor <= 2.0f,
 			"resolutionFactor", "must be in the range [0.25, 2.0]");
+		const auto limit = profile.m_maxResolution;
+		RequireSetting((limit.m_width == 0u) == (limit.m_height == 0u),
+			"maxResolution", "width and height must both be positive or both be zero");
 		RequireSetting(profile.m_fpsCap >= 1u && profile.m_fpsCap <= 1000u, "fpsCap", "must be in the range [1, 1000]");
 		RequireSetting(profile.m_msaaSamples == 1u || profile.m_msaaSamples == 2u ||
 			profile.m_msaaSamples == 4u || profile.m_msaaSamples == 8u, "msaaSamples", "must be 1, 2, 4 or 8");
@@ -67,10 +70,7 @@ namespace
 		RequireSetting(profile.m_cloudsResolutionMultiplier >= 0.0625f && profile.m_cloudsResolutionMultiplier <= 2.0f,
 			"cloudsResolutionMultiplier", "must be in the range [0.0625, 2.0]");
 		RequireSetting(IsTextureResolution(profile.m_skyResolution), "skyResolution", "must be a power of two in [32, 8192]");
-		RequireSetting(profile.m_textureStreamingBudgetMiB <= 65536u, "textureStreamingBudgetMiB", "must not exceed 65536 MiB");
-		RequireSetting(profile.m_textureStreamingHysteresisMiB < 65536u &&
-			(!profile.m_textureStreamingBudgetMiB || profile.m_textureStreamingHysteresisMiB < profile.m_textureStreamingBudgetMiB),
-			"textureStreamingHysteresisMiB", "must be below the enabled texture budget in MiB");
+		ValidateTextureBudget(profile.m_textureStreamingBudgetMiB, profile.m_textureStreamingHysteresisMiB);
 		RequireSetting(profile.m_lodBias >= -8 && profile.m_lodBias <= 8, "lodBias", "must be in the range [-8, 8]");
 		RequireSetting(profile.m_vegetationInstanceBudget <= 1048576u, "vegetationInstanceBudget", "must not exceed 1048576");
 		RequireSetting(profile.m_maxGiProbeStatesPerSnapshot <= 16u, "maxGiProbeStatesPerSnapshot", "must not exceed 16");
@@ -212,6 +212,13 @@ namespace
 	}
 }
 
+void Sailor::Settings::ValidateTextureBudget(uint32_t budgetMiB, uint32_t hysteresisMiB)
+{
+	RequireSetting(budgetMiB <= 65536u, "textureStreamingBudgetMiB", "must not exceed 65536 MiB");
+	RequireSetting(hysteresisMiB < 65536u && (!budgetMiB || hysteresisMiB < budgetMiB),
+		"textureStreamingHysteresisMiB", "must be below the enabled texture budget in MiB");
+}
+
 YAML::Node YAML::convert<GraphicsQualityProfile>::encode(const GraphicsQualityProfile& profile)
 {
 	auto node = SerializeReflected(profile);
@@ -226,6 +233,7 @@ YAML::Node YAML::convert<GraphicsQualityProfile>::encode(const GraphicsQualityPr
 
 bool YAML::convert<GraphicsQualityProfile>::decode(const Node& node, GraphicsQualityProfile& profile)
 {
+	profile.m_maxResolution = { 0u, 0u };
 	profile.m_distantShadowDistance = 0.0f;
 	DeserializeReflected(node, profile);
 	if (profile.m_textureStreamingBudgetMiB && profile.m_textureStreamingBudgetMiB <= profile.m_textureStreamingHysteresisMiB &&

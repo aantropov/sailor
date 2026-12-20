@@ -73,12 +73,12 @@ namespace
 	}
 }
 
-void CollisionShapeComponent::Initialize()
+void CollisionComponent::Initialize()
 {
 	NotifyRigidBody();
 }
 
-void CollisionShapeComponent::EndPlay()
+void CollisionComponent::EndPlay()
 {
 	const auto owner = GetOwner();
 	if (!owner)
@@ -100,7 +100,7 @@ void CollisionShapeComponent::EndPlay()
 	NotifyRigidBody();
 }
 
-void CollisionShapeComponent::NotifyRigidBody()
+void CollisionComponent::NotifyRigidBody()
 {
 	if (auto rigidBody = GetOwner()
 		? GetOwner()->GetComponent<RigidBodyComponent>()
@@ -113,7 +113,7 @@ void CollisionShapeComponent::NotifyRigidBody()
 void CollisionShapeComponent::SetShapeType(
 	Physics::ECollisionShapeType value)
 {
-	if (m_shapeType != value)
+	if (value <= Physics::ECollisionShapeType::Capsule && m_shapeType != value)
 	{
 		m_shapeType = value;
 		NotifyRigidBody();

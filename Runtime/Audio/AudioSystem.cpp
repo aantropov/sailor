@@ -134,6 +134,8 @@ public:
 		RegisterListener,
 		UnregisterListener,
 		UpdateListener,
+		Suspend,
+		Resume,
 		Refresh
 	};
 
@@ -397,6 +399,12 @@ public:
 				it.Value() = command.m_listener;
 				ApplyActiveListener();
 			}
+			break;
+		case ECommandType::Suspend:
+			ma_engine_stop(&m_engine);
+			break;
+		case ECommandType::Resume:
+			ma_engine_start(&m_engine);
 			break;
 		case ECommandType::Refresh:
 			break;
@@ -902,6 +910,16 @@ void AudioSystem::Update()
 	Impl::Command command{};
 	command.m_type = Impl::ECommandType::Refresh;
 	m_pImpl->Enqueue(std::move(command));
+}
+
+void AudioSystem::SetSuspended(bool bSuspended)
+{
+	if (IsInitialized() && !IsUsingNullDevice())
+	{
+		Impl::Command command{};
+		command.m_type = bSuspended ? Impl::ECommandType::Suspend : Impl::ECommandType::Resume;
+		m_pImpl->Enqueue(std::move(command));
+	}
 }
 
 void AudioSystem::Flush()

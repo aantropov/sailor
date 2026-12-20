@@ -69,6 +69,7 @@ namespace
 	class ShadowPrepassNodeProbe : public ShadowPrepassNode
 	{
 	public:
+		using Resources = SubmissionResources;
 		using MaterialKey = CustomShadowMaterialKey;
 	};
 
@@ -347,7 +348,7 @@ renderTargets:
 				}
 				if (GetFrameGraphSetting(pass, "OcclusionCulling") == "true")
 				{
-					Require((name == "RenderScene" && (tag == "Opaque" || tag == "Masked")) ||
+					Require((name == "RenderScene" && (tag == "Opaque" || tag == "Masked" || tag == "OpaqueAndMasked")) ||
 						(name == "DepthPrepass" && tag == "Masked"),
 						"only masked depth and opaque/masked main drawing may consume current-frame occlusion");
 				}
@@ -375,9 +376,9 @@ renderTargets:
 						" depth prepass");
 					currentDepthPyramid.clear();
 				}
-				else if (name == "RenderScene" && (tag == "Opaque" || tag == "Masked"))
+				else if (name == "RenderScene" && (tag == "Opaque" || tag == "Masked" || tag == "OpaqueAndMasked"))
 				{
-					++mainPasses;
+					mainPasses += tag == "OpaqueAndMasked" ? 2u : 1u;
 					Require(GetFrameGraphSetting(pass, "OcclusionCulling") == "true" &&
 						!currentDepthPyramid.empty() &&
 						GetFrameGraphAttachment(pass, "depthHighZ") == currentDepthPyramid,
@@ -397,8 +398,38 @@ renderTargets:
 		}
 	}
 
+	void TestCpuPathTracerGraph()
+	{
+		const auto content = std::filesystem::path(SAILOR_TEST_SOURCE_DIR) / "Content";
+		for (const char* path : { "DefaultRenderer.renderer", "EditorCamera.renderer", "Web.renderer" })
+		{
+			const auto raster = YAML::Load(ReadText(content / path));
+			for (const auto& pass : raster["frame"])
+			{
+				Require(pass["name"].as<std::string>() != "CPUPathTracerNode",
+					"raster cameras must not enable the CPU path tracing ECS");
+			}
+		}
+
+		const auto renderer = YAML::Load(ReadText(content / "CPUPathTracer.renderer"));
+		const auto frame = renderer["frame"];
+		Require(renderer["renderTargets"].size() == 1 && frame.size() == 3 &&
+			frame[0]["name"].as<std::string>() == "Clear" && GetFrameGraphAttachment(frame[0], "target") == "Main" &&
+			frame[1]["name"].as<std::string>() == "CPUPathTracerNode" && GetFrameGraphAttachment(frame[1], "color") == "Main" &&
+			frame[2]["name"].as<std::string>() == "Present" && GetFrameGraphAttachment(frame[2], "src") == "Main" &&
+			GetFrameGraphAttachment(frame[2], "dst") == "BackBuffer",
+			"standalone path tracing must clear, trace and present a single color target");
+	}
+
 	void TestMotionMrtFrameGraphContract()
 	{
+		const auto web = YAML::Load(ReadText(std::filesystem::path(SAILOR_TEST_SOURCE_DIR) / "Content/Web.renderer"));
+		for (const auto& pass : web["frame"])
+		{
+			Require(pass["name"].as<std::string>() != "TAA" && GetFrameGraphSetting(pass, "shader") != "Shaders/TAA.shader",
+				"the lightweight Web graph must never resolve temporal history");
+		}
+
 		for (const char* rendererPath : { "DefaultRenderer.renderer", "EditorCamera.renderer" })
 		{
 			const auto scalar = [rendererPath](const YAML::Node& node, const char* key)
@@ -428,28 +459,61 @@ renderTargets:
 					if (const auto value = entry[key]; value && value.IsScalar()) return value.as<std::string>();
 				return std::string{};
 			};
-			bool cleared = false, consumed = false;
+			const bool temporal = std::string_view(rendererPath) == "DefaultRenderer.renderer";
+			bool cleared = false, resolved = false, consumed = false;
+			constexpr uint32_t opaque = 1u, masked = 2u, transparent = 4u;
+			constexpr uint32_t allQueues = opaque | masked | transparent;
 			uint32_t producers = 0u;
+			bool contactReady = false, aoReady = false, reflectionsReady = false;
 			for (const auto& pass : renderer["frame"])
 			{
 				const auto name = scalar(pass, "name");
 				if (name == "Clear" && resource(pass, "target") == "MotionVectors") cleared = true;
 				if (name == "DepthPrepass") Require(resource(pass, "motionVectors").empty(), "depth prepasses must not render motion geometry");
 				const auto tag = GetFrameGraphSetting(pass, "Tag");
-				if (name == "RenderScene" && (tag == "Opaque" || tag == "Masked" || tag == "Transparent"))
+				if (name == "ContactShadows")
+					contactReady = resource(pass, "linearDepthSampler") == "LinearDepth" && resource(pass, "color") == "ContactShadowMask";
+				if (GetFrameGraphSetting(pass, "shader") == "Shaders/DepthAwareHBAO.shader" && resource(pass, "color") == "g_AO")
+					aoReady = resource(pass, "aoSampler") == "AO";
+				if (GetFrameGraphSetting(pass, "shader") == "Shaders/SSLR.shader" && resource(pass, "fallbackSampler") == "SSLRFallback")
+					reflectionsReady = producers == (opaque | masked) && resource(pass, "reflectionSampler") == "SSLRResolved";
+				if (name == "RenderScene" && (tag == "Opaque" || tag == "Masked" || tag == "OpaqueAndMasked" || tag == "Transparent"))
 				{
 					Require(cleared && !consumed && resource(pass, "color") == "Main" && resource(pass, "motionVectors") == "MotionVectors",
 						"each ordinary scene pass must produce colour and motion together after clearing and before blur");
-					++producers;
+					const auto queues = tag == "Opaque" ? opaque : tag == "Masked" ? masked :
+						tag == "Transparent" ? transparent : opaque | masked;
+					Require((producers & queues) == 0u, "each scene queue must emit motion exactly once");
+					if (temporal && queues != transparent)
+					{
+						Require(tag == "OpaqueAndMasked" && contactReady && aoReady &&
+							resource(pass, "contactShadowMask") == "ContactShadowMask" &&
+							resource(pass, "reflectionSurface") == "SSLRSurface" && resource(pass, "reflectionFallback") == "SSLRFallback",
+							"default opaque and masked geometry must share one shaded pass after contact shadows and AO");
+					}
+					if (temporal && queues == transparent)
+						Require(reflectionsReady, "default reflections must be composited before transparency");
+					producers |= queues;
+				}
+				if (name == "TAA")
+				{
+					Require(temporal && !resolved && !consumed && producers == allQueues &&
+						GetFrameGraphSetting(pass, "shader") == "Shaders/TAA.shader" &&
+						resource(pass, "colorSampler") == "Main" && resource(pass, "color") == "TAAResult" &&
+						resource(pass, "depthSampler") == "LinearDepth" && resource(pass, "motionSampler") == "MotionVectors" &&
+						resource(pass, "historySampler") == "TAAHistory" && resource(pass, "historyDepthSampler") == "TAAHistoryDepth",
+						"TAA must resolve the complete HDR scene against its own previous colour and depth");
+					resolved = true;
 				}
 				if (GetFrameGraphSetting(pass, "shader") == "Shaders/MotionBlur.shader")
 				{
-					Require(name == "MotionBlur" && !consumed && producers == 3u && resource(pass, "motionSampler") == "MotionVectors",
-						"the motion blur node must own temporal preparation and consume all three MRT scene queues");
+					Require(name == "MotionBlur" && !consumed && producers == allQueues && resolved == temporal &&
+						resource(pass, "motionSampler") == "MotionVectors" && resource(pass, "colorSampler") == (temporal ? "TAAResult" : "Main"),
+						"motion blur must consume resolved colour and motion from all three scene queues");
 					consumed = true;
 				}
 			}
-			Require(consumed && producers == 3u, "renderer must expose a complete per-object motion pipeline");
+			Require(consumed && producers == allQueues, "renderer must expose a complete per-object motion pipeline");
 		}
 	}
 
@@ -1126,9 +1190,20 @@ renderTargets:
 		main.m_packet.Finalize(false);
 		capture();
 		depth.m_preparedDrawCache.Capture(view, "Opaque"_h.GetHash(), 1u, textures, 0u, true);
+		auto caster = RHI::RHIMeshPtr::Make();
+		using Shadows = ShadowPrepassNodeProbe::Resources;
+		auto shadows = view.m_submissionContext->GetOrAddFrameGraphResources<Shadows>(caster.GetRawPtr(), 0u, 0u);
+		auto& cascade = shadows->m_shadowViewCache[1u];
+		cascade = TSharedPtr<Shadows::ShadowViewResources>::Make();
+		shadows->m_activeShadowViews.Add(cascade);
+		cascade->m_packet.Add(RHI::RHIBatch(material, caster), caster, {});
+		cascade->m_packet.Finalize(false);
+		Require(caster.IsShared(), "the active cascade must retain its caster");
 		++view.m_frame;
 		view.m_currentTime += 1.0f;
 		view.m_submissionContext->BeginSubmission(3u, 0u, 10u);
+		Require(cascade && !caster.IsShared() && shadows->m_activeShadowViews.IsEmpty(),
+			"a cached cascade skipped by the next submission must release its previous casters");
 		publish(); // A new wrapper retaining the same immutable scene publication.
 		main.ResetForSubmission();
 		depth.ResetForSubmission();
@@ -1851,6 +1926,17 @@ renderTargets:
 				&snapshot.ResolveInstancedMesh(cameraView, 0u, 1u, 0u),
 				"every shadow projection must read the camera snapshot's shared per-instance mesh selection");
 		}
+
+		// The near instance barely clips the right edge after a pan. The camera
+		// stays in place and the projected size of the object has not changed.
+		const auto edgeView = glm::rotate(view, glm::radians(45.0f), glm::vec3(0, 1, 0));
+		const float edgeCoverage = RHI::CalculateScreenCoverage(nearBounds, edgeView, projection);
+		Require(edgeCoverage > 0.0f && edgeCoverage < resource->m_proxy.m_lodPolicy.m_screenCoverageThresholds[0],
+			"the fixture must cross a screen coverage threshold while remaining visible");
+		snapshot.PrepareLods(edgeView, projection);
+		Require(snapshot.ResolveInstancedMesh(snapshot.m_proxies[0], 0u, 0u, 0u) == baseMesh &&
+			snapshot.ResolveInstancedMesh(snapshot.m_shadowMapsToUpdate[0].m_meshList[0], 0u, 0u, 0u) == baseMesh,
+			"panning over a screen edge must retain the detail level in depth, color and shadows");
 
 		auto biasedProxy = resource->m_proxy;
 		biasedProxy.m_instancedGroups[0].m_instanceLodBiases = { 1, -1 };
@@ -2860,6 +2946,7 @@ int main(int argc, char** argv)
 		{ "FrameGraphSequenceMappings", TestFrameGraphSequenceMappings },
 		{ "GpuCullingDispatchOrdering", TestGpuCullingDispatchOrdering },
 		{ "QueueShaderStagesUseCapabilities", TestQueueShaderStagesUseCapabilities },
+		{ "CpuPathTracerGraph", TestCpuPathTracerGraph },
 		{ "MotionMrtFrameGraphContract", TestMotionMrtFrameGraphContract },
 		{ "PcfRasterShadowBiasContract", TestPcfRasterShadowBiasContract },
 		{ "MipExtentUsesVulkanFloorAndClamp", TestMipExtentUsesVulkanFloorAndClamp },

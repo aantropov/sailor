@@ -131,6 +131,7 @@ public class SettingsContractsTests
             var changed = preset with
             {
                 ResolutionFactor = 0.5,
+                MaxResolution = new GraphicsResolution(1920, 1080),
                 ContactShadows = new ContactShadowSettings { Strength = 0.8, Steps = 19, RayLength = 1.5 },
                 RuntimeGIProbes = preset.RuntimeGIProbes with { WorkerCount = 3 }
             };
@@ -154,6 +155,7 @@ public class SettingsContractsTests
                 var expected = level == quality ? changed : before.Project.Graphics.Presets.Get(level);
                 var actual = after.Project.Graphics.Presets.Get(level);
                 Assert.Equal(expected.ResolutionFactor, actual.ResolutionFactor);
+                Assert.Equal(expected.MaxResolution, actual.MaxResolution);
                 Assert.Equal(expected.ContactShadows, actual.ContactShadows);
                 Assert.Equal(expected.RuntimeGIProbes, actual.RuntimeGIProbes);
             }
@@ -223,6 +225,48 @@ public class SettingsContractsTests
         };
         Assert.Contains(GraphicsSettingsValidator.Validate(source).Issues,
             issue => issue.Path == "graphics.maxFramesInFlight");
+    }
+
+    [Fact]
+    public void MaxResolution_RoundTripsAndCanBeCleared()
+    {
+        var source = GraphicsSettingsDefaults.Project;
+        var presets = source.Graphics.Presets;
+        Assert.Equal(default, presets.High.MaxResolution);
+        var draft = GraphicsQualityPresetDraft.FromSettings(presets.High) with { MaxWidth = "1920", MaxHeight = "1080" };
+        var issues = new List<GraphicsSettingsValidationIssue>();
+        Assert.True(draft.TryBuild(GraphicsQualityLevel.High, out var capped, issues));
+        Assert.Empty(issues);
+        var project = source with
+        {
+            Graphics = source.Graphics with { Presets = presets.With(GraphicsQualityLevel.High, capped) }
+        };
+        var diagnostics = new List<string>();
+        var parsed = GraphicsSettingsYamlCodec.ParseProject(
+            GraphicsSettingsYamlCodec.SerializeProject(project), diagnostics, "resolution-cap");
+        Assert.Empty(diagnostics);
+        Assert.Equal(new GraphicsResolution(1920, 1080), parsed.Graphics.Presets.High.MaxResolution);
+        Assert.Equal(default, parsed.Graphics.Presets.Ultra.MaxResolution);
+        var cleared = GraphicsQualityPresetDraft.FromSettings(parsed.Graphics.Presets.High) with { MaxWidth = "0", MaxHeight = "0" };
+        Assert.True(cleared.TryBuild(GraphicsQualityLevel.High, out var uncapped, issues));
+        Assert.Equal(default, uncapped.MaxResolution);
+    }
+
+    [Theory]
+    [InlineData(0, 1080)]
+    [InlineData(1920, 0)]
+    [InlineData(-1, -1)]
+    public void MaxResolution_RequiresTwoPositiveDimensionsOrTwoZeros(int width, int height)
+    {
+        var defaults = GraphicsSettingsDefaults.Project;
+        var presets = defaults.Graphics.Presets;
+        var invalid = presets.High with { MaxResolution = new GraphicsResolution(width, height) };
+        var project = defaults with
+        {
+            Graphics = defaults.Graphics with { Presets = presets.With(GraphicsQualityLevel.High, invalid) }
+        };
+        Assert.Contains(GraphicsSettingsValidator.Validate(project).Issues,
+            issue => issue.Path == "graphics.presets.High.maxResolution");
     }
 
     [Fact]

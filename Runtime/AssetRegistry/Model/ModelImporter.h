@@ -28,11 +28,6 @@
 
 #include <limits>
 
-namespace tinygltf
-{
-	class Model;
-}
-
 namespace Sailor
 {
 	namespace GltfImporterUtils
@@ -200,6 +195,7 @@ namespace Sailor
 		bool BuildBLASData(const TVector<RenderInstance>& instances, BLASData& outData) const;
 
 	  protected:
+		void RefreshSkeleton();
 		TVector<RHI::RHIMeshPtr> m_meshes;
 		TVector<Node> m_nodes;
 		TVector<SourceMesh> m_sourceMeshes;
@@ -219,16 +215,17 @@ namespace Sailor
 		friend class ModelImporter;
 	};
 
-	class ModelImporter final : public TSubmodule<ModelImporter>, public IAssetInfoHandlerListener, public IUnloadableAssetFactory
+	class ModelImporter final : public TSubmodule<ModelImporter>, public IUnloadableAssetFactory
 	{
 	  public:
 		struct MeshContext
 		{
 			struct LodGeometry
 			{
-				// Empty geometry reuses the preceding level's draw range.
+				// Empty generated geometry reuses the previous range. Authored LODs may omit a material.
 				TVector<RHI::VertexP3N3T3B3UV2C4I4W4> m_vertices;
 				TVector<uint32_t> m_indices;
+				bool m_bHidden = false;
 			};
 
 			TMap<RHI::VertexP3N3T3B3UV2C4I4W4, uint32_t> uniqueVertices;
@@ -237,6 +234,7 @@ namespace Sailor
 			TVector<LodGeometry> lods;
 			Math::AABB bounds{};
 			int32_t materialIndex = -1;
+			bool skinned = false;
 			uint32_t materialSlot = (std::numeric_limits<uint32_t>::max)();
 			glm::vec3 bakedVolumeScale{1.0f};
 			int32_t sourceMeshIndex = -1;
@@ -251,20 +249,27 @@ namespace Sailor
 			AssetRegistry* assetRegistry);
 		SAILOR_API virtual ~ModelImporter() override;
 
-		SAILOR_API virtual void OnUpdateAssetInfo(AssetInfoPtr assetInfo, bool bWasExpired) override;
-		SAILOR_API virtual void OnImportAsset(AssetInfoPtr assetInfo) override;
+		SAILOR_API void OnUpdateAssetInfo(AssetInfoPtr assetInfo, bool bWasExpired);
+		SAILOR_API void OnImportAsset(AssetInfoPtr assetInfo);
 
 		SAILOR_API bool LoadAsset(FileId uid, TObjectPtr<Object>& out, bool bImmediate = true) override;
 		SAILOR_API Tasks::TaskPtr<ModelPtr> LoadModel(FileId uid, ModelPtr& outModel);
 		SAILOR_API bool LoadModel_Immediate(FileId uid, ModelPtr& outModel);
 		SAILOR_API Tasks::TaskPtr<ModelPtr> CreateTransientModel(FileId uid,
-			const ObjectAllocatorPtr& allocator, ModelPtr& outModel);
+			const Memory::ObjectAllocatorPtr& allocator, ModelPtr& outModel);
+		SAILOR_API static bool ReadMeshLayout(const std::string& path, bool batchByMaterial, TVector<MeshContext>& meshes);
+		SAILOR_API static bool ImportGeometry(const std::string& path, float unitScale, bool batchByMaterial, bool flipTexcoordY,
+			Model& model, TVector<MeshContext>& meshes);
 		SAILOR_API static void GenerateLods(TVector<MeshContext>& meshes, uint32_t numLods, float reductionFactor);
 		SAILOR_API static std::string GetLodCacheFilename(const FileId& fileId, uint32_t lodLevel);
 
 		SAILOR_API Tasks::TaskPtr<bool> LoadDefaultMaterials(FileId uid, TVector<MaterialPtr>& outMaterials);
 
 		SAILOR_API virtual void CollectGarbage() override;
+
+	private:
+		static bool ReadGeometry(const std::string& path, float unitScale, bool batchByMaterial, bool flipTexcoordY,
+			Model* destination, TVector<MeshContext>& meshes);
 
 	  protected:
 
@@ -279,28 +284,19 @@ namespace Sailor
 			RHI::ETextureFiltration filtration = RHI::ETextureFiltration::Linear,
 			bool bShouldKeepCpuBuffers = false);
 		SAILOR_API bool GenerateAnimationAssets(ModelAssetInfoPtr assetInfo, bool& outChanged);
-		static bool ImportModel(ModelAssetInfoPtr assetInfo,
-			TVector<MeshContext>& outParsedMeshes,
-			Math::AABB& outBoundsAabb,
-			Math::Sphere& outBoundsSphere,
-			TVector<glm::mat4>& outInverseBind);
-		static bool ImportModel(const std::string& assetFilepath,
-			float unitScale,
-			bool bShouldBatchByMaterial,
-			bool bFlipTexcoordY,
-			TVector<MeshContext>& outParsedMeshes,
-			Math::AABB& outBoundsAabb,
-			Math::Sphere& outBoundsSphere,
-			TVector<glm::mat4>& outInverseBind,
-			tinygltf::Model* outGltfModel = nullptr);
 		static void PopulateModelSceneHierarchy(Model& model, TVector<GltfImporterUtils::SceneNode>& sourceNodes);
 		Tasks::TaskPtr<ModelPtr> CreateModelTask(ModelPtr model, ModelAssetInfoPtr assetInfo, bool bTransient,
 			const TSharedPtr<ModelAssetInfo>& settings = {});
 
-		TConcurrentMap<FileId, Tasks::TaskPtr<ModelPtr>> m_promises;
-		TConcurrentMap<FileId, ModelPtr> m_loadedModels;
+		struct Source final : TAssetSource<ModelImporter>
+		{
+			using TAssetSource<ModelImporter>::TAssetSource;
 
-		ObjectAllocatorPtr m_allocator;
+			TConcurrentMap<FileId, Tasks::TaskPtr<ModelPtr>> m_promises;
+			TConcurrentMap<FileId, ModelPtr> m_loadedModels;
+		};
+		TUniquePtr<Source> m_source;
+		Memory::ObjectAllocatorPtr m_allocator;
 
 	private:
 #if defined(SAILOR_MODEL_IMPORT_TEST_HOOKS)

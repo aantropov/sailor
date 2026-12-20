@@ -1,0 +1,7 @@
+{
+  "name": "naga-wasm",
+  "version": "31.1.0",
+  "description": "Naga shader translation for the WebGPU export tool",
+  "homepage": "https://github.com/kekkon-nexus/naga-wasm",
+  "license": "MIT OR Apache-2.0"
+}

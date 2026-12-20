@@ -24,6 +24,23 @@ namespace
 		return RHITexturePtr::Make(ETextureFiltration::Linear, ETextureClamping::Clamp, false);
 	}
 
+	void TestQueueCompletionReleasesInitializationOwners()
+	{
+		VulkanGraphicsDriver driver;
+		auto resource = MakeResource();
+		auto upload = RHICommandListPtr::Make(ECommandListQueue::Transfer);
+		auto fence = RHIFencePtr::Make();
+		fence->AddDependency(upload);
+		driver.TrackDelayedInitialization(resource.GetRawPtr(), fence);
+		Require(!fence->ReleaseIfComplete() && !resource->IsReady() && upload.NumRefs() == 2u,
+			"a pending upload must keep its resources");
+
+		fence->MarkSubmissionFinished();
+		Require(resource->IsReady() && fence->IsFinished(), "queue completion must notify the resource");
+		Require(resource.NumRefs() == 1u && fence.NumRefs() == 1u && upload.NumRefs() == 1u,
+			"queue completion retained the resource, fence or upload");
+	}
+
 	void TestRejectedSubmissionReleasesInitializationOwners()
 	{
 		VulkanGraphicsDriver driver;
@@ -34,6 +51,7 @@ namespace
 			"pending initialization must retain both owners");
 
 		const bool submitted = driver.SubmitCommandList({}, fence);
+		fence->MarkSubmissionFinished(); // A late callback cannot undo a rejected submission.
 		const bool released = resource.NumRefs() == 1u && fence.NumRefs() == 1u;
 		const bool ready = resource->IsReady();
 		// Keep a failing predecessor run from leaking the cycle under test.
@@ -164,6 +182,7 @@ int main()
 {
 	try
 	{
+		TestQueueCompletionReleasesInitializationOwners();
 		TestRejectedSubmissionReleasesInitializationOwners();
 		TestFailureOnlyRemovesItsOwnDependencies();
 		TestFailedFenceReleasesRecordedDependencies();

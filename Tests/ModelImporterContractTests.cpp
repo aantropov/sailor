@@ -80,24 +80,24 @@ namespace Sailor
 		{
 			auto model = ModelPtr::Make(importer.m_allocator, id, TVector<RHI::RHIMeshPtr>{ mesh });
 			model->Flush();
-			importer.m_promises.At_Lock(id) = Tasks::TaskPtr<ModelPtr>::Make(model);
-			importer.m_loadedModels.At_Lock(id) = model;
-			importer.m_loadedModels.Unlock(id);
-			importer.m_promises.Unlock(id);
+			importer.m_source->m_promises.At_Lock(id) = Tasks::TaskPtr<ModelPtr>::Make(model);
+			importer.m_source->m_loadedModels.At_Lock(id) = model;
+			importer.m_source->m_loadedModels.Unlock(id);
+			importer.m_source->m_promises.Unlock(id);
 			return model;
 		}
 
 		static ModelPtr GetCachedModel(const ModelImporter& importer, const FileId& id)
 		{
 			ModelPtr model;
-			importer.m_loadedModels.TryGet(id, model);
+			importer.m_source->m_loadedModels.TryGet(id, model);
 			return model;
 		}
 
 		static Tasks::TaskPtr<ModelPtr> GetPromise(const ModelImporter& importer, const FileId& id)
 		{
 			Tasks::TaskPtr<ModelPtr> task;
-			importer.m_promises.TryGet(id, task);
+			importer.m_source->m_promises.TryGet(id, task);
 			return task;
 		}
 	};
@@ -603,6 +603,44 @@ namespace
 		std::ifstream input(path, std::ios::binary);
 		Require(input.is_open(), "animation fixture file must exist");
 		return { std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>() };
+	}
+
+	void TestAuthoredMeshLods()
+	{
+		ModelCacheWorkspace workspace;
+		const auto path = workspace.Context().GetContent() / "Authored.gltf";
+		const auto load = [&](const char* ids, Model& model, TVector<ModelImporter::MeshContext>& meshes)
+		{
+			std::ostringstream json;
+			json << R"({"asset":{"version":"2.0"},"extensionsUsed":["MSFT_lod"],
+				"scene":0,"scenes":[{"nodes":[0]}],
+				"nodes":[{"mesh":0,"extensions":{"MSFT_lod":{"ids":)" << ids << R"(}}},{"mesh":1}],
+				"materials":[{},{}],
+				"meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1,"material":0},
+					{"attributes":{"POSITION":0},"indices":1,"material":1}]},
+					{"primitives":[{"attributes":{"POSITION":0},"indices":1,"material":1}]}],
+				"buffers":[{"byteLength":42,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAABAAIA"}],
+				"bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":6}],
+				"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+					{"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"}]})";
+			WriteAnimationFixtureText(path, json.str());
+			return ModelImporter::ImportGeometry(path.string(), 1.f, true, false, model, meshes);
+		};
+
+		Model model(FileId{});
+		TVector<ModelImporter::MeshContext> meshes;
+		Require(load("[1]", model, meshes), "compatible mesh nodes should import as LODs");
+		Require(meshes.Num() == 2 && model.GetRenderInstances().Num() == 2,
+			"lower levels must not create additional base draws");
+		Require(meshes[0].lods.Num() == 1 && meshes[0].lods[0].m_bHidden,
+			"materials absent at a coarser level must disappear");
+		Require(meshes[1].lods.Num() == 1 && meshes[1].lods[0].m_vertices.Num() == 3 &&
+			meshes[1].lods[0].m_indices.Num() == 3 && !meshes[1].lods[0].m_bHidden,
+			"coarse geometry must use its matching material, not primitive order");
+		for (const char* invalid : { "[0]", "[2]", "[-1]", "[1,1]" })
+		{
+			Require(!load(invalid, model, meshes) && meshes.IsEmpty(), "invalid LOD node references must fail atomically");
+		}
 	}
 
 	void WriteAnimatedGltf(const std::filesystem::path& path, uint32_t numClips = 2)
@@ -2546,6 +2584,8 @@ uniformsFloat:
 				std::isfinite(triangle.m_bitangent[i].y) &&
 				std::isfinite(triangle.m_bitangent[i].z),
 				"sanitized vertex frames must remain finite");
+			RequireVec3Near(triangle.m_tangent[i], glm::normalize(glm::vec3(1.0f, -1.0f, 0.0f)),
+				"sanitizing a valid tangent must preserve its direction");
 		}
 	}
 
@@ -3000,6 +3040,7 @@ int main()
 		{ "PendingModelImportsShareTheirAttempt", TestPendingModelImportsShareTheirAttempt },
 		{ "CachedModelDoesNotWaitForGpuUploads", TestCachedModelDoesNotWaitForGpuUploads },
 		{ "MeshContextRejectsEmptyGpuUploads", TestMeshContextRejectsEmptyGpuUploads },
+		{ "AuthoredMeshLods", TestAuthoredMeshLods },
 		{ "ModelLodMetadataDefaultsAndRoundTrip", TestModelLodMetadataDefaultsAndRoundTrip },
 		{ "ModelLodGenerationAndCacheNaming", TestModelLodGenerationAndCacheNaming },
 		{ "UnreducedLodsDoNotCopyGeometry", TestUnreducedLodsDoNotCopyGeometry },

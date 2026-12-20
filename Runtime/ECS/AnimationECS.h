@@ -43,9 +43,12 @@ namespace Sailor
 		EAnimationPlayMode m_playMode = EAnimationPlayMode::Repeat;
 		bool m_bForward = true;
 		float m_currentFrame = 0.0f;
+		// Optional interval in seconds between pose evaluations. Playback advances every tick.
+		float m_poseInterval = 0.0f;
 
 	protected:
 
+		float m_nextPose = 0.0f;
 		TVector<Math::Transform> m_sampledSkeleton;
 		TVector<int32_t> m_poseParents;
 		const Model* m_poseModel = nullptr;
@@ -82,6 +85,7 @@ namespace Sailor
 		void SetController(size_t componentIndex, const AnimationControllerPtr& controller);
 		void SetAnimationSet(size_t componentIndex, const AnimationSetPtr& animationSet);
 		void InvalidateGpuLayout();
+		const TVector<glm::mat4>& GetBoneMatrices() const { return m_cpuBoneMatrices; }
 
 		static bool TryAllocateBoneRange(uint32_t numBones, uint32_t& nextBoneOffset, uint32_t& outGpuOffset);
 

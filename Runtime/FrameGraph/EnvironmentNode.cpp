@@ -97,26 +97,6 @@ void EnvironmentNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 		m_computeBrdfBindings = driver->CreateShaderBindings();
 	}
 
-	if (!m_pComputeSpecularShader)
-	{
-		if (auto shaderInfo = App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr("Shaders/ComputeEnvMap_IBL.shader"))
-		{
-			App::GetSubmodule<ShaderCompiler>()->LoadShader(shaderInfo->GetFileId(), m_pComputeSpecularShader);
-		}
-
-		m_computeSpecularBindings = driver->CreateShaderBindings();
-	}
-
-	if (!m_pComputeSheenShader)
-	{
-		if (auto shaderInfo = App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr("Shaders/ComputeSheenEnvMap.shader"))
-		{
-			App::GetSubmodule<ShaderCompiler>()->LoadShader(shaderInfo->GetFileId(), m_pComputeSheenShader);
-		}
-
-		m_computeSheenBindings = driver->CreateShaderBindings();
-	}
-
 	if (!m_pComputeIrradianceShader)
 	{
 		if (auto shaderInfo = App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr("Shaders/ComputeIrradianceMap.shader"))
@@ -127,9 +107,7 @@ void EnvironmentNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 		m_computeIrradianceBindings = driver->CreateShaderBindings();
 	}
 
-	if (!m_pComputeBrdfShader || !m_pComputeBrdfShader->IsReady() ||
-		!m_pComputeSpecularShader || !m_pComputeSpecularShader->IsReady() ||
-		!m_pComputeSheenShader || !m_pComputeSheenShader->IsReady() ||
+	if (!m_filter.Prepare() || !m_pComputeBrdfShader || !m_pComputeBrdfShader->IsReady() ||
 		!m_pComputeIrradianceShader || !m_pComputeIrradianceShader->IsReady())
 	{
 		commands->EndDebugRegion(commandList);
@@ -147,8 +125,9 @@ void EnvironmentNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 		m_brdfSampler = RHI::Renderer::GetDriver()->CreateRenderTarget(ivec2(BrdfLutSize, BrdfLutSize), 1,
 			RHI::EFormat::R16G16B16A16_SFLOAT, RHI::ETextureFiltration::Linear,
 			RHI::ETextureClamping::Clamp, usage);
-		if (!m_brdfSampler)
+		if (!m_brdfSampler || !driver->AddStorageImageToShaderBindings(m_computeBrdfBindings, "dst"_h, m_brdfSampler, 0))
 		{
+			m_brdfSampler.Clear();
 			commands->EndDebugRegion(commandList);
 			return;
 		}
@@ -157,23 +136,22 @@ void EnvironmentNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 		m_brdfSampler->ForceSetDefaultLayout(EImageLayout::ShaderReadOnlyOptimal);
 
 		RHI::Renderer::GetDriver()->SetDebugName(m_brdfSampler, "g_brdfSampler"_h);
-		frameGraph->SetSampler("g_brdfSampler"_h, m_brdfSampler);
 
 		commands->BeginDebugRegion(commandList, "Generate Cook-Torrance BRDF 2D LUT for split-sum approximation"_h, DebugContext::Color_CmdCompute);
-		{
-			driver->AddStorageImageToShaderBindings(m_computeBrdfBindings, "dst"_h, m_brdfSampler, 0);
-			commands->ImageMemoryBarrier(commandList, m_brdfSampler, EImageLayout::ComputeWrite);
-
-			commands->Dispatch(commandList, m_pComputeBrdfShader->GetComputeShaderRHI(),
-				(uint32_t)(m_brdfSampler->GetExtent().x / 32.0f),
-				(uint32_t)(m_brdfSampler->GetExtent().y / 32.0f),
-				1u,
-				{ m_computeBrdfBindings },
-				nullptr, 0);
-
-			commands->ImageMemoryBarrier(commandList, m_brdfSampler, EImageLayout::ShaderReadOnlyOptimal);
-		}
+		commands->ImageMemoryBarrier(commandList, m_brdfSampler, EImageLayout::ComputeWrite);
+		const uint32_t groups = EnvironmentGroupCount(BrdfLutSize);
+		const uint32_t before = commandList->GetNumRecordedCommands();
+		commands->Dispatch(commandList, m_pComputeBrdfShader->GetComputeShaderRHI(), groups, groups, 1u, { m_computeBrdfBindings });
+		const bool recorded = before != commandList->GetNumRecordedCommands();
+		commands->ImageMemoryBarrier(commandList, m_brdfSampler, EImageLayout::ShaderReadOnlyOptimal);
 		commands->EndDebugRegion(commandList);
+		if (!recorded)
+		{
+			m_brdfSampler.Clear();
+			commands->EndDebugRegion(commandList);
+			return;
+		}
+		frameGraph->SetSampler("g_brdfSampler"_h, m_brdfSampler);
 	}
 
 	ProcessLocalReflection(frameGraph);
@@ -318,216 +296,64 @@ void EnvironmentNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 		auto& irradianceCubemap = maps.m_irradiance;
 		auto& sheenEnvCubemap = maps.m_sheen;
 
+		const auto create = [&](RHICubemapPtr& map, StringHash name, uint32_t size, uint32_t levels)
 		{
-			envCubemap = RHI::Renderer::GetDriver()->CreateCubemap(ivec2(EnvMapSize, EnvMapSize),
-				EnvMapLevels,
-				RHI::EFormat::R16G16B16A16_SFLOAT,
-				RHI::ETextureFiltration::Linear,
-				RHI::ETextureClamping::Clamp,
-				usage);
-
-			if (!envCubemap)
+			map = driver->CreateCubemap(ivec2(size), levels, EFormat::R16G16B16A16_SFLOAT,
+				ETextureFiltration::Linear, ETextureClamping::Clamp, usage);
+			if (!map)
 			{
-				commands->EndDebugRegion(commandList);
-				return;
+				return false;
 			}
-			RHI::Renderer::GetDriver()->SetDebugName(envCubemap, "g_envCubemap"_h);
-
-			commands->ImageMemoryBarrier(commandList, envCubemap, EImageLayout::General);
-
-			commands->BeginDebugRegion(commandList, "Compute pre-filtered specular environment map"_h, DebugContext::Color_CmdCompute);
-			{
-				struct PushConstants { int32_t level{}; float roughness{}; };
-				const uint32_t NumMipTailLevels = EnvMapLevels - 1;
-
-				commands->ImageMemoryBarrier(commandList, rawEnvCubemap, EImageLayout::TransferSrcOptimal);
-				commands->ImageMemoryBarrier(commandList, envCubemap, EImageLayout::TransferDstOptimal);
-
-				commands->BlitImage(commandList, rawEnvCubemap, envCubemap,
-					glm::ivec4(0, 0, rawEnvCubemap->GetExtent().x, rawEnvCubemap->GetExtent().y),
-					glm::ivec4(0, 0, envCubemap->GetExtent().x, envCubemap->GetExtent().y));
-
-				commands->ImageMemoryBarrier(commandList, rawEnvCubemap, EImageLayout::ShaderReadOnlyOptimal);
-				commands->ImageMemoryBarrier(commandList, envCubemap, EImageLayout::ComputeWrite);
-
-				// Pre-filter rest of the mip-chain.
-				TVector<RHI::RHITexturePtr> envMapMips;
-				for (uint32_t level = 1; level < EnvMapLevels; ++level)
-				{
-					envMapMips.Add(envCubemap->GetMipLevel(level));
-				}
-
-				driver->AddSamplerToShaderBindings(m_computeSpecularBindings, "rawEnvMap"_h, rawEnvCubemap, 0);
-				driver->AddStorageImageToShaderBindings(m_computeSpecularBindings, "envMap"_h, envMapMips, 1);
-
-				m_computeSpecularBindings->RecalculateCompatibility();
-
-				const float deltaRoughness = 1.0f / std::max(float(NumMipTailLevels), 1.0f);
-				for (uint32_t level = 1, size = EnvMapSize / 2; level < EnvMapLevels; ++level, size /= 2)
-				{
-					const uint32_t numGroups = std::max<uint32_t>(1u, size / 32u);
-					const PushConstants pushConstants = { (int32_t)(level - 1u), level * deltaRoughness };
-
-					commands->Dispatch(commandList,
-						m_pComputeSpecularShader->GetComputeShaderRHI(),
-						numGroups,
-						numGroups,
-						6u,
-						{ m_computeSpecularBindings },
-						&pushConstants, sizeof(PushConstants));
-				}
-			}
-			commands->ImageMemoryBarrier(
-				commandList,
-				envCubemap,
-				EImageLayout::ShaderReadOnlyOptimal);
+			driver->SetDebugName(map, name);
+			return true;
+		};
+		if (!create(envCubemap, "g_envCubemap"_h, EnvMapSize, EnvMapLevels) ||
+			!create(irradianceCubemap, "g_irradianceCubemap"_h, IrradianceMapSize, 1u) ||
+			!create(sheenEnvCubemap, "g_sheenEnvCubemap"_h, SheenEnvMapSize, SheenEnvMapLevels))
+		{
 			commands->EndDebugRegion(commandList);
+			return;
 		}
 
+		if (!driver->AddSamplerToShaderBindings(m_computeIrradianceBindings, "envMap"_h, envCubemap, 0) ||
+			!driver->AddStorageImageToShaderBindings(m_computeIrradianceBindings, "irradianceMap"_h, irradianceCubemap, 1) ||
+			!m_filter.Record(commandList, rawEnvCubemap, envCubemap, sheenEnvCubemap))
 		{
-			irradianceCubemap = RHI::Renderer::GetDriver()->CreateCubemap(ivec2(IrradianceMapSize, IrradianceMapSize),
-				1,
-				RHI::EFormat::R16G16B16A16_SFLOAT,
-				RHI::ETextureFiltration::Linear,
-				RHI::ETextureClamping::Clamp,
-				usage);
-			
-			if (!irradianceCubemap)
-			{
-				commands->EndDebugRegion(commandList);
-				return;
-			}
-			commands->ImageMemoryBarrier(commandList, irradianceCubemap, EImageLayout::ShaderReadOnlyOptimal);
-			irradianceCubemap->ForceSetDefaultLayout(EImageLayout::ShaderReadOnlyOptimal);
-
-			RHI::Renderer::GetDriver()->SetDebugName(irradianceCubemap, "g_irradianceCubemap"_h);
-
-			commands->ImageMemoryBarrier(commandList, irradianceCubemap, EImageLayout::General);
-
-			commands->BeginDebugRegion(commandList, "Compute diffuse irradiance cubemap"_h, DebugContext::Color_CmdCompute);
-			{
-				commands->ImageMemoryBarrier(commandList, envCubemap, EImageLayout::ShaderReadOnlyOptimal);
-				commands->ImageMemoryBarrier(commandList, irradianceCubemap, EImageLayout::ComputeWrite);
-
-				driver->AddSamplerToShaderBindings(m_computeIrradianceBindings, "envMap"_h, envCubemap, 0);
-				driver->AddStorageImageToShaderBindings(m_computeIrradianceBindings, "irradianceMap"_h, irradianceCubemap, 1);
-
-				m_computeIrradianceBindings->RecalculateCompatibility();
-
-				commands->Dispatch(commandList,
-					m_pComputeIrradianceShader->GetComputeShaderRHI(),
-					IrradianceMapSize / 32u,
-					IrradianceMapSize / 32u,
-					6u,
-					{ m_computeIrradianceBindings });
-			}
-			commands->ImageMemoryBarrier(
-				commandList,
-				irradianceCubemap,
-				EImageLayout::ShaderReadOnlyOptimal);
 			commands->EndDebugRegion(commandList);
+			return;
+		}
+		sheenEnvCubemap->ForceSetDefaultLayout(EImageLayout::ShaderReadOnlyOptimal);
+
+		commands->BeginDebugRegion(commandList, "Compute diffuse irradiance cubemap"_h, DebugContext::Color_CmdCompute);
+		commands->ImageMemoryBarrier(commandList, irradianceCubemap, EImageLayout::ComputeWrite);
+		m_computeIrradianceBindings->RecalculateCompatibility();
+		const uint32_t groups = EnvironmentGroupCount(IrradianceMapSize);
+		const uint32_t before = commandList->GetNumRecordedCommands();
+		commands->Dispatch(commandList, m_pComputeIrradianceShader->GetComputeShaderRHI(),
+			groups, groups, 6u, { m_computeIrradianceBindings });
+		const bool recorded = before != commandList->GetNumRecordedCommands();
+		commands->ImageMemoryBarrier(commandList, irradianceCubemap, EImageLayout::ShaderReadOnlyOptimal);
+		irradianceCubemap->ForceSetDefaultLayout(EImageLayout::ShaderReadOnlyOptimal);
+		commands->EndDebugRegion(commandList);
+		if (!recorded)
+		{
+			commands->EndDebugRegion(commandList);
+			return;
 		}
 
-		{
-			sheenEnvCubemap = RHI::Renderer::GetDriver()->CreateCubemap(
-				ivec2(SheenEnvMapSize, SheenEnvMapSize),
-				SheenEnvMapLevels,
-				RHI::EFormat::R16G16B16A16_SFLOAT,
-				RHI::ETextureFiltration::Linear,
-				RHI::ETextureClamping::Clamp,
-				usage);
-
-			if (!sheenEnvCubemap)
-			{
-				commands->EndDebugRegion(commandList);
-				return;
-			}
-			commands->ImageMemoryBarrier(
-				commandList,
-				sheenEnvCubemap,
-				EImageLayout::ShaderReadOnlyOptimal);
-			sheenEnvCubemap->ForceSetDefaultLayout(
-				EImageLayout::ShaderReadOnlyOptimal);
-			RHI::Renderer::GetDriver()->SetDebugName(
-				sheenEnvCubemap,
-				"g_sheenEnvCubemap"_h);
-
-			commands->BeginDebugRegion(
-				commandList,
-				"Compute Charlie pre-filtered sheen environment map"_h,
-				DebugContext::Color_CmdCompute);
-			{
-				struct PushConstants
-				{
-					int32_t level{};
-					float roughness{};
-				};
-				TVector<RHI::RHITexturePtr> sheenEnvMapMips;
-				for (uint32_t level = 0u;
-					level < SheenEnvMapLevels;
-					++level)
-				{
-					sheenEnvMapMips.Add(
-						level == 0u
-							? sheenEnvCubemap
-							: sheenEnvCubemap->GetMipLevel(level));
-				}
-
-				driver->AddSamplerToShaderBindings(
-					m_computeSheenBindings,
-					"rawEnvMap"_h,
-					rawEnvCubemap,
-					0u);
-				driver->AddStorageImageToShaderBindings(
-					m_computeSheenBindings,
-					"sheenEnvMap"_h,
-					sheenEnvMapMips,
-					1u);
-				m_computeSheenBindings->RecalculateCompatibility();
-
-				commands->ImageMemoryBarrier(
-					commandList,
-					rawEnvCubemap,
-					EImageLayout::ShaderReadOnlyOptimal);
-				commands->ImageMemoryBarrier(
-					commandList,
-					sheenEnvCubemap,
-					EImageLayout::ComputeWrite);
-
-				const float deltaRoughness = 1.0f /
-					std::max(float(SheenEnvMapLevels - 1u), 1.0f);
-				for (uint32_t level = 0u, size = SheenEnvMapSize;
-					level < SheenEnvMapLevels;
-					++level, size = std::max(size / 2u, 1u))
-				{
-					const uint32_t numGroups =
-						std::max<uint32_t>(1u, (size + 15u) / 16u);
-					const PushConstants pushConstants = {
-						static_cast<int32_t>(level),
-						level * deltaRoughness
-					};
-					commands->Dispatch(
-						commandList,
-						m_pComputeSheenShader->GetComputeShaderRHI(),
-						numGroups,
-						numGroups,
-						6u,
-						{ m_computeSheenBindings },
-						&pushConstants,
-						sizeof(PushConstants));
-				}
-			}
-			commands->ImageMemoryBarrier(
-				commandList,
-				sheenEnvCubemap,
-				EImageLayout::ShaderReadOnlyOptimal);
-			commands->EndDebugRegion(commandList);
-		}
-
+		const bool firstEnvironment = !m_environmentUsesSky && !m_staticRawCubemap;
 		frameGraph->SetSampler("g_rawEnvCubemap"_h, rawEnvCubemap);
 		frameGraph->SetSampler("g_envCubemap"_h, envCubemap);
 		frameGraph->SetSampler("g_irradianceCubemap"_h, irradianceCubemap);
 		frameGraph->SetSampler("g_sheenEnvCubemap"_h, sheenEnvCubemap);
+		// A fresh graph prepared this view before it had any environment maps.
+		// Bind the first complete set before RenderScene, preserving the light grid.
+		if (firstEnvironment && sceneView.m_submissionContext && sceneView.m_rhiLightsData)
+		{
+			auto bindings = sceneView.m_rhiLightsData;
+			frameGraph->BindEnvironmentSamplers(bindings, sceneView);
+			bindings->RecalculateCompatibility();
+		}
 		m_environmentUsesSky = bUsesSky;
 		if (bUsesSky) m_environmentSkyParams = source.m_sky;
 		if (source.m_type != EEnvironmentSource::Sky)
@@ -646,10 +472,6 @@ void EnvironmentNode::ProcessLocalReflection(RHIFrameGraphPtr frameGraph)
 		m_bLocalReflectionDirty = false;
 		return;
 	}
-	if (!m_pComputeSpecularShader || !m_pComputeSheenShader)
-	{
-		return;
-	}
 	auto& driver = RHI::Renderer::GetDriver();
 	auto commands = App::GetSubmodule<RHI::Renderer>()->GetDriverCommands();
 	constexpr uint32_t size = 128u, levels = 8u;
@@ -679,60 +501,7 @@ void EnvironmentNode::ProcessLocalReflection(RHIFrameGraphPtr frameGraph)
 	driver->SetDebugName(commandList, "Local reflection filtering"_h);
 	commands->BeginCommandList(commandList, true);
 	commands->BeginDebugRegion(commandList, "Local scene reflection"_h, DebugContext::Color_CmdCompute);
-	const auto prefilter = [&](RHICubemapPtr filtered, bool bSheen)
-	{
-		auto bindings = driver->CreateShaderBindings();
-		if (!bSheen)
-		{
-			commands->ImageMemoryBarrier(commandList, raw, EImageLayout::TransferSrcOptimal);
-			commands->ImageMemoryBarrier(commandList, filtered, EImageLayout::TransferDstOptimal);
-			const auto sourceSize = raw->GetExtent();
-			if (!commands->BlitImage(commandList, raw, filtered,
-				glm::ivec4(0, 0, sourceSize.x, sourceSize.y), glm::ivec4(0, 0, size, size)))
-			{
-				return false;
-			}
-		}
-		commands->ImageMemoryBarrier(commandList, raw, EImageLayout::ShaderReadOnlyOptimal);
-		commands->ImageMemoryBarrier(commandList, filtered, EImageLayout::ComputeWrite);
-		TVector<RHITexturePtr> mips;
-		const uint32_t first = bSheen ? 0u : 1u;
-		for (uint32_t level = first; level < levels; ++level)
-		{
-			mips.Add(level == 0u ? filtered : filtered->GetMipLevel(level));
-		}
-		// The existing GGX shader declares nine outputs; unused tail bindings
-		// remain valid even though this bounded capture has fewer mip levels.
-		while (mips.Num() < (bSheen ? 8u : 9u))
-		{
-			mips.Add(filtered->GetMipLevel(levels - 1u));
-		}
-		driver->AddSamplerToShaderBindings(bindings, "rawEnvMap"_h, raw, 0u);
-		driver->AddStorageImageToShaderBindings(bindings, bSheen ? "sheenEnvMap"_h : "envMap"_h, mips, 1u);
-		bindings->RecalculateCompatibility();
-		for (uint32_t level = first; level < levels; ++level)
-		{
-			struct PushConstants
-			{
-				int32_t level;
-				float roughness;
-			};
-			const PushConstants push{ int32_t(level - first), float(level) / float(levels - 1u) };
-			const uint32_t groupSize = bSheen ? 16u : 32u;
-			const uint32_t groups = std::max(1u, ((size >> level) + groupSize - 1u) / groupSize);
-			const uint32_t recordedCommands = commandList->GetNumRecordedCommands();
-			commands->Dispatch(commandList,
-				(bSheen ? m_pComputeSheenShader : m_pComputeSpecularShader)->GetComputeShaderRHI(),
-				groups, groups, 6u, { bindings }, &push, sizeof(push));
-			if (commandList->GetNumRecordedCommands() == recordedCommands)
-			{
-				return false;
-			}
-		}
-		commands->ImageMemoryBarrier(commandList, filtered, EImageLayout::ShaderReadOnlyOptimal);
-		return true;
-	};
-	const bool bFiltered = prefilter(specular, false) && prefilter(sheen, true);
+	const bool bFiltered = m_filter.Record(commandList, raw, specular, sheen);
 	commands->ImageMemoryBarrier(commandList, raw, raw->GetDefaultLayout());
 	commands->EndDebugRegion(commandList);
 	commands->EndCommandList(commandList);

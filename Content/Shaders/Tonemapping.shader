@@ -6,6 +6,7 @@ includes:
 defines:
 - ACES
 - AGX
+- ENVIRONMENT_EXPOSURE
 - UNCHARTED2
 - LUMINANCE
 - FILM
@@ -67,7 +68,11 @@ glslFragment: |
   } data;
   
   layout(set=1, binding=1) uniform sampler2D colorSampler;
+  #ifdef ENVIRONMENT_EXPOSURE
+  layout(set=2, binding=3) uniform samplerCube g_irradianceCubemap;
+  #else
   layout(set=1, binding=2) uniform sampler2D averageLuminanceSampler;
+  #endif
   #if defined(FILM) && defined(FILM_NEAR_DOF)
   layout(set=1, binding=3) uniform sampler2D nearBlurSampler;
   #endif
@@ -278,7 +283,14 @@ glslFragment: |
       hdrColor = mix(hdrColor, vec3(0.0f), isinf(hdrColor));
       hdrColor = min(max(hdrColor, vec3(0.0f)), vec3(65504.0f));
 
-      float avgLum = texture(averageLuminanceSampler, vec2(0,0)).x;
+  #ifdef ENVIRONMENT_EXPOSURE
+      // Use upward diffuse irradiance so passing geometry cannot change the exposure.
+      // A floor of EV100 0 keeps night lighting visible with a black sky.
+      vec3 ambient = textureLod(g_irradianceCubemap, vec3(0, 1, 0), 0.0).rgb;
+      float avgLum = max(dot(ambient, vec3(0.2126, 0.7152, 0.0722)), 0.125);
+  #else
+      float avgLum = texelFetch(averageLuminanceSampler, ivec2(0), 0).x;
+  #endif
       if(isnan(avgLum) || isinf(avgLum) || avgLum <= 0.0f)
       {
           avgLum = 1.0f;

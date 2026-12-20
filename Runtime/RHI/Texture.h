@@ -3,11 +3,14 @@
 
 #if defined(SAILOR_BUILD_WITH_VULKAN)
 #include "GraphicsDriver/Vulkan/VulkanBuffer.h"
+using namespace GraphicsDriver::Vulkan;
 #endif
 
 #include "Types.h"
-
-using namespace GraphicsDriver::Vulkan;
+#if defined(SAILOR_WEBGPU)
+#include <webgpu/webgpu_cpp.h>
+namespace Sailor::GraphicsDriver::WebGPU { class WebGPUGraphicsDriver; }
+#endif
 
 namespace Sailor::RHI
 {
@@ -20,6 +23,22 @@ namespace Sailor::RHI
 			VulkanImagePtr m_image{};
 			VulkanImageViewPtr m_imageView{};
 		} m_vulkan;
+
+		bool HasImageView() const { return bool(m_vulkan.m_imageView); }
+#elif defined(SAILOR_WEBGPU)
+		struct
+		{
+			wgpu::Texture m_image;
+			wgpu::TextureView m_view;
+			wgpu::TextureView m_attachment;
+			wgpu::TextureFormat m_format{};
+			EFormat m_rhiFormat{};
+			glm::ivec2 m_extent{};
+			uint32_t m_mip = 0, m_layer = 0, m_levels = 1;
+			EMsaaSamples m_samples = EMsaaSamples::Samples_1;
+		} m_webgpu;
+
+		bool HasImageView() const { return m_webgpu.m_view.Get() != nullptr; }
 #endif
 
 		SAILOR_API RHITexture(ETextureFiltration filtration, ETextureClamping clamping, bool bShouldGenerateMips, EImageLayout defaultLayout = EImageLayout::ShaderReadOnlyOptimal, ESamplerReductionMode reduction = ESamplerReductionMode::Average) :

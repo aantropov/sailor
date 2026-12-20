@@ -47,6 +47,7 @@ namespace Sailor
 
 		SAILOR_API void SetQualityPreset(Settings::EGraphicsQualitySelection preset) { m_qualityPreset = preset; }
 		SAILOR_API Settings::EGraphicsQualitySelection GetQualityPreset() const { return m_qualityPreset; }
+		SAILOR_API Settings::EGraphicsQuality ResolveQuality() const;
 
 		// Transient engine-assigned classification. True only for the
 		// independent editor viewport camera created by engine world
@@ -54,6 +55,10 @@ namespace Sailor
 		// game cameras.
 		SAILOR_API void SetEditorRole(bool value) { m_editorRole = value; }
 		SAILOR_API bool GetEditorRole() const { return m_editorRole; }
+
+		// Resolved from the active frame graph on the per-view camera copy.
+		void SetLocalShadowsEnabled(bool enabled) { m_bLocalShadowsEnabled = enabled; }
+		bool AreLocalShadowsEnabled() const { return m_bLocalShadowsEnabled; }
 
 		SAILOR_API void SetResolvedRenderTarget(RHI::RHITexturePtr target, uint64_t revision)
 		{
@@ -85,6 +90,7 @@ namespace Sailor
 		RHI::RHITexturePtr m_resolvedRenderTarget{};
 		uint64_t m_resolvedRevision = 0ull;
 		bool m_editorRole = false;
+		bool m_bLocalShadowsEnabled = true;
 
 		friend class CameraECS;
 	};

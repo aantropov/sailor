@@ -261,6 +261,12 @@ float NdfCharlie(float cosLh, float roughness)
   return (2.0 + invAlpha) * pow(sin2h, 0.5 * invAlpha) / (2.0 * PI);
 }
 
+// Compatibility with project shaders using the original two-argument sheen term.
+float GeometryNeubelt(float cosLi, float cosLo)
+{
+  return 1.0 / max(4.0 * (cosLi + cosLo - cosLi * cosLo), 0.000001);
+}
+
 float LambdaSheenNumericHelper(float cosine, float alpha)
 {
   const float oneMinusAlphaSquared =
@@ -473,6 +479,39 @@ float LuminanceCzm(vec3 rgb)
     return dot(rgb, w);
 }
 
+#ifdef SAILOR_WEBGPU
+// WebGPU uses separate views of the native cascades. The local shadow tiles
+// keep the engine's atlas and page indices.
+layout(set = 1, binding = 26) uniform sampler2D webCascade1;
+layout(set = 1, binding = 27) uniform sampler2D webCascade2;
+layout(set = 1, binding = 28) uniform sampler2D webCascade3;
+layout(set = 1, binding = 29) uniform sampler2DArray webLocalShadows;
+int webCascade;
+int webLocalPage;
+
+float WebShadowDepth(sampler2D first, ivec2 texel)
+{
+  switch (webCascade)
+  {
+    case 1: return texelFetch(webCascade1, texel, 0).r;
+    case 2: return texelFetch(webCascade2, texel, 0).r;
+    case 3: return texelFetch(webCascade3, texel, 0).r;
+  }
+  return texelFetch(first, texel, 0).r;
+}
+
+ivec2 WebCascadeSize(sampler2D first)
+{
+  switch (webCascade)
+  {
+    case 1: return textureSize(webCascade1, 0);
+    case 2: return textureSize(webCascade2, 0);
+    case 3: return textureSize(webCascade3, 0);
+  }
+  return textureSize(first, 0);
+}
+#endif
+
 float SampleDirectionalShadowDepth(
   sampler2D shadowMap,
   vec2 sampleUv,
@@ -490,7 +529,11 @@ float SampleDirectionalShadowDepth(
   const vec2 texelCenterUv = (vec2(texel) + 0.5f) * texelSize;
   const float depthAtTexel = receiverDepth +
     dot(receiverDepthGradient, texelCenterUv - receiverUv);
+#ifdef SAILOR_WEBGPU
+  const float shadowDepth = WebShadowDepth(shadowMap, texel);
+#else
   const float shadowDepth = texelFetch(shadowMap, texel, 0).r;
+#endif
   return shadowDepth == 0.0f || depthAtTexel > shadowDepth ? 1.0f : 0.0f;
 }
 
@@ -529,7 +572,11 @@ float ManualPCF(
   bool hardFilter)
 {
    float shadow = 0.0;
+#ifdef SAILOR_WEBGPU
+   const ivec2 mapSize = WebCascadeSize(shadowMap);
+#else
    const ivec2 mapSize = textureSize(shadowMap, 0);
+#endif
    const vec2 texelSize = 1.0 / vec2(mapSize);
    if(hardFilter)
    {
@@ -627,13 +674,21 @@ float SampleLocalShadowReceiverPlane(
   float receiverDepth,
   vec2 receiverDepthGradient)
 {
+#ifdef SAILOR_WEBGPU
+  const ivec2 mapSize = textureSize(webLocalShadows, 0).xy;
+#else
   const ivec2 mapSize = textureSize(shadowMap, 0);
+#endif
   const ivec2 texel = clamp(ivec2(floor(sampleUv * vec2(mapSize))),
     ivec2(0), mapSize - ivec2(1));
   const vec2 texelCenterUv = (vec2(texel) + 0.5f) / vec2(mapSize);
   const float depthAtTexel = receiverDepth +
     dot(receiverDepthGradient, texelCenterUv - receiverUv);
+#ifdef SAILOR_WEBGPU
+  const float shadowDepth = texelFetch(webLocalShadows, ivec3(texel, webLocalPage), 0).r;
+#else
   const float shadowDepth = texelFetch(shadowMap, texel, 0).r;
+#endif
   return shadowDepth == 0.0f || depthAtTexel > shadowDepth ? 1.0f : 0.0f;
 }
 
@@ -662,7 +717,11 @@ float CalculateLocalPcfShadow(
     return 1.0f;
   }
 
+#ifdef SAILOR_WEBGPU
+  const vec2 atlasTexelSize = 1.0f / textureSize(webLocalShadows, 0).xy;
+#else
   const vec2 atlasTexelSize = 1.0f / textureSize(shadowMap, 0);
+#endif
   const vec2 tileMin = atlasRect.xy + atlasTexelSize * 0.5f;
   const vec2 tileMax = atlasRect.xy + atlasRect.zw - atlasTexelSize * 0.5f;
   const vec2 atlasUv = clamp(
@@ -879,7 +938,18 @@ float ShadowCalculation_Evsm(sampler2D shadowMap, vec4 fragPosLightSpace, int ca
     return 1.0f;
   }
   
+#ifdef SAILOR_WEBGPU
+  // rgba32float filtering is optional in WebGPU. Interpolate the blurred
+  // moments explicitly so the full exponent range works on every adapter.
+  ivec2 size = textureSize(shadowMap, 0);
+  vec2 xy = clamp(projCoords.xy * vec2(size) - 0.5, vec2(0), vec2(size - 1));
+  ivec2 a = ivec2(xy), b = min(a + 1, size - 1);
+  vec2 f = fract(xy);
+  vec4 shadow = mix(mix(texelFetch(shadowMap, a, 0), texelFetch(shadowMap, ivec2(b.x, a.y), 0), f.x),
+    mix(texelFetch(shadowMap, ivec2(a.x, b.y), 0), texelFetch(shadowMap, b, 0), f.x), f.y);
+#else
   vec4 shadow = textureLod(shadowMap, projCoords.xy, 0.0f);
+#endif
   const float currentDepth = exp(EVSM_C1 * projCoords.z);
   const float negCurrentDepth = -exp(-EVSM_C2 * projCoords.z);
   
@@ -956,12 +1026,23 @@ float CalculateDirectionalShadow(
       cascadeLayer);
   }
 
+#ifdef SAILOR_WEBGPU
+  webCascade = cascadeLayer;
+#endif
   return ShadowCalculation_Pcf(
     shadowMap,
     lightMatrix * vec4(worldPosition, 1.0f),
     CalculateShadowReceiverDepthGradient(lightMatrix, surfaceNormal),
     receiverBiasScale,
     hardPcf);
+}
+
+// Project shaders authored before the per-cascade hard PCF option.
+float CalculateDirectionalShadow(uint shadowType, sampler2D shadowMap, mat4 lightMatrix,
+  vec3 worldPosition, vec3 surfaceNormal, float receiverBiasScale, int cascadeLayer)
+{
+  return CalculateDirectionalShadow(shadowType, shadowMap, lightMatrix, worldPosition,
+    surfaceNormal, receiverBiasScale, false, cascadeLayer);
 }
 
 #if defined(FRAGMENT) && (defined(SSLR) || defined(SSLR_SURFACE))
@@ -1005,27 +1086,19 @@ float InterpolateSslrDepth(sampler2D sceneDepth, vec2 uv, float depth, float far
     ivec2 offset = ivec2(i & 1, i >> 1);
     depths[i] = texelFetch(sceneDepth, clamp(base + offset, ivec2(0), extent - 1), 0).r;
   }
-  float closest = min(min(depths.x, depths.y), min(depths.z, depths.w));
-  float farthest = max(max(depths.x, depths.y), max(depths.z, depths.w));
-  confidence = 0.0;
-  if (closest <= 0.0 || farthest >= farPlane * 0.999)
-  {
-    return depth;
-  }
-
-  // Reciprocal depth is affine across a projected plane. This test lets a
-  // steep, continuous plane interpolate while rejecting a mixed silhouette.
-  vec4 reciprocal = 1.0 / depths;
-  float planarError = abs(reciprocal.x + reciprocal.w - reciprocal.y - reciprocal.z) * closest * closest;
-  float planarWeight = 1.0 - smoothstep(0.002 + closest * 0.001,
-    0.012 + closest * 0.003, planarError);
-  float spanWeight = 1.0 - smoothstep(0.04 + closest * 0.025,
-    0.09 + closest * 0.075, farthest - closest);
-  confidence = planarWeight * spanWeight;
-  vec2 blend = fract(position);
-  float planeDepth = 1.0 / mix(mix(reciprocal.x, reciprocal.y, blend.x),
-    mix(reciprocal.z, reciprocal.w, blend.x), blend.y);
-  return mix(depth, planeDepth, confidence);
+  // A single sky or foreground sample used to invalidate the whole footprint.
+  // Only interpolate reciprocal depth on the receiving surface. Fade at its
+  // silhouette using both bilinear coverage and the number of compatible taps.
+  vec2 t = fract(position);
+  vec4 weights = vec4((1.0 - t.y) * vec2(1.0 - t.x, t.x), t.y * vec2(1.0 - t.x, t.x));
+  float tolerance = 0.01 + depth * 0.008;
+  vec4 support = 1.0 - smoothstep(vec4(tolerance), vec4(3.0 * tolerance), abs(depths - depth));
+  support *= vec4(greaterThan(depths, vec4(0.0))) * vec4(lessThan(depths, vec4(farPlane * 0.999)));
+  vec4 coverage = weights * support;
+  float total = dot(coverage, vec4(1.0));
+  float neighbors = dot(support, vec4(0.25));
+  confidence = smoothstep(0.25, 1.0, total) * neighbors;
+  return total > 0.0 ? total / dot(coverage, 1.0 / max(depths, vec4(1e-5))) : depth;
 }
 #endif
 
@@ -1042,7 +1115,9 @@ bool SampleSslrDepth(sampler2D sceneDepth, vec4 clip, float viewDepth, float far
   {
     return false;
   }
-  float surfaceDepth = textureLod(sceneDepth, uv, 0.0).r;
+  // A filtered coarse step can create a false crossing between unrelated surfaces.
+  ivec2 size = textureSize(sceneDepth, 0);
+  float surfaceDepth = texelFetch(sceneDepth, min(ivec2(uv * vec2(size)), size - 1), 0).r;
   #ifdef SSLR_CONTINUOUS_DEPTH
   if (refine)
   {

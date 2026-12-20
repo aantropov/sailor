@@ -672,7 +672,7 @@ namespace
 		RequireRange(type, "scatteringIntensity", 0.01, 1.0);
 		RequireRange(type, "scatteringPhase", 0.001, 1.0);
 		RequireRange(type, "sunShaftsDistance", 1.0, 100.0);
-		RequireRange(type, "sunShaftsIntensity", 0.001, 1.0);
+		RequireRange(type, "sunShaftsIntensity", 0.0, 1.0);
 
 		Require(
 			!type.PropertyRanges().ContainsKey("m_directionalLight") &&
@@ -874,7 +874,7 @@ namespace
 			component,
 			&SkyComponent::SetSunShaftsIntensity,
 			&SkyComponent::GetSunShaftsIntensity,
-			0.001f,
+			0.0f,
 			1.0f,
 			"sunShaftsIntensity");
 

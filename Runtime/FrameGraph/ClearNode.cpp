@@ -56,7 +56,7 @@ void ClearNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr tran
 	// resolved texture. Clear it for explicitly declared graph targets too;
 	// otherwise previous frames keep rejecting moving geometry's fragments.
 	if (!surface && resolved == frameGraph->GetRenderTarget("DepthBuffer"_h) &&
-		RHI::IsDepthFormat(resolved->GetFormat()) && renderer->GetMsaaSamples() != EMsaaSamples::Samples_1)
+		RHI::IsDepthFormat(resolved->GetFormat()) && frameGraph->UsesMsaa())
 	{
 		auto msaaDepth = renderer->GetDriver()->GetOrAddMsaaFramebufferRenderTarget(resolved->GetFormat(), resolved->GetExtent());
 		if (!msaaDepth) return;

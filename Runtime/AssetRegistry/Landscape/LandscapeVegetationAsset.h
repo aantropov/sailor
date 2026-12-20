@@ -55,6 +55,7 @@ namespace Sailor
 		float m_chunkSize = 0.0f;
 		TVector<LandscapeVegetationChunkData> m_chunks{};
 
+		SAILOR_API bool LoadBytes(const TVector<uint8_t>& bytes, std::string& outDiagnostic);
 		SAILOR_API bool Load(
 			const std::filesystem::path& filepath,
 			std::string& outDiagnostic);

@@ -59,6 +59,30 @@ namespace Sailor::RHI
 		TVector<float> m_cameraDistanceThresholds{};
 		float m_maxCameraDistance = (std::numeric_limits<float>::infinity)();
 
+		bool operator==(const RHILodPolicy&) const = default;
+		void SetDistanceLods(const TVector<float>& distances, uint32_t levels)
+		{
+			m_bEnabled = levels > 1;
+			m_maxLod = levels ? levels - 1 : 0;
+			m_cameraDistanceThresholds = distances;
+			if (m_cameraDistanceThresholds.Num() > m_maxLod)
+			{
+				m_cameraDistanceThresholds.Resize(m_maxLod);
+			}
+		}
+
+		struct Metrics
+		{
+			float m_coverage;
+			float m_distance;
+		};
+
+		SAILOR_API Metrics Measure(const Math::AABB& bounds, const glm::vec3& position,
+			const glm::mat4& view, const glm::mat4& projection) const;
+		uint32_t Resolve(Metrics metrics, uint32_t numAvailableLods) const
+		{
+			return Resolve(metrics.m_coverage, metrics.m_distance, numAvailableLods);
+		}
 		SAILOR_API uint32_t Resolve(float screenCoverage, uint32_t numAvailableLods) const;
 		SAILOR_API uint32_t Resolve(
 			float screenCoverage,
@@ -216,9 +240,9 @@ namespace Sailor::RHI
 			float maxDistance) const;
 	};
 
-	static_assert(sizeof(RHIVisibleSceneProxy) <= sizeof(void*) * 4u,
+	static_assert(sizeof(RHIVisibleSceneProxy) <= sizeof(void*) * 2u + sizeof(uint64_t) * 2u,
 		"Visible scene records must remain lightweight immutable references.");
-	static_assert(sizeof(RHIVisibleShadowCaster) <= sizeof(void*) * 4u,
+	static_assert(sizeof(RHIVisibleShadowCaster) <= sizeof(void*) * 2u + sizeof(uint64_t) * 2u,
 		"Visible shadow records must remain lightweight immutable references.");
 
 	/**
@@ -432,6 +456,7 @@ namespace Sailor::RHI
 		RHISubmissionCompletionTokenPtr m_submissionCompletionToken{};
 		WorldPtr m_world{};
 		float m_currentTime = 0.0f;
+		TSharedPtr<const RHIMotionHistoryFrame> m_currentMotionFrame{};
 		TSharedPtr<const RHIMotionHistoryFrame> m_previousMotionFrame{};
 		TSharedPtr<const TVector<RHISceneVersionPtr>> m_sceneVersions{};
 		ESceneViewRenderMode m_renderMode = ESceneViewRenderMode::Lit;

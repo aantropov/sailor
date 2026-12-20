@@ -7,8 +7,7 @@
 #include <cstring>
 #include <miniz/miniz.h>
 
-#define STB_IMAGE_RESIZE_IMPLEMENTATION
-#include <stb_image_resize2.h>
+#include "TextureResize.h"
 
 namespace Sailor::TextureStreaming
 {
@@ -115,12 +114,9 @@ namespace Sailor::TextureStreaming
 		chain.Resize(Offset(header, image.m_mipLevels));
 		auto* src = image.m_pixels.GetData();
 		auto* dst = chain.GetData() + sizeof(header);
-		auto resize = m_srgb ? stbir_resize_uint8_srgb : stbir_resize_uint8_linear;
 		for (uint32_t level = 1; level < image.m_mipLevels; ++level)
 		{
-			if (!resize(src, Edge(header.m_width, level - 1u), Edge(header.m_height, level - 1u), 0,
-				dst, Edge(header.m_width, level), Edge(header.m_height, level), 0,
-				m_srgb ? STBIR_RGBA_NO_AW : STBIR_4CHANNEL))
+			if (!ResizeMip(src, Edge(header.m_width, level - 1u), Edge(header.m_height, level - 1u), dst, m_srgb))
 			{
 				return false;
 			}

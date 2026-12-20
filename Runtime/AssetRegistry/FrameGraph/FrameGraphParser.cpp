@@ -22,16 +22,12 @@ namespace
 		}
 		return Settings::GraphicsExtent{ 1, 1 };
 	}
-
-	float GetDefaultResolutionFactor()
-	{
-		return App::GetActiveGraphicsSettings().m_resolutionFactor;
-	}
 }
 
 uint32_t FrameGraphAsset::RenderTarget::ParseUintValue(std::string_view str)
 {
-	return ParseUintValue(str, GetDefaultOutputExtent(), GetDefaultResolutionFactor());
+	const auto output = GetDefaultOutputExtent();
+	return ParseUintValue(str, output, App::GetActiveGraphicsSettings().GetResolutionFactor(output));
 }
 
 uint32_t FrameGraphAsset::RenderTarget::ParseUintValue(std::string_view str, const Settings::GraphicsExtent& outputExtent, float resolutionFactor)
@@ -97,7 +93,8 @@ uint32_t FrameGraphAsset::RenderTarget::ParseUintValue(std::string_view str, con
 
 void FrameGraphAsset::RenderTarget::Deserialize(const YAML::Node& inData)
 {
-	Deserialize(inData, GetDefaultOutputExtent(), GetDefaultResolutionFactor());
+	const auto output = GetDefaultOutputExtent();
+	Deserialize(inData, output, App::GetActiveGraphicsSettings().GetResolutionFactor(output));
 }
 
 void FrameGraphAsset::RenderTarget::Deserialize(const YAML::Node& inData, const Settings::GraphicsExtent& outputExtent, float resolutionFactor)
@@ -162,7 +159,8 @@ void FrameGraphAsset::RenderTarget::Deserialize(const YAML::Node& inData, const 
 
 void FrameGraphAsset::Deserialize(const YAML::Node& inData)
 {
-	Deserialize(inData, GetDefaultOutputExtent(), GetDefaultResolutionFactor());
+	const auto output = GetDefaultOutputExtent();
+	Deserialize(inData, output, App::GetActiveGraphicsSettings().GetResolutionFactor(output));
 }
 
 void FrameGraphAsset::Deserialize(const YAML::Node& inData, const Settings::GraphicsExtent& outputExtent, float resolutionFactor)

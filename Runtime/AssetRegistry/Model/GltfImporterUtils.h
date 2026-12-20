@@ -27,6 +27,7 @@ namespace tinygltf
 
 namespace Sailor::GltfImporterUtils
 {
+	SAILOR_API bool DecodeResourceUri(const std::string& uri, std::string& out);
 	SAILOR_API void ConfigureFileSystem(tinygltf::TinyGLTF& loader);
 
 	struct MaterialAlphaModeSettings
@@ -108,6 +109,8 @@ namespace Sailor::GltfImporterUtils
 		tinygltf::Model& outModel,
 		std::string& outError,
 		std::string& outWarning);
+
+	SAILOR_SHARED_API bool ReadInverseBind(const tinygltf::Model& model, TVector<glm::mat4>& outMatrices);
 
 	SAILOR_SHARED_API bool TryComposeNodeMatrix(
 		const tinygltf::Node& node,

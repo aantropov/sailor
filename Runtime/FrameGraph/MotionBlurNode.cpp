@@ -22,20 +22,7 @@ MotionBlurNode::MotionBlurNode()
 Tasks::TaskPtr<> MotionBlurNode::Prepare(RHIFrameGraphPtr frameGraph, RHISceneViewSnapshot& sceneView)
 {
 	PreloadShader();
-	if (m_history.Num() <= sceneView.m_cameraIndex)
-	{
-		m_history.Resize(sceneView.m_cameraIndex + 1);
-	}
-	auto& history = m_history[sceneView.m_cameraIndex];
-	auto current = TSharedPtr<const RHIMotionHistoryFrame>::Make(
-		CaptureMotionHistory(sceneView, frameGraph->GetSceneRenderExtent()));
-	sceneView.m_previousMotionFrame.Clear();
-	if (history.m_frame && history.m_completion->IsSuccessful() &&
-		IsMotionHistoryContinuous(*history.m_frame, *current))
-	{
-		sceneView.m_previousMotionFrame = history.m_frame;
-	}
-	history = { std::move(current), sceneView.m_submissionCompletionToken };
+	m_history.Prepare(sceneView, frameGraph->GetSceneRenderExtent());
 	return {};
 }
 

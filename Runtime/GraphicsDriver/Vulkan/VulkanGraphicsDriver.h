@@ -63,6 +63,7 @@ namespace Sailor::GraphicsDriver::Vulkan
 
 		SAILOR_API virtual bool StartGpuTracking() override;
 		SAILOR_API virtual RHI::GpuStats FinishGpuTracking() override;
+		bool SupportsIndirectFirstInstance() const override { return true; }
 		SAILOR_API virtual bool SupportsGpuFrameTimeQueries() const override;
 		SAILOR_API virtual bool BeginGpuFrameTimeQuery(uint64_t generation) override;
 		SAILOR_API virtual uint32_t BeginGpuFrameTimeRange(

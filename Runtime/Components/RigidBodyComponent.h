@@ -33,6 +33,8 @@ namespace Sailor
 		SAILOR_API void SetSensor(bool value);
 		SAILOR_API bool IsSleepingAllowed() const { return m_bAllowSleeping; }
 		SAILOR_API void SetSleepingAllowed(bool value);
+		SAILOR_API bool GetStartAsleep() const { return m_bStartAsleep; }
+		SAILOR_API void SetStartAsleep(bool value) { m_bStartAsleep = value; }
 		// Initial velocities are authoring settings for newly created bodies, not live commands.
 		SAILOR_API const glm::vec3& GetInitialLinearVelocity() const { return m_initialLinearVelocity; }
 		SAILOR_API void SetInitialLinearVelocity(const glm::vec3& value);
@@ -68,6 +70,7 @@ namespace Sailor
 		uint8_t m_collisionLayer = 0;
 		bool m_bSensor = false;
 		bool m_bAllowSleeping = true;
+		bool m_bStartAsleep = false;
 	};
 }
 
@@ -95,6 +98,8 @@ REFL_AUTO(
 	func(SetSensor, property("sensor")),
 	func(IsSleepingAllowed, property("allowSleeping")),
 	func(SetSleepingAllowed, property("allowSleeping")),
+	func(GetStartAsleep, property("startAsleep")),
+	func(SetStartAsleep, property("startAsleep")),
 	func(GetInitialLinearVelocity, property("linearVelocity")),
 	func(SetInitialLinearVelocity, property("linearVelocity")),
 	func(GetInitialAngularVelocity, property("angularVelocity")),
