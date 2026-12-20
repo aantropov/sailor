@@ -20,6 +20,7 @@ namespace Sailor::WorldStreaming
 		uint64_t m_unloads = 0;
 		bool m_bHasObserver = false;
 		bool m_bFailed = false;
+		uint32_t m_queuedFullChunks = 0; // Full-detail chunks still waiting for publication.
 	};
 
 	// Update and Clear are world mutations and must run on the world's owning

@@ -568,6 +568,13 @@ namespace Sailor::WorldStreaming
 	{
 		auto result = m_state->m_totals;
 		result.m_queuedChunks = static_cast<uint32_t>(m_state->m_order.Num());
+		for (const auto& [distance, index, wanted] : m_state->m_order)
+		{
+			if (wanted == EChunkDetail::Full && m_state->m_instances[index].m_resident != EChunkDetail::Full)
+			{
+				++result.m_queuedFullChunks;
+			}
+		}
 		result.m_bHasObserver = std::isfinite(m_state->m_lastPosition.x);
 		result.m_bFailed = !m_state->m_diagnostic.empty();
 		for (const auto& instance : m_state->m_instances)

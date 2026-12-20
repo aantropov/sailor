@@ -751,7 +751,10 @@ namespace Sailor::Tests
 			streamer.SetManifest(std::move(travel));
 			streamer.Update({ 0, 0, 0 });
 			Drain();
-			Require(streamer.GetStatistics().m_pendingChunks == 1, "departure must occupy the only load slot");
+			const auto departure = streamer.GetStatistics();
+			Require(departure.m_pendingChunks == 1, "departure must occupy the only load slot");
+			Require(departure.m_queuedChunks == 2 && departure.m_queuedFullChunks == 1,
+				"only the full-detail chunk must block startup");
 			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
 			while (!streamer.GetStatistics().m_liveRoots)
 			{
@@ -760,8 +763,11 @@ namespace Sailor::Tests
 				Require(streamer.GetDiagnostic().empty() && std::chrono::steady_clock::now() < deadline,
 					"waiting for the first publication after moving the observer");
 			}
-			Require(streamer.GetStatistics().m_fullChunks == 1 && !streamer.GetStatistics().m_proxyChunks,
+			const auto arrival = streamer.GetStatistics();
+			Require(arrival.m_fullChunks == 1 && !arrival.m_proxyChunks,
 				"the nearest chunk must get the first free load slot after the observer moves");
+			Require(arrival.m_queuedFullChunks == 0 && arrival.m_queuedChunks == 1,
+				"the remaining proxy must not block startup after full detail publishes");
 			streamer.Clear();
 			tick();
 		}
