@@ -1,4 +1,5 @@
 import createSailor from "./SailorWeb.mjs";
+import { createCache } from "./Cache.mjs";
 import { assets as prepareAssets, startGame, withBytes } from "./Assets.mjs";
 
 const canvas = document.querySelector("#sailor");
@@ -23,8 +24,11 @@ function stop(error) {
     message.textContent = error ? error.message || String(error) : "Game ended. Reload the page to restart.";
 }
 
+const cache = createCache();
+let hashes = {};
+
 async function load(file, signal) {
-    const response = await fetch(file, { signal });
+    const response = await cache.load(file, hashes, { signal });
     if (!response.ok)
     {
         throw new Error("Cannot load " + file + " (HTTP " + response.status + ").");
@@ -140,9 +144,14 @@ async function start() {
         throw new Error("WebGPU is unavailable. Open this game in a WebGPU browser on localhost or HTTPS.");
     }
     let diagnostic;
-    const [adapter, game, content, scene, catalog, { programs, requiredLimits }] = await Promise.all([
+    // Fetch a fresh index on every launch, in parallel with the WASM runtime.
+    const index = load("hashes.json").then(r => r.json()).then(value => { hashes = value; });
+    const [adapter, game] = await Promise.all([
         navigator.gpu.requestAdapter({ powerPreference: "high-performance" }),
         createSailor({ canvas, printErr: text => { diagnostic = text; console.error(text); } }),
+        index
+    ]);
+    const [content, scene, catalog, { programs, requiredLimits }] = await Promise.all([
         load("files.json").then(r => r.json()), load("scene.world").then(r => r.arrayBuffer()),
         load("assets.yaml").then(r => r.arrayBuffer()),
         load("shaders.json").then(r => r.json())
