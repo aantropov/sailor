@@ -250,9 +250,9 @@ namespace
 				{
 					continue;
 				}
-				if (tag == "Opaque" || tag == "Masked")
+				if (tag == "Opaque" || tag == "Masked" || tag == "OpaqueAndMasked")
 				{
-					++mainConsumers;
+					mainConsumers += tag == "OpaqueAndMasked" ? 2u : 1u;
 					firstMainConsumerIndex =
 						(std::min)(firstMainConsumerIndex, passIndex);
 					Require(

@@ -1,0 +1,29 @@
+---
+renderTargets:
+- name: Main
+  format: B8G8R8A8_SRGB
+  width: RenderWidth
+  height: RenderHeight
+  bIsSurface: false
+
+frame:
+- name: Clear
+  vec4:
+  - clearColor: [0, 0, 0, 1]
+  renderTargets:
+  - target: Main
+
+- name: CPUPathTracerNode
+  float:
+  - enabled: 1
+  - samplesPerFrame: 1
+  - maxBounces: 2
+  - blend: 1
+  - maxAccumulatedSamples: 32
+  renderTargets:
+  - color: Main
+
+- name: Present
+  renderTargets:
+  - src: Main
+  - dst: BackBuffer

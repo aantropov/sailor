@@ -32,6 +32,7 @@ namespace Sailor::Framegraph
 			uint32_t m_steps = 0u;
 			float m_thickness = 0.0f;
 			float m_bias = 0.0f;
+			uint32_t m_useMask = 0u;
 
 			bool operator==(const ContactShadowParameters&) const = default;
 		};

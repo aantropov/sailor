@@ -1090,11 +1090,18 @@ void RenderSceneNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 		GetResolvedAttachment("globalIlluminationProbeCellIndicesSampler"_h, frameGraph.GetRawPtr());
 	const auto& contactSettings = frameGraph->GetCameraQualityProfile().m_contactShadows;
 	RHITexturePtr contactDepth;
+	bool bUseContactMask = false;
 	if (contactSettings.m_strength > 0.0f)
 	{
 		contactDepth = frameGraph->GetCurrentLinearDepth(depthResolve ? depthResolve : depthAttachment);
 		if (contactDepth)
 		{
+			const auto& mask = frameGraph->GetContactShadowMask();
+			if (mask && mask == GetSampledAttachment("contactShadowMask"_h, frameGraph.GetRawPtr()))
+			{
+				contactDepth = mask;
+				bUseContactMask = true;
+			}
 			commands->ImageMemoryBarrier(commandList, contactDepth, RHI::EImageLayout::ShaderReadOnlyOptimal);
 		}
 	}
@@ -1164,7 +1171,7 @@ void RenderSceneNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 
 	const ContactShadowParameters contact{ contactDepth ? contactSettings.m_strength : 0.0f,
 		contactSettings.m_distance, contactSettings.m_rayLength, contactSettings.m_steps,
-		contactSettings.m_thickness, contactSettings.m_bias };
+		contactSettings.m_thickness, contactSettings.m_bias, bUseContactMask ? 1u : 0u };
 	if (resources->m_contactShadows != contact)
 	{
 		auto binding = resources->m_perInstanceData->GetOrAddShaderBinding("contactShadows"_h);

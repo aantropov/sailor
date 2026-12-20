@@ -38,6 +38,9 @@ namespace
 		const bool forward = tag == RHI::RenderQueue::Opaque || tag == RHI::RenderQueue::Masked || tag == RHI::RenderQueue::Transparent;
 		if (forward && shader && shader->GetSupportedDefines().Contains("MOTIONS") && !defines.Contains("MOTIONS"))
 			defines.Add("MOTIONS");
+		if ((tag == RHI::RenderQueue::Opaque || tag == RHI::RenderQueue::Masked) && shader &&
+			shader->GetSupportedDefines().Contains("SSLR_SURFACE") && !defines.Contains("SSLR_SURFACE"))
+			defines.Add("SSLR_SURFACE");
 		return defines;
 	}
 }

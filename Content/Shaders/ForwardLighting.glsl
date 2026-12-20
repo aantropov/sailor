@@ -183,7 +183,7 @@ layout(set = 4, binding = 1) uniform sampler2D textureSamplers[];
 layout(set = 4, binding = 0) uniform sampler2D textureSamplers[];
 #endif
 
-// The source is the current view's linearized prepass, including masked casters.
+// Either linear depth or a visibility/receiver-depth mask from this view.
 layout(set = 2, binding = 5) uniform sampler2D g_contactShadowDepth;
 layout(std140, set = 2, binding = 6) uniform ContactShadowParameters
 {
@@ -193,6 +193,7 @@ layout(std140, set = 2, binding = 6) uniform ContactShadowParameters
   uint steps;
   float thickness;
   float bias;
+  uint useMask;
 } contactShadows;
 
 const float Epsilon = 0.00001;
@@ -358,6 +359,15 @@ float TraceDirectionalContactShadow(vec3 worldPosition, vec3 directionToLight)
     return 1.0;
   }
 
+  if(contactShadows.useMask != 0u)
+  {
+    vec2 uv = gl_FragCoord.xy / vec2(frame.viewportSize);
+    vec2 contact = textureLod(g_contactShadowDepth, uv, 0.0).rg;
+    // Reject samples from a different surface at half-resolution silhouettes.
+    float tolerance = 0.055 - 0.009 * receiver.z;
+    float mismatch = smoothstep(tolerance, 2.0 * tolerance, abs(contact.y + receiver.z));
+    return mix(contact.x, 1.0, mismatch);
+  }
   vec3 viewRay = mat3(frame.view) * directionToLight * contactShadows.rayLength;
   vec4 clipOrigin = frame.projection * vec4(receiver, 1.0);
   vec4 clipRay = frame.projection * vec4(viewRay, 0.0);

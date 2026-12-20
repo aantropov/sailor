@@ -27,7 +27,7 @@ prefabs:
         overrideProperties:
           testName: SingleModelPathTrace
           outputName: SingleModelPathTrace.png
-          captureAfterFrames: 16
+          captureAfterFrames: 48
           timeoutFrames: 240
           quitAfterFinish: true
           enableNode: true
@@ -45,8 +45,8 @@ prefabs:
         mobilityType: Stationary
         position:
           - 0
-          - 130
-          - 4200
+          - 9
+          - 23
           - 1
         rotation:
           - 0.015470634
@@ -65,6 +65,7 @@ prefabs:
     components:
       - typename: Sailor::CameraComponent
         overrideProperties:
+          rendererConfig: "{B14C2EC8-7CC2-4B65-A595-7EF4184A9C2A}"
           fov: 60
           zNear: 1
           zFar: 20000
@@ -116,10 +117,10 @@ prefabs:
           - 200
           - 1
         rotation:
-          - 0.183012709
-          - 0.683012724
-          - 0.183012709
-          - 0.683012724
+          - -0.2033867
+          - 0.1698535
+          - 0.0357419
+          - 0.9632873
         scale:
           - 1
           - 1
@@ -133,9 +134,9 @@ prefabs:
       - typename: Sailor::LightComponent
         overrideProperties:
           intensity:
-            - 17000
-            - 17000
-            - 17000
+            - 3
+            - 3
+            - 3
           lightType: Directional
           bounds:
             - 100
