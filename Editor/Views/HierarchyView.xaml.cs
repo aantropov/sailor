@@ -40,6 +40,7 @@ namespace SailorEditor.Views
                 MauiProgram.GetService<GameObjectClipboardService>();
 
             HierarchyList.ItemsSource = visibleRows;
+            Search.Changed += () => ApplyProjection(service.Current);
 
             service.OnUpdateWorldAction += PopulateHierarchyView;
 
@@ -172,7 +173,14 @@ namespace SailorEditor.Views
                 return;
             }
 
-            projectionService.SetExpanded(gameObject.InstanceId, !row.IsExpanded);
+            if (Search.Filter.Active)
+            {
+                Search.Filter.Toggle(row.InstanceId);
+            }
+            else
+            {
+                projectionService.SetExpanded(gameObject.InstanceId, !row.IsExpanded);
+            }
             ApplyProjection(service.Current);
         }
 
@@ -189,9 +197,13 @@ namespace SailorEditor.Views
             if (hierarchyWorkspaceEpoch != projectionService.WorkspaceEpoch)
             {
                 hierarchyWorkspaceEpoch = projectionService.WorkspaceEpoch;
+                Search.ClearQuery();
                 selectionAnchorId = null;
             }
-            var desiredRows = projectionService.VisibleRows;
+            var desiredRows = Search.Filter.Active
+                ? HierarchyProjectionBuilder.Flatten(Search.Filter.Hierarchy(projectionService.Roots))
+                : projectionService.VisibleRows;
+            Search.ShowStatus(Search.Filter.Active && desiredRows.Count == 0 ? "No matching objects" : null);
             gameObjectsById.Clear();
             foreach (var gameObject in world.Prefabs
                 .SelectMany(prefab => prefab.GameObjects)

@@ -1495,9 +1495,53 @@ namespace SailorEditor.Services
             }
         }
 
-        public async Task EnsureFolderLoadedAsync(
+        public Task EnsureFolderLoadedAsync(
             int folderId,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default) =>
+            LoadFolderAsync(folderId, true, cancellationToken);
+
+        public async Task LoadSearchFoldersAsync(CancellationToken cancellationToken)
+        {
+            // Folder loads append children. Walk that growing list on the UI thread,
+            // and publish once instead of rebuilding the tree after each directory.
+            var generation = Interlocked.Read(ref _contentGeneration);
+            bool changed = false;
+            try
+            {
+                for (int i = 0; i < Folders.Count; ++i)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (generation != Interlocked.Read(ref _contentGeneration))
+                    {
+                        return;
+                    }
+
+                    var folder = Folders[i];
+                    if (folder.IsLoaded || !folder.HasChildren)
+                    {
+                        continue;
+                    }
+                    try
+                    {
+                        await LoadFolderAsync(folder.Id, false, cancellationToken);
+                        changed = true;
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                    {
+                        Console.Error.WriteLine($"Cannot search {folder.FullPath}: {e.Message}");
+                    }
+                }
+            }
+            finally
+            {
+                if (changed && generation == Interlocked.Read(ref _contentGeneration))
+                {
+                    Changed?.Invoke();
+                }
+            }
+        }
+
+        async Task LoadFolderAsync(int folderId, bool notify, CancellationToken cancellationToken)
         {
             var generation = Interlocked.Read(ref _contentGeneration);
             var folder = await MainThread.InvokeOnMainThreadAsync(() =>
@@ -1519,8 +1563,13 @@ namespace SailorEditor.Services
                 }
 
                 var snapshot = await Task.Run(
-                    () => ReadDirectoryLevel(folder),
+                    () => !notify && (File.GetAttributes(folder.FullPath) & FileAttributes.ReparsePoint) != 0
+                        ? null : ReadDirectoryLevel(folder),
                     cancellationToken).ConfigureAwait(false);
+                if (snapshot is null)
+                {
+                    return;
+                }
                 await MainThread.InvokeOnMainThreadAsync(() =>
                 {
                     if (generation != Interlocked.Read(ref _contentGeneration))
@@ -1533,7 +1582,10 @@ namespace SailorEditor.Services
                         return;
                     }
                     MergeFolderSnapshot(liveFolder, snapshot);
-                    Changed?.Invoke();
+                    if (notify)
+                    {
+                        Changed?.Invoke();
+                    }
                 });
             }
             finally
