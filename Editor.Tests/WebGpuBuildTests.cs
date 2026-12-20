@@ -820,6 +820,7 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.Equal("127.0.0.1", preview.Address.Host);
         using var client = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = preview.Address };
         Assert.Equal("game", await client.GetStringAsync("/"));
+        Assert.Equal("game", await client.GetStringAsync($"http://localhost:{preview.Address.Port}/"));
         Assert.Equal("{}", await client.GetStringAsync("hashes.json"));
         Assert.Equal("", await client.GetStringAsync("Cache.mjs"));
         using (var concurrent = new WebGpuPreview(root))

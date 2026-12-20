@@ -90,7 +90,8 @@ internal sealed class WebGpuPreview : IDisposable
             }
             var lines = Encoding.ASCII.GetString(bytes, 0, length).Split("\r\n\r\n", 2)[0].Split("\r\n");
             if (lines[0].Split(' ') is not ["GET" or "HEAD", var target, "HTTP/1.1"] ||
-                !lines.Contains("Host: " + Address.Authority, StringComparer.OrdinalIgnoreCase)) return;
+                !(lines.Contains("Host: " + Address.Authority, StringComparer.OrdinalIgnoreCase) ||
+                  lines.Contains("Host: localhost:" + Address.Port, StringComparer.OrdinalIgnoreCase))) return;
 
             var path = target.Split('?', 2)[0];
             var name = path == "/" ? "index.html" : path.StartsWith('/') ? path[1..] : "";
