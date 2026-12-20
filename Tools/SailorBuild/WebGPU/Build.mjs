@@ -1,5 +1,6 @@
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { compileShaders } from "./CompileShaders.mjs";
 
@@ -128,6 +129,18 @@ try
             "depthSampler", "environmentSampler", "previousEnvironmentSampler"]));
     }
     writeFileSync(join(output, "shaders.json"), JSON.stringify({ programs, requiredLimits }));
+    // Only published data files go through the player cache. The loader and WASM bootstrap separately.
+    const hashes = {};
+    for (const entry of readdirSync(output, { withFileTypes: true }))
+    {
+        const name = entry.name;
+        if (entry.isFile() && name !== basename(jobs) && name !== "hashes.json" &&
+            /\.(world|glb|data|png|jpe?g|webp|mp3|ogg|wav|m4a|yaml|json|bin)$/i.test(name))
+        {
+            hashes[name] = "sha256-" + createHash("sha256").update(read(name)).digest("base64");
+        }
+    }
+    writeFileSync(join(output, "hashes.json"), JSON.stringify(hashes));
 }
 catch (error)
 {

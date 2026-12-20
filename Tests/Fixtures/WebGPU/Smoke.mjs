@@ -1,5 +1,6 @@
 // Run with a WebGPU-capable browser and Playwright on the test host.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -374,6 +375,7 @@ async function observeStreaming(page, site) {
     await page.waitForFunction(() => window.validMotion === 1);
     let replace;
     const delay = new Promise(resolve => { replace = resolve; });
+    await page.evaluate(async file => (await caches.open("sailor")).delete(file), files[0]);
     await page.route("**/" + files[0], async route => { await delay; await route.continue(); });
     const requested = page.waitForRequest("**/" + files[0]);
     await page.keyboard.down("m");
@@ -932,6 +934,17 @@ function observeGpu(channel) {
     });
 }
 
+// Treat intercepted test data as a new deployment with matching integrity metadata.
+async function replaceAssets(page, directory, replacements) {
+    const hashes = JSON.parse(readFileSync(join(directory, "hashes.json"), "utf8"));
+    for (const [name, body] of Object.entries(replacements))
+    {
+        hashes[name] = "sha256-" + createHash("sha256").update(body).digest("base64");
+        await page.route("**/" + name, route => route.fulfill({ body }), { times: 1 });
+    }
+    await page.route("**/hashes.json", route => route.fulfill({ json: hashes }), { times: 1 });
+}
+
 async function verifyMipBudget(page, directory, address) {
     // Two 512 RGBA8 mip chains take 2.67 MiB. At 2 MiB one must shrink,
     // and with a 1 MiB low watermark both must shrink to 256.
@@ -1007,9 +1020,9 @@ async function verifyMipBudget(page, directory, address) {
     const profile = settings.graphics.presets[settings.graphics.defaultQuality];
     profile.textureStreamingBudgetMiB = 2;
     profile.textureStreamingHysteresisMiB = 1;
-    await page.route("**/assets.yaml", route => route.fulfill({ body: stringify(catalog) }));
-    await page.route("**/files.json", route => route.fulfill({ json: files }));
-    await page.route("**/ProjectSettings.yaml", route => route.fulfill({ body: stringify(settings) }));
+    const publishSettings = () => replaceAssets(page, directory, { "assets.yaml": stringify(catalog),
+        "files.json": JSON.stringify(files), "ProjectSettings.yaml": stringify(settings) });
+    await publishSettings();
     await page.setViewportSize({ width: 960, height: 540 });
     await page.goto(address);
     await page.waitForFunction(() => (window.boundMips?.length && window.framesUploaded > 4) ||
@@ -1033,6 +1046,7 @@ async function verifyMipBudget(page, directory, address) {
     assert.ok((await page.evaluate(() => window.boundMips)).every(pair => Math.min(...pair) >= 64));
     delete profile.textureStreamingHysteresisMiB;
     requested.length = 0;
+    await publishSettings();
     await page.reload();
     await page.waitForFunction(() => window.boundMips?.some(pair => pair.includes(512)));
     assert.deepEqual(await page.evaluate(() => window.boundMips.at(-1).sort((a, b) => a - b)), [256, 512]);
@@ -1041,6 +1055,7 @@ async function verifyMipBudget(page, directory, address) {
     box.unitScale = 24;
     profile.textureStreamingBudgetMiB = 4;
     await page.setViewportSize({ width: 192, height: 128 });
+    await publishSettings();
     await page.reload();
     await page.waitForFunction(() => window.boundMips?.some(pair => Math.min(...pair) === 512));
     assert.ok(await page.evaluate(() => Math.max(...window.sceneSize) < 256));
@@ -1155,7 +1170,7 @@ async function verify(browser, directory, channel, expectedSizes) {
             const manifest = parse(files["chunks.yaml"].text);
             manifest.chunks[0].min[0] = manifest.chunks[0].max[0] = 15;
             files["chunks.yaml"].text = stringify(manifest);
-            await page.route("**/files.json", route => route.fulfill({ json: files }), { times: 1 });
+            await replaceAssets(page, directory, { "files.json": JSON.stringify(files) });
             const proxy = "**/50966f0059a94a28bee345b72335cc66.world";
             const delayed = Promise.withResolvers();
             await page.route(proxy, async route => { await delayed.promise; await route.continue(); }, { times: 1 });
@@ -1173,7 +1188,8 @@ async function verify(browser, directory, channel, expectedSizes) {
             await page.waitForFunction(() => window.resident.length > 0);
             assert.deepEqual(errors, []);
 
-            // Reload the original manifest with the camera inside the full-detail chunk.
+            // Restore a cold cache so cancellation below still exercises the network.
+            await page.evaluate(() => caches.delete("sailor"));
             const first = "**/50966f0059a94a28bee345b72335cc65.world";
             const held = Promise.withResolvers();
             await page.route(first, async route => { await held.promise; await route.continue(); }, { times: 1 });
@@ -1387,10 +1403,16 @@ async function verify(browser, directory, channel, expectedSizes) {
             const [node] = frame.splice(frame.findIndex(p => p.name === fog), 1);
             frame.splice(frame.findIndex(p => p.name === "EyeAdaptation"), 0, node);
             original.text = stringify(renderer);
-            await page.route("**/files.json", route => route.fulfill({ json: files }));
+            await replaceAssets(page, directory, { "files.json": JSON.stringify(files) });
+            // Unchanged scene data must survive the game restart without another download.
+            const repeated = [];
+            page.on("request", request => {
+                if (request.url().endsWith("/scene.world")) repeated.push(request.url());
+            });
             await page.reload();
             await page.waitForFunction(() => window.framesUploaded > 1 || document.querySelector("progress").hidden);
             assert.deepEqual(errors, []);
+            assert.deepEqual(repeated, []);
             assert.deepEqual(await order(), [taa, motion, fog, ...film]);
         }
         assert.deepEqual(errors, []);

@@ -10,7 +10,7 @@ namespace SailorEditor.Workspace;
 // published game files are addressable, even when previewing a directory by hand.
 internal sealed class WebGpuPreview : IDisposable
 {
-    readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+    readonly TcpListener _listener;
     readonly CancellationTokenSource _stop = new();
     readonly string _root;
     public Uri Address { get; }
@@ -22,7 +22,19 @@ internal sealed class WebGpuPreview : IDisposable
         {
             throw new InvalidDataException("Select a WebGPU build containing index.html and SailorWeb.wasm.");
         }
-        _listener.Start();
+        // CacheStorage is isolated by port. Prefer the same loopback origin across launches.
+        var pathHash = System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(_root));
+        _listener = new TcpListener(IPAddress.Loopback, 49152 + BitConverter.ToUInt16(pathHash) % 16384);
+        try
+        {
+            _listener.Start();
+        }
+        catch (SocketException error) when (error.SocketErrorCode is SocketError.AddressAlreadyInUse or SocketError.AccessDenied)
+        {
+            _listener.Stop();
+            _listener = new TcpListener(IPAddress.Loopback, 0);
+            _listener.Start();
+        }
         Address = new Uri($"http://127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}/");
         _ = AcceptAsync(_stop.Token);
     }
@@ -78,7 +90,8 @@ internal sealed class WebGpuPreview : IDisposable
             }
             var lines = Encoding.ASCII.GetString(bytes, 0, length).Split("\r\n\r\n", 2)[0].Split("\r\n");
             if (lines[0].Split(' ') is not ["GET" or "HEAD", var target, "HTTP/1.1"] ||
-                !lines.Contains("Host: " + Address.Authority, StringComparer.OrdinalIgnoreCase)) return;
+                !(lines.Contains("Host: " + Address.Authority, StringComparer.OrdinalIgnoreCase) ||
+                  lines.Contains("Host: localhost:" + Address.Port, StringComparer.OrdinalIgnoreCase))) return;
 
             var path = target.Split('?', 2)[0];
             var name = path == "/" ? "index.html" : path.StartsWith('/') ? path[1..] : "";
@@ -110,7 +123,7 @@ internal sealed class WebGpuPreview : IDisposable
         "SailorWeb.mjs" => "text/javascript",
         _ when WebGpuBuild.PlayerFiles.Contains(name) => "text/javascript",
         "SailorWeb.wasm" => "application/wasm",
-        "files.json" or "shaders.json" => "application/json",
+        "files.json" or "shaders.json" or "hashes.json" => "application/json",
         "scene.world" or "ProjectSettings.yaml" or "assets.yaml" or "ThirdPartyLicenses.txt" => "text/plain; charset=utf-8",
         "Clouds.bin" => "application/octet-stream",
         _ when name.Length > 33 && Guid.TryParseExact(name[..32], "N", out _) => name[32..] switch

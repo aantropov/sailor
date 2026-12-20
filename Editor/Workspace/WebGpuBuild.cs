@@ -8,7 +8,7 @@ namespace SailorEditor.Workspace;
 internal static class WebGpuBuild
 {
     const string Toolchain = "cmake/Modules/Platform/Emscripten.cmake";
-    internal static readonly string[] PlayerFiles = ["index.html", "Player.mjs", "Assets.mjs"];
+    internal static readonly string[] PlayerFiles = ["index.html", "Player.mjs", "Assets.mjs", "Cache.mjs"];
 
     public static bool HasSources(string? engine) =>
         !string.IsNullOrWhiteSpace(engine) && File.Exists(Path.Combine(engine, "CMake", "SailorWeb.cmake"));
