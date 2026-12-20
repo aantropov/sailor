@@ -60,6 +60,19 @@ void PostProcessNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 		target = frameGraph->GetRenderTarget("BackBuffer"_h);
 	}
 
+	std::string_view parameters;
+	const bool contactMask = TryGetString("parameters"_h, parameters) && parameters == "ContactShadows";
+	if (contactMask)
+	{
+		const auto& settings = frameGraph->GetCameraQualityProfile().m_contactShadows;
+		if (settings.m_strength <= 0.0f)
+		{
+			return;
+		}
+		SetVec4("data.trace"_h, glm::vec4(settings.m_distance, settings.m_rayLength, settings.m_bias, settings.m_thickness));
+		SetVec4("data.quality"_h, glm::vec4(settings.m_strength, float(settings.m_steps), 0.0f, 0.0f));
+	}
+
 	PreloadShader();
 
 	if (!m_pShader || !m_pShader->IsReady() || !target)
@@ -181,6 +194,10 @@ void PostProcessNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 
 		commands->DrawIndexed(commandList, 6, 1, firstIndex, vertexOffset, 0);
 		RecordDrawCallStats(1);
+		if (contactMask)
+		{
+			frameGraph->PublishContactShadowMask(GetSampledAttachment("linearDepthSampler"_h, frameGraph.GetRawPtr()), target);
+		}
 	}
 	commands->EndRenderPass(commandList);
 

@@ -348,7 +348,7 @@ renderTargets:
 				}
 				if (GetFrameGraphSetting(pass, "OcclusionCulling") == "true")
 				{
-					Require((name == "RenderScene" && (tag == "Opaque" || tag == "Masked")) ||
+					Require((name == "RenderScene" && (tag == "Opaque" || tag == "Masked" || tag == "OpaqueAndMasked")) ||
 						(name == "DepthPrepass" && tag == "Masked"),
 						"only masked depth and opaque/masked main drawing may consume current-frame occlusion");
 				}
@@ -376,9 +376,9 @@ renderTargets:
 						" depth prepass");
 					currentDepthPyramid.clear();
 				}
-				else if (name == "RenderScene" && (tag == "Opaque" || tag == "Masked"))
+				else if (name == "RenderScene" && (tag == "Opaque" || tag == "Masked" || tag == "OpaqueAndMasked"))
 				{
-					++mainPasses;
+					mainPasses += tag == "OpaqueAndMasked" ? 2u : 1u;
 					Require(GetFrameGraphSetting(pass, "OcclusionCulling") == "true" &&
 						!currentDepthPyramid.empty() &&
 						GetFrameGraphAttachment(pass, "depthHighZ") == currentDepthPyramid,
@@ -438,22 +438,43 @@ renderTargets:
 			};
 			const bool temporal = std::string_view(rendererPath) == "DefaultRenderer.renderer";
 			bool cleared = false, resolved = false, consumed = false;
+			constexpr uint32_t opaque = 1u, masked = 2u, transparent = 4u;
+			constexpr uint32_t allQueues = opaque | masked | transparent;
 			uint32_t producers = 0u;
+			bool contactReady = false, aoReady = false, reflectionsReady = false;
 			for (const auto& pass : renderer["frame"])
 			{
 				const auto name = scalar(pass, "name");
 				if (name == "Clear" && resource(pass, "target") == "MotionVectors") cleared = true;
 				if (name == "DepthPrepass") Require(resource(pass, "motionVectors").empty(), "depth prepasses must not render motion geometry");
 				const auto tag = GetFrameGraphSetting(pass, "Tag");
-				if (name == "RenderScene" && (tag == "Opaque" || tag == "Masked" || tag == "Transparent"))
+				if (GetFrameGraphSetting(pass, "parameters") == "ContactShadows")
+					contactReady = resource(pass, "linearDepthSampler") == "LinearDepth" && resource(pass, "color") == "ContactShadowMask";
+				if (GetFrameGraphSetting(pass, "shader") == "Shaders/DepthAwareHBAO.shader" && resource(pass, "color") == "g_AO")
+					aoReady = resource(pass, "aoSampler") == "AO";
+				if (GetFrameGraphSetting(pass, "shader") == "Shaders/SSLR.shader" && resource(pass, "fallbackSampler") == "SSLRFallback")
+					reflectionsReady = producers == (opaque | masked) && resource(pass, "reflectionSampler") == "SSLRResolved";
+				if (name == "RenderScene" && (tag == "Opaque" || tag == "Masked" || tag == "OpaqueAndMasked" || tag == "Transparent"))
 				{
 					Require(cleared && !consumed && resource(pass, "color") == "Main" && resource(pass, "motionVectors") == "MotionVectors",
 						"each ordinary scene pass must produce colour and motion together after clearing and before blur");
-					++producers;
+					const auto queues = tag == "Opaque" ? opaque : tag == "Masked" ? masked :
+						tag == "Transparent" ? transparent : opaque | masked;
+					Require((producers & queues) == 0u, "each scene queue must emit motion exactly once");
+					if (temporal && queues != transparent)
+					{
+						Require(tag == "OpaqueAndMasked" && contactReady && aoReady &&
+							resource(pass, "contactShadowMask") == "ContactShadowMask" &&
+							resource(pass, "reflectionSurface") == "SSLRSurface" && resource(pass, "reflectionFallback") == "SSLRFallback",
+							"default opaque and masked geometry must share one shaded pass after contact shadows and AO");
+					}
+					if (temporal && queues == transparent)
+						Require(reflectionsReady, "default reflections must be composited before transparency");
+					producers |= queues;
 				}
 				if (name == "TAA")
 				{
-					Require(temporal && !resolved && !consumed && producers == 3u &&
+					Require(temporal && !resolved && !consumed && producers == allQueues &&
 						GetFrameGraphSetting(pass, "shader") == "Shaders/TAA.shader" &&
 						resource(pass, "colorSampler") == "Main" && resource(pass, "color") == "TAAResult" &&
 						resource(pass, "depthSampler") == "LinearDepth" && resource(pass, "motionSampler") == "MotionVectors" &&
@@ -463,13 +484,13 @@ renderTargets:
 				}
 				if (GetFrameGraphSetting(pass, "shader") == "Shaders/MotionBlur.shader")
 				{
-					Require(name == "MotionBlur" && !consumed && producers == 3u && resolved == temporal &&
+					Require(name == "MotionBlur" && !consumed && producers == allQueues && resolved == temporal &&
 						resource(pass, "motionSampler") == "MotionVectors" && resource(pass, "colorSampler") == (temporal ? "TAAResult" : "Main"),
 						"motion blur must consume resolved colour and motion from all three scene queues");
 					consumed = true;
 				}
 			}
-			Require(consumed && producers == 3u, "renderer must expose a complete per-object motion pipeline");
+			Require(consumed && producers == allQueues, "renderer must expose a complete per-object motion pipeline");
 		}
 	}
 

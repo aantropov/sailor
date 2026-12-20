@@ -68,7 +68,16 @@ namespace Sailor::RHI
 		{
 			m_linearDepthSource = std::move(source);
 			m_currentLinearDepth = std::move(linearDepth);
+			m_contactShadowMask.Clear();
 		}
+		void PublishContactShadowMask(const RHITexturePtr& linearDepth, const RHITexturePtr& mask)
+		{
+			if (linearDepth && linearDepth == m_currentLinearDepth)
+			{
+				m_contactShadowMask = mask;
+			}
+		}
+		const RHITexturePtr& GetContactShadowMask() const { return m_contactShadowMask; }
 		RHITexturePtr GetCurrentLinearDepth(const RHITexturePtr& source) const
 		{
 			return source && source == m_linearDepthSource ? m_currentLinearDepth : RHITexturePtr{};
@@ -151,6 +160,7 @@ namespace Sailor::RHI
 		TVector<RHI::RHITexturePtr> m_currentDepthPyramids;
 		RHITexturePtr m_linearDepthSource;
 		RHITexturePtr m_currentLinearDepth;
+		RHITexturePtr m_contactShadowMask;
 		RHIBufferPtr m_disabledContactShadows;
 
 		RHI::RHIMeshPtr m_postEffectPlane;

@@ -2161,13 +2161,14 @@ void main() { result.value = params.value; }
 				const auto* contact = fragment.FindBinding(2u, 6u);
 				using Contact = Framegraph::RenderSceneNode::ContactShadowParameters;
 				Require(contact && contact->descriptor_type == SPV_REFLECT_DESCRIPTOR_TYPE_UNIFORM_BUFFER &&
-					contact->block.padded_size == sizeof(Contact) && contact->block.member_count == 6u &&
+					contact->block.padded_size == sizeof(Contact) && contact->block.member_count == 7u &&
 					contact->block.members[0].offset == offsetof(Contact, m_strength) &&
 					contact->block.members[1].offset == offsetof(Contact, m_distance) &&
 					contact->block.members[2].offset == offsetof(Contact, m_rayLength) &&
 					contact->block.members[3].offset == offsetof(Contact, m_steps) &&
 					contact->block.members[4].offset == offsetof(Contact, m_thickness) &&
-					contact->block.members[5].offset == offsetof(Contact, m_bias),
+					contact->block.members[5].offset == offsetof(Contact, m_bias) &&
+					contact->block.members[6].offset == offsetof(Contact, m_useMask),
 					"contact shadow trace settings must match the pass uniform layout");
 				RequireSpirvCombinedImageSamplerBinding(fragment, 1u, 21u);
 				RequireSpirvStorageBufferArrayStride(
@@ -2325,6 +2326,18 @@ void main() { result.value = params.value; }
 		compileRuntimeFragment("Shaders/HBAO_Blur.shader", {});
 		compileRuntimeFragment("Shaders/HBAO_Blur.shader", { "VERTICAL" });
 		compileRuntimeFragment("Shaders/HBAO_Blur.shader", { "HORIZONTAL" });
+		constexpr auto ao = "Shaders/DepthAwareHBAO.shader";
+		compileRuntimeVertex(ao, {});
+		compileRuntimeFragment(ao, {});
+		compileRuntimeFragment(ao, { "HIGH" });
+		compileRuntimeFragment(ao, { "BLUR_HORIZONTAL" });
+		compileRuntimeFragment(ao, { "BLUR_VERTICAL" });
+		compileRuntimeFragment(ao, { "UPSAMPLE" });
+		compileRuntimeFragment(ao, { "UPSAMPLE", "HIGH" });
+		const ReflectedShader contactMask(compileRuntimeFragment("Shaders/ContactShadows.shader", {}));
+		RequireSpirvCombinedImageSamplerBinding(contactMask, 1u, 1u);
+		RequireSpirvStorageBufferArrayStride(contactMask, 2u, 0u, sizeof(RHI::RHILightShaderData));
+		compileRuntimeFragment("Shaders/Standard_glTF.shader", { "MOTIONS", "SSLR_SURFACE" });
 		const ReflectedShader debugAo(compileRuntimeFragment(
 			"Shaders/Debug.shader",
 			{ "AO" }));

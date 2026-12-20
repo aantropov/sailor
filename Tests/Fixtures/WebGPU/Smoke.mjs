@@ -484,7 +484,7 @@ function publishAnimated(scene) {
     writeFileSync(scene, stringify(world));
     writeFileSync(join(workspace, "ProjectSettings.yaml"), stringify({ graphics: { defaultQuality: "High", presets: {
         Low: { resolutionFactor: 0.5, msaaSamples: 1, cloudsResolutionMultiplier: 0.25 },
-        High: { msaaSamples: 2, cloudsDithering: true, cacheSkyEnvironmentMaps: true, shadowCascadeCount: 4, shadowCascadeResolutions: [1024,512,512,256] } } } }));
+        High: { msaaSamples: 2, contactShadows: { strength: 0.72, steps: 7 }, cloudsDithering: true, cacheSkyEnvironmentMaps: true, shadowCascadeCount: 4, shadowCascadeResolutions: [1024,512,512,256] } } } }));
     const graph = join(content, "DefaultRenderer.renderer");
     const pipeline = parse(readFileSync(join(engine, "Content/DefaultRenderer.renderer"), "utf8"));
     const { frame } = pipeline;
@@ -1236,6 +1236,8 @@ async function verify(browser, directory, channel, expectedSizes) {
                 return geometry && width === window.sceneSize[0] && height === window.sceneSize[1];
             });
             const high = await profile();
+            assert.equal(await page.evaluate(() => window.pipelines.has("ContactShadows.shader") &&
+                window.pipelines.has("DepthAwareHBAO.shader UPSAMPLE")), true);
             assert.equal(await depthHasGeometry(), true, "MSAA scene depth was lost before linearization");
             await page.waitForFunction(() => window.taaSamples.size === 2);
             assert.deepEqual(await page.evaluate(() => [...window.taaSamples].sort()), ["TAA Color A", "TAA Color B"]);
@@ -1440,30 +1442,11 @@ try
     const { frame } = renderer;
     writeFileSync(graph, stringify({ ...renderer, frame: [...frame, { name: "UnregisteredTestPass" }] }));
     publish("unknown-pass", /Unsupported WebGPU frame graph node UnregisteredTestPass/);
-    for (const name of ["Contact", "Lens", "Near"])
-    {
-        renderer.renderTargets.push({ name, format: name === "Contact" ? "R16_SFLOAT" : "R16G16B16A16_SFLOAT",
-            width: "RenderWidth/2", height: "RenderHeight/2" });
-    }
+    renderer.renderTargets.push({ name: "Contact", format: "R16_SFLOAT", width: "RenderWidth/2", height: "RenderHeight/2" });
     const opaque = frame.findIndex(pass => pass.name === "RenderScene");
     frame[opaque].renderTargets.push({ sceneDepth: "Contact" });
     frame.splice(opaque, 0, { name: "PostProcess", string: [{ shader: "Shaders/Blit.shader" }],
         renderTargets: [{ color: "Contact" }, { colorSampler: "LinearDepth" }] });
-    frame.splice(frame.findIndex(pass => pass.name === "TAA"), 0,
-        { name: "AtmosphericFog", vec4: [{ fog: [0.001, 0.05, 30, 100] }],
-            renderTargets: [{ color: "Main" }, { depthSampler: "DepthBuffer" }] });
-    const film = frame.findIndex(pass => pass.tag === "Tonemapping");
-    frame[film].tag = "Film";
-    frame[film].string[1].defines = "FILM FILM_NEAR_DOF";
-    frame[film].vec4.push({ "data.filmGrade": [0, 1, 0, 0] });
-    frame[film].renderTargets.push({ nearBlurSampler: "Near" });
-    frame.splice(film, 0,
-        { name: "PostProcess", string: [{ shader: "Shaders/DepthOfField.shader" }, { defines: "PREFILTER NEAR_ONLY" }],
-            vec4: [{ "data.lens": [1.35, 0.35, 0, 16] }],
-            renderTargets: [{ color: "Lens" }, { colorSampler: "Main" }, { depthSampler: "LinearDepth" }] },
-        { name: "PostProcess", string: [{ shader: "Shaders/DepthOfField.shader" }, { defines: "NEAR NEAR_ONLY" }],
-            vec4: [{ "data.lens": [1.35, 0.35, 0, 16] }],
-            renderTargets: [{ color: "Near" }, { lensSampleSampler: "Lens" }] });
     const passes = stringify(renderer);
     const material = join(workspace, "Content/Probe.mat");
     const originalMaterial = readFileSync(material, "utf8");
@@ -1475,7 +1458,7 @@ try
         .replace("if(base", "if(abs(texture(g_sceneDepthSampler, vec2(0.5)).r - 2.75) > 0.02 || base"));
     writeFileSync(graph, passes.replace("colorSampler", "badInput"));
     publish("missing-screen-input", /unsupported WebGPU resource colorSampler/);
-    writeFileSync(graph, passes.replace("nearBlurSampler: Near", "nearBlurSampler: Missing"));
+    writeFileSync(graph, passes.replace("nearBlurSampler: FilmNearBlur", "nearBlurSampler: Missing"));
     publish("missing-film-input", /Unresolved screen input Missing/);
     writeFileSync(graph, passes);
     const blue = publish("blue");
