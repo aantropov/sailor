@@ -1150,6 +1150,30 @@ async function verify(browser, directory, channel, expectedSizes) {
         }
         if (channel === "stream")
         {
+            // Start outside the full-detail radius. A delayed proxy must not hold the first frame.
+            const files = JSON.parse(readFileSync(join(directory, "files.json"), "utf8"));
+            const manifest = parse(files["chunks.yaml"].text);
+            manifest.chunks[0].min[0] = manifest.chunks[0].max[0] = 15;
+            files["chunks.yaml"].text = stringify(manifest);
+            await page.route("**/files.json", route => route.fulfill({ json: files }), { times: 1 });
+            const proxy = "**/50966f0059a94a28bee345b72335cc66.world";
+            const delayed = Promise.withResolvers();
+            await page.route(proxy, async route => { await delayed.promise; await route.continue(); }, { times: 1 });
+            const pending = page.waitForRequest(proxy);
+            await page.goto(address);
+            await pending;
+            try
+            {
+                await page.locator("#loading").waitFor({ state: "hidden" });
+            }
+            finally
+            {
+                delayed.resolve();
+            }
+            await page.waitForFunction(() => window.resident.length > 0);
+            assert.deepEqual(errors, []);
+
+            // Reload the original manifest with the camera inside the full-detail chunk.
             const first = "**/50966f0059a94a28bee345b72335cc65.world";
             const held = Promise.withResolvers();
             await page.route(first, async route => { await held.promise; await route.continue(); }, { times: 1 });

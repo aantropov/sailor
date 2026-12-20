@@ -290,8 +290,8 @@ extern "C" EMSCRIPTEN_KEEPALIVE const uint32_t* SailorStreamProgress()
 		if (stream)
 		{
 			const auto stats = stream->GetStatistics();
-			progress[0] += stats.m_fullChunks + stats.m_proxyChunks;
-			progress[1] += stats.m_bHasObserver ? stats.m_queuedChunks : 1;
+			progress[0] += stats.m_fullChunks;
+			progress[1] += stats.m_bHasObserver ? stats.m_queuedFullChunks : 1;
 			progress[2] |= stats.m_bFailed;
 		}
 	}
