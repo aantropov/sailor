@@ -237,11 +237,9 @@ frame:
   - target: LinearDepth
   
 ############################
-- name: PostProcess
-  tag: ContactShadows
+- name: ContactShadows
   string:
   - shader: Shaders/ContactShadows.shader
-  - parameters: ContactShadows
   renderTargets:
   - color: ContactShadowMask
   - linearDepthSampler: LinearDepth
@@ -402,17 +400,6 @@ frame:
   - globalIlluminationProbeCellIndicesSampler: GlobalIlluminationProbeCellIndices
 
 ############################
-- name: CPUPathTracerNode
-############################
-  float:
-  - enabled: 1
-  - samplesPerFrame: 1
-  - maxBounces: 2
-  - blend: 1
-  - maxAccumulatedSamples: 32
-  renderTargets:
-  - color: Main
-
 - name: Blit
 ############################
   string:

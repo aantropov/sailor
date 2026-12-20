@@ -158,7 +158,7 @@ namespace Sailor::Packaging
 				surface |= pass.m_renderTargets.ContainsKey("reflectionSurface");
 				sceneDepth |= pass.m_renderTargets.ContainsKey("sceneDepth");
 			}
-			else if (name == "PostProcess" || name == "MotionBlur" || name == "TAA")
+			else if (name == "PostProcess" || name == "ContactShadows" || name == "MotionBlur" || name == "TAA")
 			{
 				if (name == "TAA")
 				{

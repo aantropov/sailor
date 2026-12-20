@@ -47,6 +47,12 @@ bool PostProcessNode::IsShaderReady() const
 
 void PostProcessNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr transferCommandList, RHI::RHICommandListPtr commandList, const RHI::RHISceneViewSnapshot& sceneView)
 {
+	DrawFullscreen(frameGraph, transferCommandList, commandList, sceneView);
+}
+
+RHITexturePtr PostProcessNode::DrawFullscreen(RHIFrameGraphPtr& frameGraph, const RHICommandListPtr& transferCommandList,
+	const RHICommandListPtr& commandList, const RHISceneViewSnapshot& sceneView)
+{
 	SAILOR_PROFILE_FUNCTION();
 	ResetDrawCallStats();
 
@@ -60,24 +66,11 @@ void PostProcessNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 		target = frameGraph->GetRenderTarget("BackBuffer"_h);
 	}
 
-	std::string_view parameters;
-	const bool contactMask = TryGetString("parameters"_h, parameters) && parameters == "ContactShadows";
-	if (contactMask)
-	{
-		const auto& settings = frameGraph->GetCameraQualityProfile().m_contactShadows;
-		if (settings.m_strength <= 0.0f)
-		{
-			return;
-		}
-		SetVec4("data.trace"_h, glm::vec4(settings.m_distance, settings.m_rayLength, settings.m_bias, settings.m_thickness));
-		SetVec4("data.quality"_h, glm::vec4(settings.m_strength, float(settings.m_steps), 0.0f, 0.0f));
-	}
-
 	PreloadShader();
 
 	if (!m_pShader || !m_pShader->IsReady() || !target)
 	{
-		return;
+		return {};
 	}
 
 	const std::string shaderName = GetName().ToString() + ":" + GetString("shader"_h);
@@ -125,7 +118,7 @@ void PostProcessNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 			!driver->UpdateShaderBinding(bindings, binding.m_name, GetSampledAttachment(binding.m_name, frameGraph.GetRawPtr())))
 		{
 			commands->EndDebugRegion(commandList);
-			return;
+			return {};
 		}
 	}
 
@@ -183,7 +176,8 @@ void PostProcessNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 	commands->BindMaterial(commandList, m_postEffectMaterial);
 	commands->BindVertexBuffer(commandList, mesh->m_vertexBuffer, 0);
 	commands->BindIndexBuffer(commandList, mesh->m_indexBuffer, 0);
-	if (commands->BindShaderBindings(commandList, m_postEffectMaterial, { sceneView.m_frameBindings, bindings, sceneView.m_rhiLightsData }))
+	const bool bBound = commands->BindShaderBindings(commandList, m_postEffectMaterial, { sceneView.m_frameBindings, bindings, sceneView.m_rhiLightsData });
+	if (bBound)
 	{
 		commands->SetViewport(commandList,
 			0, 0,
@@ -194,14 +188,11 @@ void PostProcessNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 
 		commands->DrawIndexed(commandList, 6, 1, firstIndex, vertexOffset, 0);
 		RecordDrawCallStats(1);
-		if (contactMask)
-		{
-			frameGraph->PublishContactShadowMask(GetSampledAttachment("linearDepthSampler"_h, frameGraph.GetRawPtr()), target);
-		}
 	}
 	commands->EndRenderPass(commandList);
 
 	commands->EndDebugRegion(commandList);
+	return bBound ? target : RHITexturePtr{};
 }
 
 void PostProcessNode::Clear()

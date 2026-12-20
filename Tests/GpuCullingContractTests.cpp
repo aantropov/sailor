@@ -398,6 +398,29 @@ renderTargets:
 		}
 	}
 
+	void TestCpuPathTracerGraph()
+	{
+		const auto content = std::filesystem::path(SAILOR_TEST_SOURCE_DIR) / "Content";
+		for (const char* path : { "DefaultRenderer.renderer", "EditorCamera.renderer", "Web.renderer" })
+		{
+			const auto raster = YAML::Load(ReadText(content / path));
+			for (const auto& pass : raster["frame"])
+			{
+				Require(pass["name"].as<std::string>() != "CPUPathTracerNode",
+					"raster cameras must not enable the CPU path tracing ECS");
+			}
+		}
+
+		const auto renderer = YAML::Load(ReadText(content / "CPUPathTracer.renderer"));
+		const auto frame = renderer["frame"];
+		Require(renderer["renderTargets"].size() == 1 && frame.size() == 3 &&
+			frame[0]["name"].as<std::string>() == "Clear" && GetFrameGraphAttachment(frame[0], "target") == "Main" &&
+			frame[1]["name"].as<std::string>() == "CPUPathTracerNode" && GetFrameGraphAttachment(frame[1], "color") == "Main" &&
+			frame[2]["name"].as<std::string>() == "Present" && GetFrameGraphAttachment(frame[2], "src") == "Main" &&
+			GetFrameGraphAttachment(frame[2], "dst") == "BackBuffer",
+			"standalone path tracing must clear, trace and present a single color target");
+	}
+
 	void TestMotionMrtFrameGraphContract()
 	{
 		const auto web = YAML::Load(ReadText(std::filesystem::path(SAILOR_TEST_SOURCE_DIR) / "Content/Web.renderer"));
@@ -448,7 +471,7 @@ renderTargets:
 				if (name == "Clear" && resource(pass, "target") == "MotionVectors") cleared = true;
 				if (name == "DepthPrepass") Require(resource(pass, "motionVectors").empty(), "depth prepasses must not render motion geometry");
 				const auto tag = GetFrameGraphSetting(pass, "Tag");
-				if (GetFrameGraphSetting(pass, "parameters") == "ContactShadows")
+				if (name == "ContactShadows")
 					contactReady = resource(pass, "linearDepthSampler") == "LinearDepth" && resource(pass, "color") == "ContactShadowMask";
 				if (GetFrameGraphSetting(pass, "shader") == "Shaders/DepthAwareHBAO.shader" && resource(pass, "color") == "g_AO")
 					aoReady = resource(pass, "aoSampler") == "AO";
@@ -2923,6 +2946,7 @@ int main(int argc, char** argv)
 		{ "FrameGraphSequenceMappings", TestFrameGraphSequenceMappings },
 		{ "GpuCullingDispatchOrdering", TestGpuCullingDispatchOrdering },
 		{ "QueueShaderStagesUseCapabilities", TestQueueShaderStagesUseCapabilities },
+		{ "CpuPathTracerGraph", TestCpuPathTracerGraph },
 		{ "MotionMrtFrameGraphContract", TestMotionMrtFrameGraphContract },
 		{ "PcfRasterShadowBiasContract", TestPcfRasterShadowBiasContract },
 		{ "MipExtentUsesVulkanFloorAndClamp", TestMipExtentUsesVulkanFloorAndClamp },

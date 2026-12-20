@@ -192,6 +192,7 @@ add_library(SailorWebObjects OBJECT
   Runtime/FrameGraph/DebugDrawNode.cpp
   Runtime/FrameGraph/DebugViewNode.cpp
   Runtime/FrameGraph/DepthHighZNode.cpp
+  Runtime/FrameGraph/ContactShadowsNode.cpp
   Runtime/FrameGraph/DepthPrepassNode.cpp
   Runtime/FrameGraph/EnvironmentNode.cpp
   Runtime/FrameGraph/ReflectionFilter.cpp

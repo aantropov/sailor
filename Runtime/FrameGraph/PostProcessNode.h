@@ -22,6 +22,10 @@ namespace Sailor::Framegraph
 	protected:
 		friend class PostProcessNodeTestAccess;
 
+		// Returns the written target only when a draw was recorded.
+		RHI::RHITexturePtr DrawFullscreen(RHI::RHIFrameGraphPtr& frameGraph, const RHI::RHICommandListPtr& transferCommandList,
+			const RHI::RHICommandListPtr& commandList, const RHI::RHISceneViewSnapshot& sceneView);
+
 		class SubmissionResources final : public RHI::RHIFrameGraphSubmissionResource
 		{
 		public:
