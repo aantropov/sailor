@@ -61,16 +61,14 @@ renderTargets:
   bGenerateMips: true
 
 - name: AO
-  format: R8_UNORM
+  format: R16G16_SFLOAT
   width: RenderWidth/2
   height: RenderHeight/2
-  clamping: Clamp
 
 - name: AOBlur
-  format: R8_UNORM
-  width: RenderWidth
-  height: RenderHeight
-  clamping: Clamp
+  format: R16G16_SFLOAT
+  width: RenderWidth/2
+  height: RenderHeight/2
 
 - name: g_AO
   format: R8_UNORM
@@ -212,43 +210,43 @@ frame:
   string:
   - shader: Shaders/HBAO.shader
   float:
-  - data.occlusionRadius: 2.1
-  - data.occlusionPower: 5
+  - data.occlusionRadius: 1.6
+  - data.occlusionPower: 3.8
   - data.occlusionAttenuation: 0.85
-  - data.occlusionBias: 0.035
+  - data.occlusionBias: 0.045
   - data.normalBias: 0.025
   renderTargets:
   - color: AO
-  - depthSampler: DepthBuffer
+  - depthSampler: LinearDepth
   - noiseSampler: g_noiseSampler
 
 - name: PostProcess
-  tag: HBAOVertical
+  tag: HBAOBlurHorizontal
   string:
-  - shader: Shaders/HBAO_Blur.shader
-  - defines: VERTICAL
-  float:
-  - data.sharpness: 0.55
-  - data.distanceScale: 5
-  - data.radius: 4
+  - shader: Shaders/HBAO.shader
+  - defines: BLUR_HORIZONTAL
   renderTargets:
   - color: AOBlur
   - aoSampler: AO
-  - depthSampler: DepthBuffer
 
 - name: PostProcess
-  tag: HBAOHorizontal
+  tag: HBAOBlurVertical
   string:
-  - shader: Shaders/HBAO_Blur.shader
-  - defines: HORIZONTAL
-  float:
-  - data.sharpness: 0.55
-  - data.distanceScale: 5
-  - data.radius: 4
+  - shader: Shaders/HBAO.shader
+  - defines: BLUR_VERTICAL
+  renderTargets:
+  - color: AO
+  - aoSampler: AOBlur
+
+- name: PostProcess
+  tag: HBAOUpsample
+  string:
+  - shader: Shaders/HBAO.shader
+  - defines: UPSAMPLE
   renderTargets:
   - color: g_AO
-  - aoSampler: AOBlur
-  - depthSampler: DepthBuffer
+  - aoSampler: AO
+  - depthSampler: LinearDepth
 
 - name: RenderScene
   string:

@@ -338,12 +338,12 @@ frame:
   
 ############################
 - name: PostProcess
-  tag: DepthAwareHBAO
+  tag: HBAO
   string:
-  - shader: Shaders/DepthAwareHBAO.shader
+  - shader: Shaders/HBAO.shader
   float:
-  - data.occlusionRadius: 1.2
-  - data.occlusionPower: 3.2
+  - data.occlusionRadius: 0.8
+  - data.occlusionPower: 2.1333333
   - data.occlusionAttenuation: 1
   - data.occlusionBias: 0.055
   - data.normalBias: 0.025
@@ -353,27 +353,27 @@ frame:
   - noiseSampler: g_noiseSampler
 
 - name: PostProcess
-  tag: DepthAwareHBAOBlurHorizontal
+  tag: HBAOBlurHorizontal
   string:
-  - shader: Shaders/DepthAwareHBAO.shader
+  - shader: Shaders/HBAO.shader
   - defines: BLUR_HORIZONTAL
   renderTargets:
   - color: AOBlur
   - aoSampler: AO
 
 - name: PostProcess
-  tag: DepthAwareHBAOBlurVertical
+  tag: HBAOBlurVertical
   string:
-  - shader: Shaders/DepthAwareHBAO.shader
+  - shader: Shaders/HBAO.shader
   - defines: BLUR_VERTICAL
   renderTargets:
   - color: AO
   - aoSampler: AOBlur
 
 - name: PostProcess
-  tag: DepthAwareHBAOUpsample
+  tag: HBAOUpsample
   string:
-  - shader: Shaders/DepthAwareHBAO.shader
+  - shader: Shaders/HBAO.shader
   - defines: UPSAMPLE
   renderTargets:
   - color: g_AO

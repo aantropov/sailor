@@ -421,6 +421,42 @@ renderTargets:
 			"standalone path tracing must clear, trace and present a single color target");
 	}
 
+	void TestHbaoFrameGraphContract()
+	{
+		for (const char* path : { "DefaultRenderer.renderer", "EditorCamera.renderer", "Web.renderer" })
+		{
+			const auto renderer = YAML::Load(ReadText(std::filesystem::path(SAILOR_TEST_SOURCE_DIR) / "Content" / path));
+			for (const auto& target : renderer["renderTargets"])
+			{
+				const auto name = target["name"].as<std::string>();
+				if (name == "AO" || name == "AOBlur")
+				{
+					Require(target["format"].as<std::string>() == "R16G16_SFLOAT" &&
+						target["width"].as<std::string>() == "RenderWidth/2" && target["height"].as<std::string>() == "RenderHeight/2",
+						"HBAO must preserve visibility and receiver depth at half resolution");
+				}
+			}
+
+			constexpr const char* variants[] = { "", "BLUR_HORIZONTAL", "BLUR_VERTICAL", "UPSAMPLE" };
+			constexpr const char* outputs[] = { "AO", "AOBlur", "AO", "g_AO" };
+			size_t stage = 0;
+			for (const auto& pass : renderer["frame"])
+			{
+				if (GetFrameGraphSetting(pass, "shader") != "Shaders/HBAO.shader")
+				{
+					continue;
+				}
+				Require(stage < 4 && GetFrameGraphSetting(pass, "defines") == variants[stage] &&
+					GetFrameGraphAttachment(pass, "color") == outputs[stage] &&
+					(stage == 0 || GetFrameGraphAttachment(pass, "aoSampler") == outputs[stage - 1]) &&
+					((stage != 0 && stage != 3) || GetFrameGraphAttachment(pass, "depthSampler") == "LinearDepth"),
+					"HBAO must filter the traced mask and reconstruct it against linear depth");
+				++stage;
+			}
+			Require(stage == 4, std::string(path) + " must use the complete shared HBAO pipeline");
+		}
+	}
+
 	void TestMotionMrtFrameGraphContract()
 	{
 		const auto web = YAML::Load(ReadText(std::filesystem::path(SAILOR_TEST_SOURCE_DIR) / "Content/Web.renderer"));
@@ -473,7 +509,7 @@ renderTargets:
 				const auto tag = GetFrameGraphSetting(pass, "Tag");
 				if (name == "ContactShadows")
 					contactReady = resource(pass, "linearDepthSampler") == "LinearDepth" && resource(pass, "color") == "ContactShadowMask";
-				if (GetFrameGraphSetting(pass, "shader") == "Shaders/DepthAwareHBAO.shader" && resource(pass, "color") == "g_AO")
+				if (GetFrameGraphSetting(pass, "shader") == "Shaders/HBAO.shader" && resource(pass, "color") == "g_AO")
 					aoReady = resource(pass, "aoSampler") == "AO";
 				if (GetFrameGraphSetting(pass, "shader") == "Shaders/SSLR.shader" && resource(pass, "fallbackSampler") == "SSLRFallback")
 					reflectionsReady = producers == (opaque | masked) && resource(pass, "reflectionSampler") == "SSLRResolved";
@@ -2947,6 +2983,7 @@ int main(int argc, char** argv)
 		{ "GpuCullingDispatchOrdering", TestGpuCullingDispatchOrdering },
 		{ "QueueShaderStagesUseCapabilities", TestQueueShaderStagesUseCapabilities },
 		{ "CpuPathTracerGraph", TestCpuPathTracerGraph },
+		{ "HbaoFrameGraphContract", TestHbaoFrameGraphContract },
 		{ "MotionMrtFrameGraphContract", TestMotionMrtFrameGraphContract },
 		{ "PcfRasterShadowBiasContract", TestPcfRasterShadowBiasContract },
 		{ "MipExtentUsesVulkanFloorAndClamp", TestMipExtentUsesVulkanFloorAndClamp },

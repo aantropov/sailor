@@ -76,11 +76,6 @@ renderTargets:
   clamping: Clamp
   bIsSurface: false
 
-- name: HalfDepth
-  format: D32_SFLOAT_S8_UINT
-  width: RenderWidth/2
-  height: RenderHeight/2
-
 - name: GlobalIlluminationProbeCellIndices
   format: R32G32B32A32_SFLOAT
   filtration: Nearest
@@ -97,14 +92,14 @@ renderTargets:
   bGenerateMips: true
 
 - name: AO
-  format: R8_UNORM
+  format: R16G16_SFLOAT
   width: RenderWidth/2
   height: RenderHeight/2
 
-- name: TemporaryR8
-  format: R8_UNORM
-  width: RenderWidth
-  height: RenderHeight
+- name: AOBlur
+  format: R16G16_SFLOAT
+  width: RenderWidth/2
+  height: RenderHeight/2
 
 - name: g_AO
   format: R8_UNORM
@@ -256,15 +251,6 @@ frame:
   - dst: Main
   
 ############################
-# HBAO
-############################
-- name: Blit
-############################
-  renderTargets:
-  - src: DepthBuffer
-  - dst: HalfDepth
-
-############################
 # DepthHighZ
 ############################
 - name: DepthHighZ
@@ -282,51 +268,47 @@ frame:
   
 ############################
 - name: PostProcess
-############################
+  tag: HBAO
   string:
   - shader: Shaders/HBAO.shader
-  - defines: ~
   float:
-  - data.occlusionRadius: 1.5
-  - data.occlusionPower: 1.5
+  - data.occlusionRadius: 0.8
+  - data.occlusionPower: 2.1333333
   - data.occlusionAttenuation: 1
-  - data.occlusionBias: 0.25
-  - data.noiseScale: 25
-  - data.normalBias: 0.15
+  - data.occlusionBias: 0.055
+  - data.normalBias: 0.025
   renderTargets:
   - color: AO
-  - depthSampler: HalfDepth
+  - depthSampler: LinearDepth
   - noiseSampler: g_noiseSampler
 
-############################
 - name: PostProcess
-############################
+  tag: HBAOBlurHorizontal
   string:
-  - shader: Shaders/HBAO_Blur.shader
-  - defines: VERTICAL
-  float:
-  - data.sharpness: 0.5
-  - data.distanceScale: 2
-  - data.radius: 5
+  - shader: Shaders/HBAO.shader
+  - defines: BLUR_HORIZONTAL
   renderTargets:
-  - color: TemporaryR8
+  - color: AOBlur
   - aoSampler: AO
-  - depthSampler: DepthBuffer
 
-############################
 - name: PostProcess
-############################
+  tag: HBAOBlurVertical
   string:
-  - shader: Shaders/HBAO_Blur.shader
-  - defines: HORIZONTAL
-  float:
-  - data.sharpness: 0.5
-  - data.distanceScale: 2
-  - data.radius: 5
+  - shader: Shaders/HBAO.shader
+  - defines: BLUR_VERTICAL
+  renderTargets:
+  - color: AO
+  - aoSampler: AOBlur
+
+- name: PostProcess
+  tag: HBAOUpsample
+  string:
+  - shader: Shaders/HBAO.shader
+  - defines: UPSAMPLE
   renderTargets:
   - color: g_AO
-  - aoSampler: TemporaryR8
-  - depthSampler: DepthBuffer
+  - aoSampler: AO
+  - depthSampler: LinearDepth
 
 ############################
 - name: RenderScene

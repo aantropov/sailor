@@ -2317,18 +2317,11 @@ void main() { result.value = params.value; }
 		compileRuntimeFragment("Experimental/MeshParticles/Particle.shader", {});
 		compileRuntimeVertex("Tests/Shaders/DepthCoverage.shader", {});
 		compileRuntimeFragment("Tests/Shaders/DepthCoverage.shader", {});
-		const ReflectedShader hbao(compileRuntimeFragment(
-			"Shaders/HBAO.shader",
-			{}));
+		constexpr auto ao = "Shaders/HBAO.shader";
+		compileRuntimeVertex(ao, {});
+		const ReflectedShader hbao(compileRuntimeFragment(ao, {}));
 		RequireSpirvCombinedImageSamplerBinding(hbao, 1u, 1u);
 		RequireSpirvCombinedImageSamplerBinding(hbao, 1u, 2u);
-		compileRuntimeFragment("Shaders/HBAO.shader", { "LOW_QUALITY" });
-		compileRuntimeFragment("Shaders/HBAO_Blur.shader", {});
-		compileRuntimeFragment("Shaders/HBAO_Blur.shader", { "VERTICAL" });
-		compileRuntimeFragment("Shaders/HBAO_Blur.shader", { "HORIZONTAL" });
-		constexpr auto ao = "Shaders/DepthAwareHBAO.shader";
-		compileRuntimeVertex(ao, {});
-		compileRuntimeFragment(ao, {});
 		compileRuntimeFragment(ao, { "HIGH" });
 		compileRuntimeFragment(ao, { "BLUR_HORIZONTAL" });
 		compileRuntimeFragment(ao, { "BLUR_VERTICAL" });
