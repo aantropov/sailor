@@ -223,43 +223,56 @@ glslFragment: |
       // Stagger radial samples across rays without changing the pattern between frames.
       float jitter = fract(noise.y + float(direction) * 0.61803399) - 0.5;
       float horizon = clamp(data.occlusionBias, 0.0, 1.0);
-      ivec2 lastPixel = pixel;
-
-      for (int step = 0; step < NumSamples; ++step)
+      // NumSamples must be a multiple of four.
+      // Four independent depth reads per iteration. A repeated pixel cannot
+      // raise the running horizon twice, so it needs no separate skip branch.
+      for (int step = 0; step < NumSamples; step += 4)
       {
-        float t = clamp((float(step) + jitter) / float(NumSamples - 1), 0.0, 1.0);
-        float distancePixels = step == 0 ? 1.0 : mix(1.0, radiusPixels, t * t);
-        vec2 tapUv = centerUv + screenRay * distancePixels;
-        if (any(lessThan(tapUv, vec2(0.0))) || any(greaterThanEqual(tapUv, vec2(1.0))))
-        {
-          break;
-        }
-        ivec2 tap = ivec2(tapUv * vec2(extent));
-        if (tap == lastPixel)
-        {
-          continue;
-        }
-        lastPixel = tap;
-        float tapDepth = texelFetch(depthSampler, tap, 0).r;
-        if (!IsSceneDepth(tapDepth))
-        {
-          continue;
-        }
-        vec3 delta = GetViewPosition(PixelUv(tap, extent), tapDepth) - position;
-        float distanceSquared = dot(delta, delta);
-        float remaining = 1.0 - distanceSquared * invRadiusSquared;
-        if (distanceSquared <= 1e-6 || remaining <= 0.0)
-        {
-          continue;
-        }
-        float blocker = dot(normal, delta) * inversesqrt(distanceSquared);
-        if (blocker > horizon)
-        {
-          float weight = pow(remaining, data.occlusionAttenuation) *
-            (1.0 - abs(delta.z) / data.occlusionRadius);
-          occlusion += (blocker - horizon) * weight;
-          horizon = blocker;
-        }
+        vec4 t = clamp((vec4(0, 1, 2, 3) + float(step) + jitter) / float(NumSamples - 1), 0.0, 1.0);
+        vec4 distancePixels = mix(vec4(1.0), vec4(radiusPixels), t * t);
+        if (step == 0) distancePixels.x = 1.0;
+        vec4 u = centerUv.x + screenRay.x * distancePixels;
+        vec4 v = centerUv.y + screenRay.y * distancePixels;
+        vec4 edge = min(min(u, v), min(1.0 - u, 1.0 - v));
+        if (edge.x < 0.0) break;
+        ivec4 x = clamp(ivec4(u * float(extent.x)), ivec4(0), ivec4(extent.x - 1));
+        ivec4 y = clamp(ivec4(v * float(extent.y)), ivec4(0), ivec4(extent.y - 1));
+        vec4 z = vec4(texelFetch(depthSampler, ivec2(x.x, y.x), 0).r,
+                      texelFetch(depthSampler, ivec2(x.y, y.y), 0).r,
+                      texelFetch(depthSampler, ivec2(x.z, y.z), 0).r,
+                      texelFetch(depthSampler, ivec2(x.w, y.w), 0).r);
+        // Exclude sky and non-finite depths before arithmetic (NaN * 0 is still NaN).
+        vec4 validDepth = vec4(greaterThan(z, vec4(0.0))) * vec4(lessThan(z, vec4(frame.cameraZNearZFar.y * 0.999)));
+        z = mix(vec4(depth), z, greaterThan(validDepth, vec4(0.0)));
+
+        vec4 clipX = (vec4(x) + 0.5) / float(extent.x) * 2.0 - 1.0;
+        vec4 clipY = (1.0 - (vec4(y) + 0.5) / float(extent.y)) * 2.0 - 1.0;
+        vec4 rayX = frame.invProjection[0].x * clipX + frame.invProjection[1].x * clipY +
+          frame.invProjection[2].x + frame.invProjection[3].x;
+        vec4 rayY = frame.invProjection[0].y * clipX + frame.invProjection[1].y * clipY +
+          frame.invProjection[2].y + frame.invProjection[3].y;
+        vec4 rayZ = frame.invProjection[0].z * clipX + frame.invProjection[1].z * clipY +
+          frame.invProjection[2].z + frame.invProjection[3].z;
+        vec4 scale = z / -rayZ;
+        vec4 dx = rayX * scale - position.x;
+        vec4 dy = rayY * scale - position.y;
+        vec4 dz = -z - position.z;
+        vec4 d2 = dx * dx + dy * dy + dz * dz;
+        vec4 remaining = max(1.0 - d2 * invRadiusSquared, vec4(0.0));
+        vec4 blocker = (normal.x * dx + normal.y * dy + normal.z * dz) * inversesqrt(max(d2, vec4(1e-6)));
+        // Mask invalid samples before the inclusive prefix maximum. Each
+        // lane contributes only its rise above all earlier samples on the ray.
+        vec4 valid = vec4(greaterThanEqual(min(u, v), vec4(0.0))) * vec4(lessThan(max(u, v), vec4(1.0)));
+        valid *= validDepth;
+        valid *= vec4(greaterThan(d2, vec4(1e-6))) * vec4(greaterThan(remaining, vec4(0.0)));
+        vec4 peak = max(vec4(horizon), blocker * valid);
+        peak = max(peak, peak.xxyz);
+        peak.zw = max(peak.zw, peak.xy);
+        vec4 rise = peak - vec4(horizon, peak.xyz);
+        vec4 weight = data.occlusionAttenuation == 1.0 ? remaining :
+          pow(max(remaining, vec4(1e-20)), vec4(data.occlusionAttenuation));
+        occlusion += dot(rise, weight * (1.0 - abs(dz) / data.occlusionRadius));
+        horizon = peak.w;
       }
     }
 
