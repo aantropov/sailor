@@ -119,14 +119,11 @@ glslCompute: |
             const float adaptationSpeed = meteredChange > 0.0f
               ? PushConstants.speedUp
               : PushConstants.speedDown;
-            // A jump across at least five stops invalidates the previous exposure.
-            const float timeCoeff = abs(meteredChange) >= 5.0f
-              ? 1.0f
-              : clamp(1.0f - exp2(-PushConstants.deltaTime * adaptationSpeed), 0.0f, 1.0f);
-            adaptedLum = exp2(mix(
-              lastLogLuminance,
-              targetLogLuminance,
-              timeCoeff));
+            // A window or the sun crossing the meter is not a camera cut.
+            // Limit the target change in stops, retaining the actual elapsed time.
+            const float elapsed = max(PushConstants.deltaTime, 0.0f) * adaptationSpeed;
+            const float stepEV = meteredChange * (1.0f - exp2(-elapsed));
+            adaptedLum = exp2(lastLogLuminance + clamp(stepEV, -2.1f * elapsed, 1.25f * elapsed));
         }
         imageStore(s_texColor, ivec2(0, 0), vec4(adaptedLum, 0.0, 0.0, 0.0));
     }

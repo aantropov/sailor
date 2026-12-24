@@ -82,7 +82,7 @@ glslCompute: |
   
   #define GROUP_SIZE         8
   #define GROUP_THREAD_COUNT (GROUP_SIZE * GROUP_SIZE)
-  #define TILE_SIZE          (GROUP_SIZE * 2 + 3)
+  #define TILE_SIZE          (GROUP_SIZE * 2 + 5)
   #define TILE_PIXEL_COUNT   (TILE_SIZE * TILE_SIZE)
   
   shared float sm_r[TILE_PIXEL_COUNT];
@@ -90,6 +90,7 @@ glslCompute: |
   shared float sm_b[TILE_PIXEL_COUNT];
   shared float sm_a[TILE_PIXEL_COUNT];
   shared float sm_metering_scale;
+  shared float sm_localEV[TILE_PIXEL_COUNT];
   
   void store_lds(int idx, vec4 c)
   {
@@ -105,12 +106,19 @@ glslCompute: |
       return vec4(sm_r[idx], sm_g[idx], sm_b[idx], sm_a[idx]);
   }
   
+  vec4 sample_tile(uint i, vec2 phase)
+  {
+      const uint row = uint(TILE_SIZE);
+      return mix(mix(load_lds(i), load_lds(i + 1u), phase.x),
+                 mix(load_lds(i + row), load_lds(i + row + 1u), phase.x), phase.y);
+  }
+
   layout(local_size_x = GROUP_SIZE, local_size_y = GROUP_SIZE) in;
   void main()
   {
       const ivec2 pixel_coords = ivec2(gl_GlobalInvocationID);
       const ivec2 base_index =
-        ivec2(gl_WorkGroupID) * GROUP_SIZE * 2 - ivec2(1);
+        ivec2(gl_WorkGroupID) * GROUP_SIZE * 2 - ivec2(2);
   
       const uvec2 readDim = imageSize(u_input_texture).xy;
       const uvec2 writeDim = imageSize(u_output_image).xy;
@@ -124,9 +132,8 @@ glslCompute: |
       memoryBarrierShared();
       barrier();
       
-      // One workgroup covers an 8x8 output tile. A correct 13-tap
-      // downsample needs the corresponding 19x19 source footprint, including
-      // the half-step samples between the even source texels.
+      // 8 outputs span 14 source pixels. Include both two-pixel borders,
+      // the bilinear neighbour and one extra column/row for odd mip extents.
       for (int i = int(gl_LocalInvocationIndex); i < TILE_PIXEL_COUNT; i += GROUP_THREAD_COUNT)
       {
           const ivec2 tile_coords = ivec2(i % TILE_SIZE, i / TILE_SIZE);
@@ -141,6 +148,9 @@ glslCompute: |
               // half-float overflow and keeps its threshold independent of
               // whether authored lights use lux, candela, or emissive nits.
               color.rgb *= sm_metering_scale;
+              // Preserve scene contrast before thresholding. Keep the sun mask in alpha until filtering.
+              sm_localEV[i] = clamp(log2(max(luma(sanitize_hdr(color).rgb) * 9.6, 0.0001)), -8.0, 8.0);
+              color.a = sun_bloom_marker(color);
               color = quadratic_threshold(
                 color,
                 PushConstants.u_threshold.x,
@@ -161,22 +171,25 @@ glslCompute: |
       // of the energy and the four interleaved center taps carry the other
       // half. The weights sum to exactly one.
       const uint tileStride = uint(TILE_SIZE);
-      const uint sm_idx =
-        (gl_LocalInvocationID.x * 2u + 2u) +
-        (gl_LocalInvocationID.y * 2u + 2u) * tileStride;
-      const vec4 A = load_lds(sm_idx - 2u * tileStride - 2u);
-      const vec4 B = load_lds(sm_idx - 2u * tileStride);
-      const vec4 C = load_lds(sm_idx - 2u * tileStride + 2u);
-      const vec4 D = load_lds(sm_idx - tileStride - 1u);
-      const vec4 E = load_lds(sm_idx - tileStride + 1u);
-      const vec4 F = load_lds(sm_idx - 2u);
-      const vec4 G = load_lds(sm_idx);
-      const vec4 H = load_lds(sm_idx + 2u);
-      const vec4 I = load_lds(sm_idx + tileStride - 1u);
-      const vec4 J = load_lds(sm_idx + tileStride + 1u);
-      const vec4 K = load_lds(sm_idx + 2u * tileStride - 2u);
-      const vec4 L = load_lds(sm_idx + 2u * tileStride);
-      const vec4 M = load_lds(sm_idx + 2u * tileStride + 2u);
+      // Map texel centers in both directions. At exactly 2:1 the first
+      // sample lies between texels 0 and 1, not on texel 1.
+      const vec2 center = (vec2(pixel_coords) + 0.5) * (vec2(readDim) / vec2(writeDim)) - 0.5;
+      const ivec2 local = ivec2(floor(center)) - base_index;
+      const uint sm_idx = uint(local.x + local.y * TILE_SIZE);
+      const vec2 phase = fract(center);
+      const vec4 A = sample_tile(sm_idx - 2u * tileStride - 2u, phase);
+      const vec4 B = sample_tile(sm_idx - 2u * tileStride, phase);
+      const vec4 C = sample_tile(sm_idx - 2u * tileStride + 2u, phase);
+      const vec4 D = sample_tile(sm_idx - tileStride - 1u, phase);
+      const vec4 E = sample_tile(sm_idx - tileStride + 1u, phase);
+      const vec4 F = sample_tile(sm_idx - 2u, phase);
+      const vec4 G = sample_tile(sm_idx, phase);
+      const vec4 H = sample_tile(sm_idx + 2u, phase);
+      const vec4 I = sample_tile(sm_idx + tileStride - 1u, phase);
+      const vec4 J = sample_tile(sm_idx + tileStride + 1u, phase);
+      const vec4 K = sample_tile(sm_idx + 2u * tileStride - 2u, phase);
+      const vec4 L = sample_tile(sm_idx + 2u * tileStride, phase);
+      const vec4 M = sample_tile(sm_idx + 2u * tileStride + 2u, phase);
 
       const vec4 quadNW = (A + B + F + G) * 0.25f;
       const vec4 quadNE = (B + C + G + H) * 0.25f;
@@ -202,13 +215,13 @@ glslCompute: |
             0.5f * karis_avg(quadCenter);
 
           const float sunCoverage = clamp(
-            sun_bloom_marker(A) + sun_bloom_marker(B) +
-            sun_bloom_marker(C) + sun_bloom_marker(D) +
-            sun_bloom_marker(E) + sun_bloom_marker(F) +
-            sun_bloom_marker(G) + sun_bloom_marker(H) +
-            sun_bloom_marker(I) + sun_bloom_marker(J) +
-            sun_bloom_marker(K) + sun_bloom_marker(L) +
-            sun_bloom_marker(M),
+            A.a + B.a +
+            C.a + D.a +
+            E.a + F.a +
+            G.a + H.a +
+            I.a + J.a +
+            K.a + L.a +
+            M.a,
             0.0f,
             1.0f);
           const float averageLuminance = max(
@@ -218,6 +231,9 @@ glslCompute: |
           solarEnergy.rgb *= inversesqrt(1.0f + averageLuminance);
           solarEnergy.a = 1.0f;
           c = mix(c, solarEnergy, sunCoverage);
+          // Mips 1+ store mean log luminance relative to the global meter.
+          c.a = mix(mix(sm_localEV[sm_idx], sm_localEV[sm_idx + 1u], phase.x),
+                    mix(sm_localEV[sm_idx + tileStride], sm_localEV[sm_idx + tileStride + 1u], phase.x), phase.y);
       }
       else
       {

@@ -183,6 +183,9 @@ namespace
 			if (branch == 2)
 				expected = glm::vec4(3, 1.5f, 0.75f, 1) /
 					(1.0f + glm::dot(glm::vec3(3, 1.5f, 0.75f), glm::vec3(0.2126729f, 0.7151522f, 0.0721750f)));
+			// The local exposure pyramid must meter even the light rejected by the bloom threshold.
+			if (branch != 0)
+				expected.a = std::log2(9.6f * glm::dot(glm::vec3(4, 2, 1), glm::vec3(0.2126729f, 0.7151522f, 0.0721750f)));
 			for (uint32_t pixel = 0; pixel < result.m_pixels; ++pixel)
 			for (uint32_t channel = 0; channel < 4; ++channel)
 			{
@@ -193,6 +196,74 @@ namespace
 			}
 			std::cout << "Bloom threshold named=" << named << " branch=" << branch
 				<< ": poisoned payload, all pixels and independent reference passed\n";
+		}
+	}
+
+	// Uniform fields cannot detect a half-texel error in the bloom pyramid.
+	void TestBloomCenter(ShaderSetPtr down, ShaderSetPtr up)
+	{
+		auto& driver = Renderer::GetDriver();
+		auto commands = Renderer::GetDriverCommands();
+		for (int side : { 64, 67 })
+		{
+			const int spotSize = side % 2 ? 1 : 2;
+			const int start = (side - spotSize) / 2;
+			auto graph = RHIFrameGraphPtr::Make();
+			auto node = TRefPtr<BloomProbe>::Make();
+			auto target = Texture(side, 5, EFormat::R16G16B16A16_SFLOAT);
+			auto spot = Texture(spotSize, 1, target->GetFormat());
+			auto average = Texture(1, 1, EFormat::R32_SFLOAT);
+			auto dirt = Texture(1, 1, target->GetFormat());
+			node->Shaders(down, up);
+			node->SetVec4("threshold"_h, glm::vec4(.1f));
+			node->SetVec4("knee"_h, glm::vec4(.05f));
+			node->SetVec4("scatter"_h, glm::vec4(.7f));
+			node->SetVec4("bloomIntensity"_h, glm::vec4(1.f));
+			node->SetVec4("dirtIntensity"_h, glm::vec4(0.f));
+			node->SetRHIResource("bloom"_h, target);
+			node->SetRHIResource("averageLuminanceSampler"_h, average);
+			graph->SetSampler("g_lensDirtSampler"_h, dirt);
+			RecordedFrame frame{ driver->CreateCommandList(false, ECommandListQueue::Graphics), {} };
+			auto cmd = frame.m_command;
+			commands->BeginCommandList(cmd, true);
+			Clear(cmd, target, glm::vec4(0, 0, 0, 1));
+			Clear(cmd, spot, glm::vec4(4, 4, 4, 1));
+			Clear(cmd, average, glm::vec4(1.f / 9.6f));
+			Clear(cmd, dirt, glm::vec4(0));
+			commands->ImageMemoryBarrier(cmd, spot, EImageLayout::TransferSrcOptimal);
+			commands->ImageMemoryBarrier(cmd, target->GetMipLayer(0), EImageLayout::TransferDstOptimal);
+			Require(commands->BlitImage(cmd, spot, target->GetMipLayer(0), { 0, 0, spotSize, spotSize },
+				{ start, start, spotSize, spotSize }), "Bloom center impulse copy");
+			RHISceneViewSnapshot scene;
+			node->Process(graph, cmd, cmd, scene);
+			TVector<Readback> levels;
+			for (uint32_t mip = 0; mip < target->GetMipLevels(); ++mip)
+			{
+				levels.Add(Read(cmd, target->GetMipLayer(mip)));
+			}
+			Finish(frame);
+			Require(driver->SubmitCommandList_Immediate(cmd), "Bloom center dispatch");
+			for (size_t mip = 0; mip < levels.Num(); ++mip)
+			{
+				const int size = side >> mip;
+				glm::dvec2 moment(0);
+				double energy = 0;
+				for (int y = 0; y < size; ++y)
+				for (int x = 0; x < size; ++x)
+				{
+					double value = levels[mip].Read(y * size + x, 0);
+					if (!mip && x >= start && x < start + spotSize && y >= start && y < start + spotSize)
+					{
+						value -= 4.0;
+					}
+					moment += value * glm::dvec2(x, y);
+					energy += value;
+				}
+				Require(energy > 0., "Bloom center impulse must produce a halo");
+				const auto drift = moment / energy - (size - 1) * .5;
+				std::cout << "Bloom center " << side << " mip " << mip << " drift " << drift.x << ", " << drift.y << std::endl;
+				Require(glm::length(drift) < .03, "Bloom centroid must stay on the light source");
+			}
 		}
 	}
 
@@ -301,7 +372,7 @@ namespace
 			reference->SetRHIResource("averageLuminance"_h, referenceOutput);
 			RecordedFrame frame{ driver->CreateCommandList(false, ECommandListQueue::Graphics), {} };
 			commands->BeginCommandList(frame.m_command, true);
-			Clear(frame.m_command, input, glm::vec4(phase == 0 || phase == 3 ? 0.5f : 4.0f));
+			Clear(frame.m_command, input, glm::vec4(phase == 1 ? 128.0f : phase == 2 ? 4.0f : 0.5f));
 			Clear(frame.m_command, referenceInput, glm::vec4(phase < 2 || phase == 3 ? 0.5f : 4.0f));
 			if (phase != 1)
 			{
@@ -481,7 +552,7 @@ namespace Sailor::Tests
 			catch (const std::exception& error) { failures += std::format("{}\n", error.what()); }
 			try { TestExposureHistoryReset(histogram, average); }
 			catch (const std::exception& error) { failures += std::format("{}\n", error.what()); }
-			try { TestBloomThreshold(down); }
+			try { TestBloomThreshold(down); TestBloomCenter(down, up); }
 			catch (const std::exception& error) { failures += std::format("{}\n", error.what()); }
 			for (bool named : { false, true })
 			for (bool surface : { false, true })

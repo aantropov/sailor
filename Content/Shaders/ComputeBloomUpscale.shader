@@ -27,7 +27,7 @@ glslCompute: |
   #define GROUP_SIZE         8
   #define GROUP_THREAD_COUNT (GROUP_SIZE * GROUP_SIZE)
   #define FILTER_RADIUS      1
-  #define TILE_SIZE          (GROUP_SIZE + 2 * FILTER_RADIUS)
+  #define TILE_SIZE          (GROUP_SIZE / 2 + 2 * FILTER_RADIUS)
   #define TILE_PIXEL_COUNT   (TILE_SIZE * TILE_SIZE)
   const float max_half_float = 65504.0f;
 
@@ -78,64 +78,33 @@ glslCompute: |
   void main()
   {
       ivec2 pixel_coords = ivec2(gl_GlobalInvocationID);
-      ivec2 base_index   = ivec2(gl_WorkGroupID) * GROUP_SIZE - FILTER_RADIUS;
-  
-      uvec2 readDim        = imageSize(u_input_texture).xy;
-      uvec2 writeDim       = imageSize(u_output_image).xy;
-      vec2  texel_size     = 1.0f / writeDim;
-      
-      const bool doubled = all(equal(readDim * 2u, writeDim));
-      const int compactWidth = GROUP_SIZE / 2 + 2 * FILTER_RADIUS;
-      const int tileWidth = doubled ? compactWidth : TILE_SIZE;
-      const int tileCount = tileWidth * tileWidth;
-      for (int i = int(gl_LocalInvocationIndex); i < tileCount; i += GROUP_THREAD_COUNT)
+      const ivec2 readDim = imageSize(u_input_texture);
+      const ivec2 writeDim = imageSize(u_output_image);
+      const vec2 texel_size = 1.0 / vec2(writeDim);
+      const vec2 ratio = vec2(readDim) / vec2(writeDim);
+      const ivec2 groupOrigin = ivec2(gl_WorkGroupID.xy) * GROUP_SIZE;
+      const ivec2 base = ivec2(floor((vec2(groupOrigin) + 0.5) * ratio - 0.5));
+      for (int i = int(gl_LocalInvocationIndex); i < TILE_PIXEL_COUNT; i += GROUP_THREAD_COUNT)
       {
-          const ivec2 tileTexel = ivec2(i % tileWidth, i / tileWidth);
-          const ivec2 src = doubled
-            ? ivec2(gl_WorkGroupID) * (GROUP_SIZE / 2) - FILTER_RADIUS + tileTexel
-            : ivec2(vec2(readDim) * ((vec2(base_index) + 0.5f) * texel_size + vec2(tileTexel) * texel_size));
-          store_lds(i, imageLoad(u_input_texture, clamp(src, ivec2(0), ivec2(readDim) - 1)));
+          const ivec2 src = base + ivec2(i % TILE_SIZE, i / TILE_SIZE);
+          store_lds(i, imageLoad(u_input_texture, clamp(src, ivec2(0), readDim - 1)));
       }
       memoryBarrierShared();
       barrier();
 
-      if (any(greaterThanEqual(uvec2(pixel_coords), writeDim)))
+      if (any(greaterThanEqual(pixel_coords, writeDim)))
       {
           return;
       }
-
-      vec4 bloom;
-      if (doubled)
-      {
-          // At exact 2x, two of the three taps on each axis address the same
-          // texel. Keep one copy in shared memory and add their weights.
-          const uvec2 localPixel = gl_LocalInvocationID.xy;
-          const uvec2 parity = localPixel & 1u;
-          const uvec2 upperLeft = localPixel / 2u + parity;
-          const uint index = upperLeft.x + upperLeft.y * uint(compactWidth);
-          const vec2 left = vec2(1u + parity * 2u);
-          const vec2 right = 4.0f - left;
-          const vec4 top = load_lds(index) * left.x + load_lds(index + 1u) * right.x;
-          const vec4 bottom = load_lds(index + uint(compactWidth)) * left.x
-            + load_lds(index + uint(compactWidth) + 1u) * right.x;
-          bloom = (top * left.y + bottom * right.y) * (1.0f / 16.0f);
-      }
-      else
-      {
-          const uint sm_idx = gl_LocalInvocationID.x + FILTER_RADIUS
-            + (gl_LocalInvocationID.y + FILTER_RADIUS) * TILE_SIZE;
-          vec4 s;
-          s =  load_lds(sm_idx - TILE_SIZE - 1);
-          s += load_lds(sm_idx - TILE_SIZE    ) * 2.0;
-          s += load_lds(sm_idx - TILE_SIZE + 1);
-          s += load_lds(sm_idx - 1) * 2.0;
-          s += load_lds(sm_idx    ) * 4.0;
-          s += load_lds(sm_idx + 1) * 2.0;
-          s += load_lds(sm_idx + TILE_SIZE - 1);
-          s += load_lds(sm_idx + TILE_SIZE    ) * 2.0;
-          s += load_lds(sm_idx + TILE_SIZE + 1);
-          bloom = s * (1.0 / 16.0);
-      }
+      // A tent over a 2x replicated source is a bilinear lookup at the
+      // destination center. The same mapping works for odd sizes and 1xN.
+      const vec2 center = (vec2(pixel_coords) + 0.5) * ratio - 0.5;
+      const ivec2 local = ivec2(floor(center)) - base;
+      const uint index = uint(local.x + local.y * TILE_SIZE);
+      const uint row = uint(TILE_SIZE);
+      const vec2 phase = fract(center);
+      const vec4 bloom = mix(mix(load_lds(index), load_lds(index + 1u), phase.x),
+                             mix(load_lds(index + row), load_lds(index + row + 1u), phase.x), phase.y);
       const bool isFinalComposite = PushConstants.u_mip_level == 1;
       const float bloomToHdrScale = isFinalComposite
         ? get_inverse_metering_scale()
@@ -149,13 +118,14 @@ glslCompute: |
   
       vec4 out_pixel = sanitize_hdr(
         imageLoad(u_current_image, pixel_coords));
-      out_pixel += bloom * reconstructionWeight;
+      // Preserve the local meter on coarse mips and the scene mask on mip zero.
+      out_pixel.rgb += bloom.rgb * reconstructionWeight;
   
       if (isFinalComposite)
       {
           vec2  uv  = (vec2(pixel_coords) + vec2(0.5, 0.5)) * texel_size;
-          out_pixel += texture(u_dirt_texture, uv) *
-            PushConstants.u_dirt_intensity * bloom *
+          out_pixel.rgb += texture(u_dirt_texture, uv).rgb *
+            PushConstants.u_dirt_intensity * bloom.rgb *
             PushConstants.u_bloom_intensity * bloomToHdrScale;
       }
       
