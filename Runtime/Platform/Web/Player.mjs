@@ -1,3 +1,4 @@
+import { setup } from "./Controls.mjs";
 import createSailor from "./SailorWeb.mjs";
 import { createCache } from "./Cache.mjs";
 import { assets as prepareAssets, startGame, withBytes } from "./Assets.mjs";
@@ -36,7 +37,13 @@ async function load(file, signal) {
     return response;
 }
 
-function bindInput(game) {
+function bindInput(game, controls) {
+    const desktop = fn => event => {
+        if (!controls.touch || event.pointerType !== "touch")
+        {
+            fn(event);
+        }
+    };
     // Sailor input uses virtual key codes. Preserve the physical WASD layout on non-Latin keyboards.
     const keys = { ShiftLeft: 160, ShiftRight: 161, ControlLeft: 162, ControlRight: 163,
         AltLeft: 164, AltRight: 165, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Space: 32 };
@@ -64,11 +71,11 @@ function bindInput(game) {
     listen(window, "keyup", key);
     let pointer, previousX, previousY;
     let capture = false;
-    game.isMouseCaptured = () => capture && (document.pointerLockElement === canvas ||
+    game.isMouseCaptured = () => capture && (controls.looking || document.pointerLockElement === canvas ||
         pointer !== undefined && canvas.hasPointerCapture(pointer));
     game.captureMouse = async value => {
         capture = value;
-        if (capture)
+        if (capture && !controls.looking)
         {
             // Tick runs after the press. WebKit may deny pointer lock outside
             // a gesture, but pointer capture still lets the user drag.
@@ -106,26 +113,26 @@ function bindInput(game) {
         game._SailorMouse((event.clientX - bounds.left) * x, (event.clientY - bounds.top) * y,
             move && dx || 0, move && dy || 0, -event.deltaY / 100 || 0);
     };
-    listen(canvas, "pointermove", mouse);
-    listen(canvas, "pointerdown", event => {
+    listen(canvas, "pointermove", desktop(mouse));
+    listen(canvas, "pointerdown", desktop(event => {
         canvas.focus();
         pointer = event.pointerId;
         canvas.setPointerCapture(pointer);
         mouse(event);
         game._SailorButton([0, 2, 1][event.button] ?? 3, true);
-    });
-    listen(canvas, "pointerup", event => {
+    }));
+    listen(canvas, "pointerup", desktop(event => {
         mouse(event);
         game._SailorButton([0, 2, 1][event.button] ?? 3, false);
         pointer = undefined;
-    });
-    listen(canvas, "pointercancel", () => {
+    }));
+    listen(canvas, "pointercancel", desktop(() => {
         reset();
         if (document.hasFocus())
         {
             game._SailorFocus(true);
         }
-    });
+    }));
     listen(canvas, "contextmenu", event => event.preventDefault());
     listen(canvas, "wheel", event => { event.preventDefault(); mouse(event); }, { passive: false });
 }
@@ -143,6 +150,9 @@ async function start() {
     {
         throw new Error("WebGPU is unavailable. Open this game in a WebGPU browser on localhost or HTTPS.");
     }
+    const params = new URLSearchParams(location.search);
+    const mobile = navigator.maxTouchPoints > 0 && matchMedia("(pointer: coarse)").matches;
+    const low = params.get("quality") === "low" || mobile;
     let diagnostic;
     // Fetch a fresh index on every launch, in parallel with the WASM runtime.
     const index = load("hashes.json").then(r => r.json()).then(value => { hashes = value; });
@@ -180,11 +190,26 @@ async function start() {
     }
     const device = await adapter.requestDevice({ requiredFeatures, requiredLimits });
     run.signal.addEventListener("abort", () => device.destroy(), { once: true });
-    device.lost.then(info => stop(new Error("WebGPU device lost. Reload the page. " + info.message)));
+    device.lost.then(info => {
+        if (run.signal.aborted)
+        {
+            return;
+        }
+        stop(new Error("WebGPU device lost (" + info.reason + "). " + info.message));
+        const retry = document.createElement("button");
+        retry.textContent = "Restart in Low quality";
+        retry.style.cssText = "padding:14px 20px;border:0;border-radius:22px;background:#95ede5;font:600 16px system-ui";
+        retry.onclick = () => {
+            params.set("quality", "low");
+            location.search = params.toString();
+        };
+        message.after(retry);
+    });
     listen(device, "uncapturederror", event => stop(event.error));
     const resize = () => {
         const maxDimension = device.limits.maxTextureDimension2D / Math.max(1, game._SailorDisplayScale());
         const scale = Math.min(devicePixelRatio, 2,
+            (low ? (mobile ? 1440 : 1280) : Infinity) / Math.max(1, canvas.clientWidth, canvas.clientHeight),
             maxDimension / Math.max(1, canvas.clientWidth, canvas.clientHeight));
         const width = Math.max(1, Math.round(canvas.clientWidth * scale));
         const height = Math.max(1, Math.round(canvas.clientHeight * scale));
@@ -198,7 +223,7 @@ async function start() {
     };
     resize();
     game.preinitializedWebGPUDevice = device;
-    const files = prepareAssets(game, load, stop, device.limits.maxTextureDimension2D);
+    const files = prepareAssets(game, load, stop, Math.min(device.limits.maxTextureDimension2D, mobile ? 1024 : Infinity));
     const clouds = programs.sky ? await (await load("Clouds.bin")).arrayBuffer() : new ArrayBuffer(0);
     if (run.signal.aborted)
     {
@@ -206,7 +231,6 @@ async function start() {
     }
     progress.value = 3;
     message.textContent = "Starting world…";
-    bindInput(game);
     const objects = await startGame(game, scene, catalog, content,
         file => load(file).then(response => response.arrayBuffer()), canvas.width, canvas.height);
     if (objects < 0)
@@ -220,7 +244,22 @@ async function start() {
         throw new Error(diagnostic || "Could not initialize WebGPU.");
     }
     await files.ready();
-    const fpsCap = game._SailorFpsCap();
+    const controls = setup({ canvas, game, listen, signal: run.signal, mobile, low });
+    bindInput(game, controls);
+    const cap = game._SailorFpsCap();
+    const fpsCap = mobile ? Math.min(cap || 30, 30) : cap;
+    let stats, frames = 0, startTime = 0;
+    if (params.get("stats") === "1")
+    {
+        stats = document.createElement("output");
+        stats.style.cssText = "position:fixed;top:max(6px,env(safe-area-inset-top));right:6px;background:#071320da;color:#aef8e7;padding:6px;font:12px monospace;pointer-events:none;max-width:90%";
+        if (mobile)
+        {
+            stats.style.top = "max(90px, env(safe-area-inset-top))";
+        }
+        document.body.append(stats);
+        run.signal.addEventListener("abort", () => stats.remove(), { once: true });
+    }
     const interval = fpsCap > 0 ? 1000 / fpsCap : 0;
     let previous, elapsed = 0, nextFrame = 0;
     if (document.hidden)
@@ -230,6 +269,7 @@ async function start() {
     listen(document, "visibilitychange", () => {
         game._SailorSetAudioSuspended(document.hidden);
         previous = undefined;
+        frames = startTime = 0;
         nextFrame = 0;
     });
     function frame(now) {
@@ -239,7 +279,7 @@ async function start() {
         }
         try
         {
-            if (!game._SailorCanRender())
+            if (document.hidden || !game._SailorCanRender())
             {
                 requestAnimationFrame(frame);
                 return;
@@ -270,6 +310,10 @@ async function start() {
             {
                 throw diagnostic ? new Error(diagnostic) : chunks.error;
             }
+            if (loading.hidden)
+            {
+                controls.flush?.();
+            }
             const rendered = game._SailorTick(Math.round(elapsed), canvas.clientWidth, canvas.clientHeight, warming);
             if (!game._SailorRunning())
             {
@@ -288,6 +332,27 @@ async function start() {
                 }
                 requestAnimationFrame(frame);
                 return;
+            }
+            if (stats && loading.hidden)
+            {
+                if (startTime)
+                {
+                    frames++;
+                }
+                else
+                {
+                    startTime = now;
+                }
+                if (now - startTime >= 1000)
+                {
+                    const info = adapter.info ?? {};
+                    const gpu = [info.vendor, info.architecture, info.device, info.description].filter(Boolean).join(" ") || "GPU undisclosed";
+                    const fps = (frames * 1000 / (now - startTime)).toFixed(1);
+                    stats.textContent = gpu + (info.isFallbackAdapter ? " (fallback)" : "") +
+                        " · " + canvas.width + "×" + canvas.height + " × " + game._SailorDisplayScale().toFixed(2) + " · " + fps + " FPS";
+                    frames = 0;
+                    startTime = now;
+                }
             }
             if (!loading.hidden)
             {

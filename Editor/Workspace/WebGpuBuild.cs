@@ -8,7 +8,7 @@ namespace SailorEditor.Workspace;
 internal static class WebGpuBuild
 {
     const string Toolchain = "cmake/Modules/Platform/Emscripten.cmake";
-    internal static readonly string[] PlayerFiles = ["index.html", "Player.mjs", "Assets.mjs", "Cache.mjs"];
+    internal static readonly string[] PlayerFiles = ["index.html", "Player.mjs", "Assets.mjs", "Cache.mjs", "Controls.mjs"];
 
     public static bool HasSources(string? engine) =>
         !string.IsNullOrWhiteSpace(engine) && File.Exists(Path.Combine(engine, "CMake", "SailorWeb.cmake"));
@@ -173,7 +173,12 @@ internal static class WebGpuBuild
         }
         foreach (var file in PlayerFiles)
         {
-            File.Copy(Path.Combine(engine, "Runtime", "Platform", "Web", file), Path.Combine(staging, file));
+            var player = Path.Combine(engine, "Runtime", "Platform", "Web", file);
+            if (file == "Controls.mjs" && File.Exists(Path.Combine(workspace, "Web", file)))
+            {
+                player = WorkspacePathPolicy.ResolveOwnedPath(workspace, "Web/" + file, "web controls");
+            }
+            File.Copy(player, Path.Combine(staging, file));
         }
         // Only the wasm target libraries are shipped. The shader tools stay on the host.
         using (var notices = File.CreateText(Path.Combine(staging, "ThirdPartyLicenses.txt")))
