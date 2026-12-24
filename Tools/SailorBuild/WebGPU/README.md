@@ -164,6 +164,15 @@ asset factories. A normal unload request runs during garbage collection.
 The `Force` variant waits for outstanding work and reports failure while
 a consumer still holds the object.
 
+Publish `hashes.json` alongside the build. Serve it and the bootstrap files
+with revalidation enabled. On each launch the player fetches the index and
+looks up requested assets in Cache Storage by absolute URL. Matching
+SHA-256 values reuse the stored response. The browser checks downloaded
+bytes against the current index before replacing an entry. If storage is
+unavailable, the player downloads assets on demand. This requires a live
+server even on a warm launch. Preview prefers a repeatable loopback port
+for each build directory because browsers isolate storage by origin.
+
 `files.json` maps virtual paths to HTTP payloads and inline file contents
 for the browser filesystem. The runtime reads sampler references from
 the material and renderer files. A model entry lists the local material

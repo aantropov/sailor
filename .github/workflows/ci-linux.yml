@@ -69,7 +69,7 @@ jobs:
         with:
           node-version: 24
       - name: Test WebGPU player logic
-        run: node --test Tests/Fixtures/WebGPU/Runtime.mjs
+        run: node --test Tests/Fixtures/WebGPU/Runtime.mjs Tests/Fixtures/WebGPU/Cache.test.mjs
       - name: Package standalone runtime
         run: python3 package_linux.py --output "$RUNNER_TEMP/Sailor-Linux"
       - uses: actions/setup-dotnet@v4

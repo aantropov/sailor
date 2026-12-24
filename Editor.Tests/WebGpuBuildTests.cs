@@ -807,6 +807,8 @@ public sealed class WebGpuBuildTests : IDisposable
         File.WriteAllText(Path.Combine(root, "index.html"), "game");
         File.WriteAllBytes(Path.Combine(root, "SailorWeb.wasm"), [0, 97, 115, 109]);
         File.WriteAllText(Path.Combine(root, "Assets.mjs"), "");
+        File.WriteAllText(Path.Combine(root, "Cache.mjs"), "");
+        File.WriteAllText(Path.Combine(root, "hashes.json"), "{}");
         const string mesh = "cfccff90a045470799a34ad2fd8b0c87.glb";
         const string cell = "cfccff90a045470799a34ad2fd8b0c87.world";
         File.WriteAllText(Path.Combine(root, mesh), "glb");
@@ -818,6 +820,13 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.Equal("127.0.0.1", preview.Address.Host);
         using var client = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = preview.Address };
         Assert.Equal("game", await client.GetStringAsync("/"));
+        Assert.Equal("game", await client.GetStringAsync($"http://localhost:{preview.Address.Port}/"));
+        Assert.Equal("{}", await client.GetStringAsync("hashes.json"));
+        Assert.Equal("", await client.GetStringAsync("Cache.mjs"));
+        using (var concurrent = new WebGpuPreview(root))
+        {
+            Assert.NotEqual(preview.Address, concurrent.Address);
+        }
         using var wasm = await client.GetAsync("SailorWeb.wasm?cache=1");
         Assert.Equal("application/wasm", wasm.Content.Headers.ContentType?.MediaType);
         Assert.Equal(4, wasm.Content.Headers.ContentLength);
