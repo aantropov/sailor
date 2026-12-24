@@ -782,7 +782,7 @@ bool VulkanApi::IsDeviceSuitable(VkPhysicalDevice device, VulkanSurfacePtr surfa
 		SAILOR_LOG_ERROR("Physical device %s lacks required feature: %s", properties.deviceName, missing);
 		return false;
 	}
-	for (const char* extension : GetRequiredDeviceExtensions(features.m_apiVersion))
+	for (const char* extension : GetRequiredDeviceExtensions(features.m_apiVersion, App::IsEditorMode()))
 	{
 		if (!extensions.Contains(std::string(extension)))
 		{

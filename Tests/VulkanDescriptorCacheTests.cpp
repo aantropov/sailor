@@ -128,7 +128,7 @@ namespace
 
 		for (uint32_t version : { VK_API_VERSION_1_2, VK_API_VERSION_1_3 })
 		{
-			const auto extensions = VulkanApi::GetRequiredDeviceExtensions(version);
+			auto extensions = VulkanApi::GetRequiredDeviceExtensions(version, false);
 			const auto requiresExtension = [&](const char* name)
 			{
 				return std::any_of(extensions.begin(), extensions.end(), [&](const char* value) { return std::strcmp(value, name) == 0; });
@@ -141,6 +141,9 @@ namespace
 			Require(!requiresExtension(VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME) &&
 				!requiresExtension(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME), "optional shader and submission extensions must stay optional");
 #if defined(_WIN32)
+			Require(!requiresExtension(VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME) &&
+				!requiresExtension(VK_KHR_WIN32_KEYED_MUTEX_EXTENSION_NAME), "standalone games must not require Windows viewport interop");
+			extensions = VulkanApi::GetRequiredDeviceExtensions(version, true);
 			Require(requiresExtension(VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME) &&
 				requiresExtension(VK_KHR_WIN32_KEYED_MUTEX_EXTENSION_NAME), "Windows viewport interop extensions must remain required");
 #elif defined(__APPLE__)

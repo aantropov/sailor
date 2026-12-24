@@ -626,7 +626,7 @@ bool VulkanDevice::CreateLogicalDevice(VkPhysicalDevice physicalDevice)
 		queueCreateInfos.Add(queueCreateInfo);
 	}
 
-	auto deviceExtensions = VulkanApi::GetRequiredDeviceExtensions(features.m_apiVersion);
+	auto deviceExtensions = VulkanApi::GetRequiredDeviceExtensions(features.m_apiVersion, App::IsEditorMode());
 	const auto hasDeviceExtension = [&](const char* extensionName)
 	{
 		return supportedDeviceExtensions.Contains(std::string(extensionName));
