@@ -141,30 +141,15 @@ frame:
   renderTargets:
   - target: SSLRFallback
 
+# Draw standard and custom depth batches before building the current-frame Hi-Z.
 - name: DepthPrepass
   string:
-  - Tag: Opaque
+  - Tag: OpaqueAndMasked
   - ClearDepth: true
   - GPUCulling: false
   - VirtualizeInstancePayloads: true
   renderTargets:
   - depthStencil: DepthBuffer
-  - depthHighZ: DepthHighZ
-
-- name: DepthHighZ
-  renderTargets:
-  - src: DepthBuffer
-  - dst: DepthHighZ
-
-- name: DepthPrepass
-  string:
-  - Tag: Masked
-  - GPUCulling: true
-  - OcclusionCulling: true
-  - VirtualizeInstancePayloads: true
-  renderTargets:
-  - depthStencil: DepthBuffer
-  - depthHighZ: DepthHighZ
 
 - name: LinearizeDepth
   renderTargets:

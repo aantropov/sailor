@@ -35,16 +35,7 @@ namespace
 {
 	bool IsMaterialInRenderQueue(const RHIMaterialPtr& material, size_t queueTagHash)
 	{
-		if (!material)
-		{
-			return false;
-		}
-		const auto tag = material->GetRenderState().GetTag();
-		if (queueTagHash == RenderQueue::OpaqueAndMasked)
-		{
-			return tag == RenderQueue::Opaque || tag == RenderQueue::Masked;
-		}
-		return tag == queueTagHash;
+		return material && RenderQueue::Matches(queueTagHash, material->GetRenderState().GetTag());
 	}
 
 	RHIObjectMotionData ResolveMeshMotion(const RHISceneViewSnapshot& view,

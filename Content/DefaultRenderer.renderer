@@ -204,33 +204,16 @@ frame:
   renderTargets:
   - target: SSLRFallback
 
+# Draw standard and custom depth batches before building the current-frame Hi-Z.
 - name: DepthPrepass
   string:
-  - Tag: Opaque
+  - Tag: OpaqueAndMasked
   - ClearDepth: true
   - GPUCulling: false
   - VirtualizeInstancePayloads: true
   renderTargets:
   - depthStencil: DepthBuffer
-  - depthHighZ: DepthHighZ
 
-# Opaque depth is the current-frame occluder for the masked prepass.
-- name: DepthHighZ
-  renderTargets:
-  - src: DepthBuffer
-  - dst: DepthHighZ
-
-- name: DepthPrepass
-  string:
-  - Tag: Masked
-  - GPUCulling: true
-  - OcclusionCulling: true
-  - VirtualizeInstancePayloads: true
-  renderTargets:
-  - depthStencil: DepthBuffer
-  - depthHighZ: DepthHighZ
- 
-############################
 - name: LinearizeDepth
   renderTargets:
   - depthStencil: DepthBuffer
@@ -540,8 +523,8 @@ frame:
 - name: EyeAdaptation
 #############################
   vec4:
-  - metering: [1.5, 0.45, 0.98, 2.8]
-  - adaptation: [-5.5, 16.0, 3.6, 1.2]
+  - metering: [2.0, 0.25, 0.97, 1.5]
+  - adaptation: [-5.5, 16.0, 3.2, 1.6]
   renderTargets:
   - hdrColor: Main
   - averageLuminance: AverageLuminance
@@ -588,17 +571,20 @@ frame:
 #############################
   string:
   - shader: Shaders/Tonemapping.shader
-  - defines: FILM FILM_NEAR_DOF FILM_LENS_DIRT
+  - defines: FILM PHOTOGRAPHIC FILM_NEAR_DOF FILM_LENS_DIRT
   vec4:
-  - data.exposureCompensation: [0.38, 0, 0, 0]
-  - data.filmGrade: [0.125, 0.93, 0.48, 0]
+  - data.exposureCompensation: [0.68, 0, 0, 0]
+  - data.filmGrade: [0.26, 1.04, 0.08, 0.09]
   - data.filmGrain: [0.012, 0, 0, 0]
   - data.filmLensDirt: [4, 0, 0, 0]
-  - data.whitePoint: [11.2, 11.2, 11.2, 0]
+  - data.whitePoint: [3.5, 3.5, 3.5, 0]
+  - data.localExposure: [0.27, 0.21, 0.85, 0.32]
+  - data.farLens: [60, 340, 1.5, 0.16]
   renderTargets:
   - color: Secondary
   - colorSampler: Main
   - averageLuminanceSampler: AverageLuminance
+  - depthSampler: LinearDepth
   - nearBlurSampler: FilmNearBlur
   - lensDirtSampler: g_lensDirtSampler
   - depthStencil: DepthBuffer

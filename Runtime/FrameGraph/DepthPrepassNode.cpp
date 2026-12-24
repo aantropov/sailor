@@ -1,4 +1,5 @@
 #include "DepthPrepassNode.h"
+#include "ECS/CameraECS.h"
 #include "RHI/RenderQueue.h"
 #include "Core/StringHash.h"
 #include "RHI/SceneView.h"
@@ -257,12 +258,11 @@ void DepthPrepassNode::BuildStableArenas(const RHISceneViewSnapshot& sceneView,
 	auto& packet = resources.m_packet;
 	auto& customPacket = resources.m_customPacket;
 	const uint64_t materialSubmissionId = sceneView.m_submissionContext->GetSubmissionId();
-	const bool bMaskedQueue = queueTagHash == RenderQueue::Masked;
 	for (const EMobilityType mobility : { EMobilityType::Static, EMobilityType::Stationary })
 	{
 		const size_t arenaPayloadIndex = TPackedDrawPacket<PerInstanceData>::ToSegmentIndex(mobility);
 		size_t payloadRevision = size_t(Fnv1aOffsetBasis);
-		HashCombine(payloadRevision, arenaPayloadIndex, queueTagHash, bMaskedQueue,
+		HashCombine(payloadRevision, arenaPayloadIndex, queueTagHash,
 			sceneView.m_submissionContext->GetMaterialRevision(), sceneView.GetMobilityRevision(mobility));
 		size_t arenaCacheSlot = size_t(Fnv1aOffsetBasis);
 		HashCombine(arenaCacheSlot, 0u, arenaPayloadIndex);
@@ -311,7 +311,7 @@ void DepthPrepassNode::BuildStableArenas(const RHISceneViewSnapshot& sceneView,
 			float alphaCutoff,
 			uint64_t stableKey)
 		{
-			if (!sourceMaterial || sourceMaterial->GetRenderState().GetTag() != queueTagHash)
+			if (!sourceMaterial || !RenderQueue::Matches(queueTagHash, sourceMaterial->GetRenderState().GetTag()))
 			{
 				return;
 			}
@@ -388,7 +388,6 @@ void DepthPrepassNode::BuildStableArenas(const RHISceneViewSnapshot& sceneView,
 			size_t rangeRevision = proxy.m_resource->m_depthRevision;
 			HashCombine(rangeRevision,
 				queueTagHash,
-				bMaskedQueue,
 				proxy.GetContentRevision(),
 				std::hash<glm::mat4>{}(proxy.GetWorldMatrix()),
 				proxy.GetSkeletonOffset());
@@ -397,7 +396,7 @@ void DepthPrepassNode::BuildStableArenas(const RHISceneViewSnapshot& sceneView,
 				[&](const RHI::RHIMaterialPtr& material)
 				{
 					if (!material ||
-						material->GetRenderState().GetTag() != queueTagHash ||
+						!RenderQueue::Matches(queueTagHash, material->GetRenderState().GetTag()) ||
 						!material->GetRenderState().IsRequiredCustomDepthShader())
 					{
 						return;
@@ -551,7 +550,16 @@ void DepthPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 	SAILOR_PROFILE_SCOPE("Build visible depth packet");
 	auto& packet = resources.m_packet;
 	auto& customPacket = resources.m_customPacket;
-	const bool bMaskedQueue = queueTagHash == RenderQueue::Masked;
+	// Cull rigid parts of large visible proxies without changing the persistent arena.
+	Math::Frustum frustum;
+	if (sceneView.m_camera)
+	{
+		// Leave a small guard band for temporal jitter, including off-axis views.
+		glm::mat4 guardBand(1.0f);
+		guardBand[0][0] = guardBand[1][1] = 0.995f;
+		frustum.ExtractFrustumPlanes(guardBand * sceneView.m_camera->GetProjectionMatrix() *
+			sceneView.m_camera->GetViewMatrix());
+	}
 	for (const auto& proxy : sceneView.m_proxies)
 	{
 		const auto* source = proxy.GetSource();
@@ -571,7 +579,7 @@ void DepthPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 			}
 
 			const auto& sourceMaterial = source->GetMaterials()[i];
-			if (sourceMaterial->GetRenderState().GetTag() != queueTagHash)
+			if (!RenderQueue::Matches(queueTagHash, sourceMaterial->GetRenderState().GetTag()))
 			{
 				continue;
 			}
@@ -595,6 +603,16 @@ void DepthPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 
 			const bool bRequiredCustomDepth =
 				sourceMaterial->GetRenderState().IsRequiredCustomDepthShader();
+			if (sceneView.m_camera && !bSkinned && !bRequiredCustomDepth &&
+				source->m_meshes.Num() > 1u && mesh->m_bounds.IsValid())
+			{
+				auto bounds = mesh->m_bounds;
+				bounds.Apply(proxy.ResolveMeshWorldMatrix(i));
+				if (!frustum.OverlapsAABB(bounds))
+				{
+					continue;
+				}
+			}
 			const auto& preparedDepthMaterial = preparedMaterials.Get(depthMaterial);
 			const bool bIsDepthMaterialReady = depthMaterial &&
 				preparedDepthMaterial.m_bHasGraphicsShaders &&
@@ -612,7 +630,7 @@ void DepthPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 				continue;
 			}
 
-			if (bRequiredCustomDepth || bMaskedQueue)
+			if (bRequiredCustomDepth || sourceMaterial->GetRenderState().GetTag() == RenderQueue::Masked)
 			{
 				resources.m_bPacketComplete &= Framegraph::Details::BindBatchTextures(m_textureBindingCache, sceneView.m_frame,
 					batch, source->m_materialTextureSamplers, i, sourceMaterial);
@@ -686,7 +704,7 @@ void DepthPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 
 				const auto& sourceMaterial = group.m_materials[meshIndex];
 				if (!sourceMaterial ||
-					sourceMaterial->GetRenderState().GetTag() != queueTagHash)
+					!RenderQueue::Matches(queueTagHash, sourceMaterial->GetRenderState().GetTag()))
 				{
 					continue;
 				}
@@ -727,7 +745,7 @@ void DepthPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 					meshIndex < group.m_baseColorFactors.Num() ? group.m_baseColorFactors[meshIndex].a : 1.0f,
 					meshIndex < group.m_alphaCutoffs.Num() ? group.m_alphaCutoffs[meshIndex] : 0.5f);
 
-				if (bRequiredCustomDepth || bMaskedQueue)
+				if (bRequiredCustomDepth || sourceMaterial->GetRenderState().GetTag() == RenderQueue::Masked)
 				{
 					resources.m_bPacketComplete &= Framegraph::Details::BindBatchTextures(m_textureBindingCache, sceneView.m_frame,
 						batchTemplate, group.m_materialTextureSamplers, meshIndex, sourceMaterial);
@@ -759,6 +777,15 @@ void DepthPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 					{
 						resources.m_bPacketComplete = false;
 						continue;
+					}
+					if (sceneView.m_camera && !bSkinned && !bRequiredCustomDepth && mesh->m_bounds.IsValid())
+					{
+						auto bounds = mesh->m_bounds;
+						bounds.Apply(proxy.ResolveInstancedMeshWorldMatrix(group, instanceIndex, meshIndex));
+						if (!frustum.OverlapsAABB(bounds))
+						{
+							continue;
+						}
 					}
 					const uint64_t stableKey = BuildPackedDrawStableKey(
 						proxy.m_handle,

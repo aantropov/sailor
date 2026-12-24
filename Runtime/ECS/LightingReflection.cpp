@@ -285,10 +285,9 @@ namespace
 		};
 		clear(depth);
 		clear(motion);
-		for (const auto queue : { "Opaque", "Masked" })
 		{
 			auto node = TRefPtr<CaptureDepthNode>::Make();
-			node->SetString("Tag"_h, queue);
+			node->SetString("Tag"_h, "OpaqueAndMasked");
 			node->SetString("GPUCulling"_h, "false");
 			node->SetString("VirtualizeInstancePayloads"_h, "false");
 			node->SetRHIResource("depthStencil"_h, depth);
