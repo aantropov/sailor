@@ -164,8 +164,14 @@ glslFragment: |
     }
     vec3 fallback = textureLod(fallbackSampler, uv, 0.0).rgb;
     vec4 screenSpecular = vec4(reflection.rgb * surface.a, reflection.a) * roughnessFade;
-    vec3 resolvedSpecular = ResolveScreenSpaceReflection(fallback, screenSpecular);
-    outColor.rgb = max(color.rgb + (resolvedSpecular - fallback), vec3(0.0));
+    // Replace only the covered portion of the environment term. A stale
+    // or saturated fallback must never subtract more than the scene contains.
+    vec3 covered = min(max(fallback, vec3(0.0)), max(color.rgb, vec3(0.0)));
+    vec3 resolved = color.rgb - covered * clamp(screenSpecular.a, 0.0, 1.0) + screenSpecular.rgb;
+    if (!any(isnan(resolved)))
+    {
+      outColor.rgb = clamp(resolved, vec3(0.0), vec3(65504.0));
+    }
   }
 
   #elif defined(RECONSTRUCT)
@@ -263,6 +269,12 @@ glslFragment: |
     outColor = TraceScreenSpaceReflection(sceneDepthSampler, colorSampler, frame.projection,
       position + normal * data.trace.z, reflect(incident, normal), frame.cameraZNearZFar.y,
       data.trace.x, data.trace.y, int(clamp(data.quality.x, 1.0, 24.0)), max(roughness, 0.20));
+    // Reject invalid samples before the spatial filter spreads them to adjacent pixels.
+    if (any(isnan(outColor)) || any(isinf(outColor)))
+    {
+      outColor = vec4(0.0);
+      return;
+    }
     outColor.a *= clamp(data.quality.y, 0.0, 1.0) *
       (1.0 - smoothstep(data.quality.z * 0.7, data.quality.z, depth));
   }
