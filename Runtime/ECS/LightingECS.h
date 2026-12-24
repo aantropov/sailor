@@ -83,7 +83,8 @@ namespace Sailor
 			const Math::Frustum& shadowFrustum,
 			const RHI::RHISubmissionCompletionTokenPtr& currentSubmissionToken = {},
 			uint64_t animationRevision = 0ull,
-			bool bCachedCastersOnly = false) const;
+			bool bCachedCastersOnly = false,
+			TVector<const RHI::RHISceneInstanceRecord*>* additions = nullptr) const;
 		SAILOR_API bool HasMatchingShadowLods(
 			const TVector<RHI::RHIVisibleShadowCaster>& casters,
 			const glm::mat4& view,
@@ -155,9 +156,9 @@ namespace Sailor
 		}
 		static constexpr uint32_t GetLocalShadowResolution(ELightShadowQuality quality)
 		{
-			return quality == ELightShadowQuality::VeryLow ? 256u :
-				quality == ELightShadowQuality::Low ? 512u :
-				quality == ELightShadowQuality::High ? 2048u : 1024u;
+			return quality == ELightShadowQuality::VeryLow ? 128u :
+				quality == ELightShadowQuality::Low ? 256u :
+				quality == ELightShadowQuality::High ? 1024u : 512u;
 		}
 
 		static constexpr RHI::EFormat ShadowMapFormat = RHI::EFormat::R16_UNORM;

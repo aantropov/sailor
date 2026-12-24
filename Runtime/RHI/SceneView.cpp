@@ -327,7 +327,11 @@ namespace
 			// its shadow coverage depends only on scene inputs and camera state.
 			const bool bCacheable = shader->GetDefines().Contains("CACHEABLE_SHADOW_DEPTH");
 			resource.m_bHasVolatileShadowDepth |= !bCacheable;
-			resource.m_bShadowNeedsExactCamera |= bCacheable;
+			// A time-stable shader can still fade or deform with camera distance.
+			// Only waive that dependency for explicit view-independent coverage.
+			// Mesh distance limits and LOD selection are tracked separately.
+			resource.m_bShadowNeedsExactCamera |= bCacheable &&
+				!shader->GetDefines().Contains("VIEW_INDEPENDENT_SHADOW_DEPTH");
 		};
 		size_t shadowRevision = geometryRevision;
 		if (proxy.m_shadowCaster)
