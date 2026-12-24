@@ -999,11 +999,13 @@ void ShadowPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 
 			const auto& shadowPass = sceneView.m_shadowMapsToUpdate[index];
 			const glm::ivec2 shadowExtent = shadowPass.m_shadowMap->GetExtent();
-			const bool bUsesAtlasTile = shadowPass.m_renderArea.z > 0 && shadowPass.m_renderArea.w > 0;
+			const bool bHasRegion = shadowPass.m_renderArea.z > 0 && shadowPass.m_renderArea.w > 0;
+			const bool bUsesAtlasTile = bHasRegion && !shadowPass.m_shadowBaseColor;
 			const glm::ivec4 renderArea = bUsesAtlasTile ?
 				shadowPass.m_renderArea :
 				glm::ivec4(0, 0, shadowExtent.x, shadowExtent.y);
 
+			const auto rasterArea = bHasRegion ? shadowPass.m_renderArea : renderArea;
 			const auto depthAttachment = shadowPass.m_cachedDepthAttachment ?
 				shadowPass.m_cachedDepthAttachment :
 				driver->GetOrAddTemporaryRenderTarget(shadowPass.m_shadowBaseDepth ?
@@ -1041,15 +1043,15 @@ void ShadowPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 				{
 					// Copy raw depth as well as the encoded samples. The ordinary reverse-Z
 					// test then selects the closest static or moving caster on each texel.
-					const auto copyBase = [&](const RHIRenderTargetPtr& source, const RHIRenderTargetPtr& destination)
+					const auto copyBase = [&](const RHIRenderTargetPtr& source, const RHIRenderTargetPtr& destination, glm::ivec4 region)
 					{
 						commands->ImageMemoryBarrier(commandList, source, EImageLayout::TransferSrcOptimal);
 						commands->ImageMemoryBarrier(commandList, destination, EImageLayout::TransferDstOptimal);
-						return commands->BlitImage(commandList, source, destination, renderArea, renderArea,
+						return commands->BlitImage(commandList, source, destination, region, region,
 							ETextureFiltration::Nearest);
 					};
-					const bool bColorCopied = copyBase(shadowPass.m_shadowBaseColor, shadowPass.m_shadowMap);
-					const bool bDepthCopied = copyBase(shadowPass.m_shadowBaseDepth, depthAttachment);
+					const bool bColorCopied = copyBase(shadowPass.m_shadowBaseColor, shadowPass.m_shadowMap, renderArea);
+					const bool bDepthCopied = copyBase(shadowPass.m_shadowBaseDepth, depthAttachment, rasterArea);
 					bLoadedBase = bColorCopied && bDepthCopied;
 					commands->ImageMemoryBarrier(commandList, shadowPass.m_shadowBaseColor, EImageLayout::ShaderReadOnlyOptimal);
 					commands->ImageMemoryBarrier(commandList, shadowPass.m_shadowBaseDepth, depthAttachmentLayout);
@@ -1070,9 +1072,9 @@ void ShadowPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 				commands->BeginRenderPass(commandList,
 					renderPassColorAttachments,
 					depthAttachment,
-					glm::vec4(renderArea),
+					glm::vec4(rasterArea),
 					glm::ivec2(0, 0),
-					!bUsesAtlasTile && !bLoadedBase,
+					!bUsesAtlasTile && !bLoadedBase && !shadowPass.m_bAppendCasters,
 					shadowClearValue,
 					0.0f,
 					false,
@@ -1147,7 +1149,7 @@ void ShadowPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 							prepareShadowMaterial,
 							viewResources.m_indirectBuffer,
 							glm::ivec4(renderArea.x, renderArea.y + renderArea.w, renderArea.z, -renderArea.w),
-							glm::uvec4(renderArea),
+							glm::uvec4(rasterArea),
 							glm::vec2(0.0f, 1.0f));
 					}
 					m_drawCallStats += stats;
@@ -1443,6 +1445,7 @@ void ShadowPrepassNode::CalculateLightProjectionForCascades(
 			projection[3][0] = -(receiverMax.x + receiverMin.x) / size.x;
 			projection[3][1] = -(receiverMax.y + receiverMin.y) / size.y;
 		}
+		const float requiredSource = (1.0f - projection[3][2]) / projection[2][2];
 		if (bExtendedRange)
 		{
 			// Keep the complete fitted slice inside stable light-space cells.
@@ -1470,18 +1473,20 @@ void ShadowPrepassNode::CalculateLightProjectionForCascades(
 			const float back = -projection[3][2] / projection[2][2];
 			const float source = back + 1.0f / projection[2][2];
 			const float stableBack = std::floor(back / grid) * grid;
-			const float stableSource = std::ceil(source / grid) * grid;
+			// Reserve one additional cell on the light side. Only the actual
+			// caster limit, not the spare cell, has to fit on the next frame.
+			const float stableSource = (std::ceil(source / grid) + 1.0f) * grid;
 			projection[2][2] = 1.0f / (stableSource - stableBack);
 			projection[3][2] = -stableBack * projection[2][2];
 		}
-		const bool bLargeCascade = i > 0u && i + 2u >= activeCascadeCount;
-		if (bLargeCascade && bExtendedRange && i < retainedProjections.size() &&
+		// Test the receiver against the last rasterized projection, not the
+		// previous camera position. This bounds drift even on slow camera pans.
+		if (i < retainedProjections.size() &&
 			resolution.x > 6 && resolution.y > 6)
 		{
 			const auto& retained = retainedProjections[i];
 			if (retained[0][0] > 0.0f && retained[1][1] > 0.0f && retained[2][2] > 0.0f)
 			{
-				const float requiredSource = (1.0f - projection[3][2]) / projection[2][2];
 				const float retainedSource = (1.0f - retained[3][2]) / retained[2][2];
 				const glm::vec2 xyLimit = glm::vec2(1.0f) - 6.0f / glm::vec2(resolution);
 				const glm::mat4 retainedViewProjection = retained * lightView;

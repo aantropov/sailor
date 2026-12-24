@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <utility>
 
 using namespace Sailor;
@@ -86,7 +87,7 @@ bool CSMLightState::CanReuse(uint32_t componentIndex,
 	const Math::Frustum& shadowFrustum,
 	const RHI::RHISubmissionCompletionTokenPtr& currentSubmissionToken,
 	uint64_t animationRevision,
-	bool bCachedCastersOnly) const
+	bool bCachedCastersOnly, TVector<const RHI::RHISceneInstanceRecord*>* additions) const
 {
 	if (m_componentIndex != componentIndex || m_shadowType != shadowType ||
 		!Math::AreExactlyEqual(m_lightMatrix, lightMatrix) || !m_submissionToken ||
@@ -131,7 +132,7 @@ bool CSMLightState::CanReuse(uint32_t componentIndex,
 		{
 			continue;
 		}
-		if (!previous || !current || current->HasShadowChangesIntersecting(*previous, shadowFrustum, bCachedCastersOnly))
+		if (!previous || !current || current->RequiresShadowRedraw(*previous, shadowFrustum, bCachedCastersOnly, additions))
 		{
 			return false;
 		}
@@ -220,9 +221,13 @@ void LightingECS::PrepareCSMPasses(const RHI::RHISceneViewPtr& sceneView,
 	}
 	if (bPersistentView)
 	{
-		for (uint32_t cascade = 0u; cascade < numCascades && snapshotIndex + cascade < snapshots.Num(); ++cascade)
+		// Follow one projection history across the submission ring. Only the
+		// matrices cross slots, never the writable attachments or completion tokens.
+		const size_t previousSlot = flightSlot ? flightSlot - 1u : m_shadows.m_flights.Num() - 1u;
+		const auto& history = m_shadows.m_flights[previousSlot].m_csmSnapshots;
+		for (uint32_t cascade = 0u; cascade < numCascades && snapshotIndex + cascade < history.Num(); ++cascade)
 		{
-			const auto& previous = snapshots[snapshotIndex + cascade];
+			const auto& previous = history[snapshotIndex + cascade];
 			if (previous.m_shadowMap && previous.m_componentIndex == directionalLight.m_index &&
 				previous.m_cascadeSettingsRevision == cascadeSettingsRevision &&
 				Math::AreExactlyEqual(previous.m_cascadeLightView, directionalLight.m_lightMatrix))
@@ -392,12 +397,16 @@ void LightingECS::PrepareCSMPasses(const RHI::RHISceneViewPtr& sceneView,
 			overlay.m_cachedDepth : RHI::RHIRenderTargetPtr{};
 		const bool bLodCameraChanged = snapshot.m_bContainsCameraLodCasters &&
 			snapshot.m_lodCameraRevision != lodCameraRevision;
+		TVector<const RHI::RHISceneInstanceRecord*> additions;
+		const bool bCanAppend = !bDrawAllCasters && !bEvsm && cachedDepth &&
+			snapshot.m_submissionToken && snapshot.m_submissionToken->IsSuccessful() &&
+			snapshot.m_payloadCompletionToken && snapshot.m_payloadCompletionToken->IsSuccessful();
 		bool bReuse = !bDrawAllCasters && snapshot.m_shadowMap == cacheColor &&
 			snapshot.m_cachedDepthAttachment == cachedDepth && snapshot.m_resourceRevision == resourceRevision &&
 			(!bLodCameraChanged || !snapshot.m_bRequiresExactLodCamera) &&
 			snapshot.CanReuse(directionalLight.m_index, shadowType, lightMatrix, snapshot.m_lodCameraRevision,
 				sceneView->m_shadowCastersRevision, casterSceneVersions, frustum, submissionToken,
-				sceneView->m_animationRevision, true);
+				sceneView->m_animationRevision, true, bCanAppend ? &additions : nullptr);
 		const bool bOuterCascade = k > 0u && k + 2u >= numCascades &&
 			graphicsProfile.m_distantShadowDistance > graphicsProfile.m_shadowDistance;
 		const auto& lodView = cameraData.GetViewMatrix();
@@ -428,7 +437,7 @@ void LightingECS::PrepareCSMPasses(const RHI::RHISceneViewPtr& sceneView,
 			sceneView->TraceShadowCasters(frustum, cachedPass.m_meshList, RHI::EShadowCasterLayer::Cached);
 			bReuse = snapshot.HasMatchingShadowLods(cachedPass.m_meshList, lodView, lodProjection, lodPosition);
 		}
-		if (bReuse)
+		if (bReuse && additions.IsEmpty())
 		{
 			snapshot.m_sceneRevision = sceneView->m_shadowCastersRevision;
 			snapshot.m_casterSceneVersions = casterSceneVersions;
@@ -479,6 +488,36 @@ void LightingECS::PrepareCSMPasses(const RHI::RHISceneViewPtr& sceneView,
 			snapshot.m_shadowMap = cacheColor;
 			snapshot.m_submissionToken = submissionToken;
 			snapshot.m_payloadCompletionToken = cachedPass.m_payloadCompletionToken;
+			// Keep metadata for the entire base, but depth-test only streamed additions
+			// against the previous unfiltered PCF depth and colour attachments.
+			if (bReuse && !snapshot.m_bRequiresExactLodCamera)
+			{
+				const std::less<const RHI::RHISceneInstanceRecord*> less;
+				std::sort(additions.begin(), additions.end(), less);
+				TVector<RHI::RHIVisibleShadowCaster> streamed;
+				streamed.Reserve(additions.Num());
+				for (const auto& caster : cachedPass.m_meshList)
+				{
+					if (std::binary_search(additions.begin(), additions.end(), caster.m_record, less))
+					{
+						streamed.Add(caster);
+					}
+				}
+				// A retained anchor must describe every silhouette, including new ones.
+				if (!bRetainLodAnchor || snapshot.HasMatchingShadowLods(streamed, lodView, lodProjection, lodPosition))
+				{
+					cachedPass.m_meshList = std::move(streamed);
+					cachedPass.m_bAppendCasters = true;
+				}
+				else
+				{
+					bRetainLodAnchor = false;
+				}
+			}
+			else
+			{
+				bRetainLodAnchor = false;
+			}
 			outUpdateShadowMaps.Add(std::move(cachedPass));
 		}
 		sceneView->m_shadowTextureSamplers.AddRange(snapshot.m_textureSamplers);
@@ -501,6 +540,27 @@ void LightingECS::PrepareCSMPasses(const RHI::RHISceneViewPtr& sceneView,
 			}
 			initPass(composite);
 			composite.m_shadowMap = overlay.m_composite;
+#if !defined(SAILOR_WEBGPU)
+			// Only receivers in this camera slice sample the overlay. Keep the
+			// full viewport and allow three extra texels for the PCF footprint.
+			if (!bEvsm)
+			{
+				glm::vec2 lo(extent), hi(0.0f);
+				for (const auto& corner : m_shadows.m_cascadeReceiverScratch[k].GetCorners())
+				{
+					const auto clip = lightMatrix * glm::vec4(corner, 1.0f);
+					const auto pixel = (glm::vec2(clip.x, -clip.y) * 0.5f + 0.5f) * glm::vec2(extent);
+					lo = glm::min(lo, pixel);
+					hi = glm::max(hi, pixel);
+				}
+				const auto start = glm::clamp(glm::ivec2(glm::floor(lo)) - 3, glm::ivec2(0), extent);
+				const auto end = glm::clamp(glm::ivec2(glm::ceil(hi)) + 3, glm::ivec2(0), extent);
+				if (glm::all(glm::greaterThan(end, start)))
+				{
+					composite.m_renderArea = glm::ivec4(start, end - start);
+				}
+			}
+#endif
 			composite.m_shadowBaseColor = cacheColor;
 			composite.m_shadowBaseDepth = overlay.m_cachedDepth;
 			composite.m_shadowBasePayload = snapshot.m_payloadCompletionToken;

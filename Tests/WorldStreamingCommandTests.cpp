@@ -263,8 +263,15 @@ namespace
 		Chunk chunk;
 		chunk.m_min = glm::vec3(300, 0, 20);
 		chunk.m_max = glm::vec3(310, 10, 30);
-		Require(SelectDetail(manifest, chunk, { 315, 9999, 30 }, EChunkDetail::Unloaded) == EChunkDetail::Full,
-			"selection must use actual horizontal geometry bounds, independent of camera altitude");
+		Require(DistanceToChunk(chunk, { 305, 5, 25 }) == 0.0f &&
+			DistanceToChunk(chunk, { 313, 14, 30 }) == 5.0f &&
+			DistanceToChunk(chunk, { 305, -6, 25 }) == 6.0f,
+			"streaming distance must use the nearest point on the 3D bounds");
+		Require(SelectDetail(manifest, chunk, { 305, 25, 25 }, EChunkDetail::Full) == EChunkDetail::Full &&
+			SelectDetail(manifest, chunk, { 305, 26, 25 }, EChunkDetail::Full) == EChunkDetail::Proxy &&
+			SelectDetail(manifest, chunk, { 305, 66, 25 }, EChunkDetail::Proxy) == EChunkDetail::ProxyFar &&
+			SelectDetail(manifest, chunk, { 305, 116, 25 }, EChunkDetail::ProxyFar) == EChunkDetail::Unloaded,
+			"vertical travel must apply all three detail thresholds and hysteresis");
 		Require(SelectDetail(manifest, chunk, { 325, 0, 30 }, EChunkDetail::Full) == EChunkDetail::Full &&
 			SelectDetail(manifest, chunk, { 326, 0, 30 }, EChunkDetail::Full) == EChunkDetail::Proxy,
 			"full detail must retain its hysteresis until the release boundary");

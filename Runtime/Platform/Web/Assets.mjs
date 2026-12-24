@@ -74,13 +74,33 @@ export function assets(game, load, fail, limit) {
         pending.add(promise);
         promise.catch(fail).finally(() => pending.delete(promise));
     }
+    // RGB and alpha may encode independent material channels, even at alpha zero.
+    // A 2D canvas would premultiply and irreversibly erase the RGB payload.
+    const decodeOptions = { colorSpaceConversion: "none", premultiplyAlpha: "none" };
     async function decode(id, file) {
         let bitmap;
         try
         {
             const response = await load(file);
             const blob = await response.blob();
-            bitmap = await createImageBitmap(blob, { colorSpaceConversion: "none" });
+            bitmap = await createImageBitmap(blob, decodeOptions);
+            const scale = Math.min(1, limit / Math.max(bitmap.width, bitmap.height));
+            if (scale < 1)
+            {
+                const original = bitmap;
+                try
+                {
+                    bitmap = await createImageBitmap(original, {
+                        ...decodeOptions,
+                        resizeWidth: Math.max(1, Math.round(original.width * scale)),
+                        resizeHeight: Math.max(1, Math.round(original.height * scale))
+                    });
+                }
+                finally
+                {
+                    original.close();
+                }
+            }
         }
         catch (error)
         {
@@ -93,18 +113,8 @@ export function assets(game, load, fail, limit) {
         }
         try
         {
-            const scale = Math.min(1, limit / Math.max(bitmap.width, bitmap.height));
-            const width = Math.max(1, Math.round(bitmap.width * scale));
-            const height = Math.max(1, Math.round(bitmap.height * scale));
-            if (scale < 1)
-            {
-                game.decodedImage = new OffscreenCanvas(width, height);
-                game.decodedImage.getContext("2d").drawImage(bitmap, 0, 0, width, height);
-            }
-            else
-            {
-                game.decodedImage = bitmap;
-            }
+            const { width, height } = bitmap;
+            game.decodedImage = bitmap;
             if (!game._SailorImageReady(id, width, height))
             {
                 throw new Error("Failed to upload " + file);

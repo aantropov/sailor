@@ -4,6 +4,7 @@
 #include "AssetRegistry/Material/MaterialImporter.h"
 #include "AssetRegistry/Texture/TextureImporter.h"
 #include "FrameGraph/DepthPrepassNode.h"
+#include "RHI/RenderQueue.h"
 #include "FrameGraph/RenderSceneNode.h"
 #include "FrameGraph/ShadowPrepassNode.h"
 #include "FrameGraph/AtmosphericFogNode.h"
@@ -293,6 +294,11 @@ renderTargets:
 
 	void TestRendererGpuCullingPassContract()
 	{
+		using namespace RHI::RenderQueue;
+		static_assert(Matches(OpaqueAndMasked, Opaque) && Matches(OpaqueAndMasked, Masked));
+		static_assert(!Matches(OpaqueAndMasked, Transparent) && !Matches(OpaqueAndMasked, OpaqueAndMasked));
+		static_assert(!Matches(Opaque, Masked) && !Matches(Masked, Opaque));
+		static_assert(Matches(Transparent, Transparent));
 		const std::filesystem::path contentRoot =
 			std::filesystem::path(SAILOR_TEST_SOURCE_DIR) / "Content";
 		for (const char* rendererPath : { "DefaultRenderer.renderer", "EditorCamera.renderer", "ExperimentalRenderer.renderer" })
@@ -312,6 +318,7 @@ renderTargets:
 		const char* rendererPaths[] =
 		{
 			"DefaultRenderer.renderer",
+			"Web.renderer",
 			"EditorCamera.renderer"
 		};
 
@@ -339,8 +346,8 @@ renderTargets:
 				if (name == "DepthHighZ")
 				{
 					++pyramidPasses;
-					Require(depthPasses == pyramidPasses && pyramidPasses <= 2u && mainPasses == 0u,
-						"Hi-Z must follow opaque depth, then refresh after masked depth before main drawing");
+					Require(depthPasses == pyramidPasses && pyramidPasses == 1u && mainPasses == 0u,
+						"Hi-Z must follow each depth pass before main drawing");
 					Require(GetFrameGraphAttachment(pass, "src") == "DepthBuffer",
 						"Hi-Z must reduce full-resolution depth, not a nearest-filtered depth blit");
 					currentDepthPyramid = GetFrameGraphAttachment(pass, "dst");
@@ -348,29 +355,18 @@ renderTargets:
 				}
 				if (GetFrameGraphSetting(pass, "OcclusionCulling") == "true")
 				{
-					Require((name == "RenderScene" && (tag == "Opaque" || tag == "Masked" || tag == "OpaqueAndMasked")) ||
-						(name == "DepthPrepass" && tag == "Masked"),
-						"only masked depth and opaque/masked main drawing may consume current-frame occlusion");
+					Require(name == "RenderScene" && (tag == "Opaque" || tag == "Masked" || tag == "OpaqueAndMasked"),
+						"only opaque/masked main drawing may consume current-frame occlusion");
 				}
-				if (name == "DepthPrepass" && (tag == "Opaque" || tag == "Masked"))
+				if (name == "DepthPrepass")
 				{
 					++depthPasses;
-					if (tag == "Opaque")
-					{
-						Require(depthPasses == 1u && pyramidPasses == 0u &&
-							GetFrameGraphSetting(pass, "GPUCulling") == "false" &&
-							GetFrameGraphSetting(pass, "OcclusionCulling") != "true",
-							"opaque depth must seed current-frame occlusion without sampling stale depth");
-					}
-					else
-					{
-						Require(depthPasses == 2u && pyramidPasses == 1u &&
-							GetFrameGraphSetting(pass, "GPUCulling") == "true" &&
-							GetFrameGraphSetting(pass, "OcclusionCulling") == "true" &&
-							!currentDepthPyramid.empty() &&
-							GetFrameGraphAttachment(pass, "depthHighZ") == currentDepthPyramid,
-							"masked depth must cull against the preceding opaque depth pyramid");
-					}
+					Require(tag == "OpaqueAndMasked" && GetFrameGraphAttachment(pass, "depthStencil") == "DepthBuffer",
+						"opaque and masked batches must share one depth attachment");
+					Require(pyramidPasses == 0u && GetFrameGraphSetting(pass, "ClearDepth") == "true" &&
+						GetFrameGraphSetting(pass, "GPUCulling") == "false" &&
+						GetFrameGraphSetting(pass, "OcclusionCulling") != "true",
+						"combined depth must seed current-frame occlusion without sampling stale depth");
 					Require(GetFrameGraphSetting(pass, "VirtualizeInstancePayloads") == "true",
 						std::string(rendererPath) + " must keep instance virtualization enabled in " + tag +
 						" depth prepass");
@@ -392,9 +388,9 @@ renderTargets:
 				}
 			}
 
-			Require(depthPasses == 2u && pyramidPasses == 2u && mainPasses == 2u,
+			Require(depthPasses == 1u && pyramidPasses == 1u && mainPasses == 2u,
 				std::string(rendererPath) +
-				" should expose opaque and masked depth/main pass pairs");
+				" should cover both queues in depth and main drawing");
 		}
 	}
 
@@ -419,6 +415,42 @@ renderTargets:
 			frame[2]["name"].as<std::string>() == "Present" && GetFrameGraphAttachment(frame[2], "src") == "Main" &&
 			GetFrameGraphAttachment(frame[2], "dst") == "BackBuffer",
 			"standalone path tracing must clear, trace and present a single color target");
+	}
+
+	void TestHbaoFrameGraphContract()
+	{
+		for (const char* path : { "DefaultRenderer.renderer", "EditorCamera.renderer", "Web.renderer" })
+		{
+			const auto renderer = YAML::Load(ReadText(std::filesystem::path(SAILOR_TEST_SOURCE_DIR) / "Content" / path));
+			for (const auto& target : renderer["renderTargets"])
+			{
+				const auto name = target["name"].as<std::string>();
+				if (name == "AO" || name == "AOBlur")
+				{
+					Require(target["format"].as<std::string>() == "R16G16_SFLOAT" &&
+						target["width"].as<std::string>() == "RenderWidth/2" && target["height"].as<std::string>() == "RenderHeight/2",
+						"HBAO must preserve visibility and receiver depth at half resolution");
+				}
+			}
+
+			constexpr const char* variants[] = { "", "BLUR_HORIZONTAL", "BLUR_VERTICAL", "UPSAMPLE" };
+			constexpr const char* outputs[] = { "AO", "AOBlur", "AO", "g_AO" };
+			size_t stage = 0;
+			for (const auto& pass : renderer["frame"])
+			{
+				if (GetFrameGraphSetting(pass, "shader") != "Shaders/HBAO.shader")
+				{
+					continue;
+				}
+				Require(stage < 4 && GetFrameGraphSetting(pass, "defines") == variants[stage] &&
+					GetFrameGraphAttachment(pass, "color") == outputs[stage] &&
+					(stage == 0 || GetFrameGraphAttachment(pass, "aoSampler") == outputs[stage - 1]) &&
+					((stage != 0 && stage != 3) || GetFrameGraphAttachment(pass, "depthSampler") == "LinearDepth"),
+					"HBAO must filter the traced mask and reconstruct it against linear depth");
+				++stage;
+			}
+			Require(stage == 4, std::string(path) + " must use the complete shared HBAO pipeline");
+		}
 	}
 
 	void TestMotionMrtFrameGraphContract()
@@ -473,7 +505,7 @@ renderTargets:
 				const auto tag = GetFrameGraphSetting(pass, "Tag");
 				if (name == "ContactShadows")
 					contactReady = resource(pass, "linearDepthSampler") == "LinearDepth" && resource(pass, "color") == "ContactShadowMask";
-				if (GetFrameGraphSetting(pass, "shader") == "Shaders/DepthAwareHBAO.shader" && resource(pass, "color") == "g_AO")
+				if (GetFrameGraphSetting(pass, "shader") == "Shaders/HBAO.shader" && resource(pass, "color") == "g_AO")
 					aoReady = resource(pass, "aoSampler") == "AO";
 				if (GetFrameGraphSetting(pass, "shader") == "Shaders/SSLR.shader" && resource(pass, "fallbackSampler") == "SSLRFallback")
 					reflectionsReady = producers == (opaque | masked) && resource(pass, "reflectionSampler") == "SSLRResolved";
@@ -2947,6 +2979,7 @@ int main(int argc, char** argv)
 		{ "GpuCullingDispatchOrdering", TestGpuCullingDispatchOrdering },
 		{ "QueueShaderStagesUseCapabilities", TestQueueShaderStagesUseCapabilities },
 		{ "CpuPathTracerGraph", TestCpuPathTracerGraph },
+		{ "HbaoFrameGraphContract", TestHbaoFrameGraphContract },
 		{ "MotionMrtFrameGraphContract", TestMotionMrtFrameGraphContract },
 		{ "PcfRasterShadowBiasContract", TestPcfRasterShadowBiasContract },
 		{ "MipExtentUsesVulkanFloorAndClamp", TestMipExtentUsesVulkanFloorAndClamp },

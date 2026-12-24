@@ -49,6 +49,17 @@ bool RHISceneVersion::HasShadowChangesIntersecting(
 	const RHISceneVersion& previousVersion,
 	const Math::Frustum& shadowFrustum, bool bCachedCastersOnly) const
 {
+	return RequiresShadowRedraw(previousVersion, shadowFrustum, bCachedCastersOnly, nullptr);
+}
+
+bool RHISceneVersion::RequiresShadowRedraw(
+	const RHISceneVersion& previousVersion, const Math::Frustum& shadowFrustum,
+	bool bCachedCastersOnly, TVector<const RHISceneInstanceRecord*>* additions) const
+{
+	if (m_sceneIdentity != previousVersion.m_sceneIdentity)
+	{
+		return true;
+	}
 	if (m_recordsRoot == previousVersion.m_recordsRoot)
 	{
 		return false;
@@ -127,10 +138,17 @@ bool RHISceneVersion::HasShadowChangesIntersecting(
 					return !slot->m_record.m_worldBounds.IsValid() ||
 						shadowFrustum.OverlapsAABB(slot->m_record.m_worldBounds);
 				};
-			if (intersects(current, bCurrentCaster) ||
-				intersects(previous, bPreviousCaster))
+			if (intersects(previous, bPreviousCaster))
 			{
 				return true;
+			}
+			if (intersects(current, bCurrentCaster))
+			{
+				if (!additions)
+				{
+					return true;
+				}
+				additions->Add(&current->m_record);
 			}
 		}
 	}

@@ -122,8 +122,9 @@ namespace Sailor::WorldStreaming
 	float DistanceToChunk(const Chunk& chunk, const glm::vec3& position)
 	{
 		const float x = (std::max)({ chunk.m_min.x - position.x, 0.0f, position.x - chunk.m_max.x });
+		const float y = (std::max)({ chunk.m_min.y - position.y, 0.0f, position.y - chunk.m_max.y });
 		const float z = (std::max)({ chunk.m_min.z - position.z, 0.0f, position.z - chunk.m_max.z });
-		return std::hypot(x, z);
+		return std::hypot(x, y, z);
 	}
 
 	EChunkDetail SelectDetail(const Manifest& manifest, float distance, EChunkDetail resident)

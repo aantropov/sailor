@@ -261,6 +261,35 @@ test("The decoder closes the bitmap even if the engine rejects the upload", asyn
     assert.equal(bitmap.close.mock.callCount(), 1);
 });
 
+test("Packed texture channels survive decoding and mobile resizing", async t => {
+    const game = wasm();
+    const original = { width: 2048, height: 1024, close: t.mock.fn() };
+    const scaled = { width: 1024, height: 512, close: t.mock.fn() };
+    const options = { colorSpaceConversion: "none", premultiplyAlpha: "none" };
+    globalThis.createImageBitmap = async (source, request) => {
+        if (source instanceof Blob)
+        {
+            assert.deepEqual(request, options);
+            return original;
+        }
+        assert.equal(source, original);
+        assert.deepEqual(request, { ...options, resizeWidth: 1024, resizeHeight: 512 });
+        return scaled;
+    };
+    t.after(() => delete globalThis.createImageBitmap);
+    const files = assets(game, async () => new Response(), () => {}, 1024);
+    game._SailorImageReady = (id, w, h) => {
+        assert.deepEqual([id, w, h], [2, 1024, 512]);
+        assert.equal(game.decodedImage, scaled);
+        return true;
+    };
+    game.requestImage(2, "packed.png");
+    await files.ready();
+    assert.equal(original.close.mock.callCount(), 1);
+    assert.equal(scaled.close.mock.callCount(), 1);
+    assert.equal(game.decodedImage, null);
+});
+
 test("Image failure is recoverable only when the engine accepts the resident mip", async t => {
     t.mock.method(console, "warn", () => {});
     const game = wasm();

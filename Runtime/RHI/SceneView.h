@@ -347,6 +347,7 @@ namespace Sailor::RHI
 		RHIRenderTargetPtr m_shadowBaseDepth{};
 		RHISubmissionCompletionTokenPtr m_shadowBasePayload{};
 		bool m_bUnfiltered = false;
+		bool m_bAppendCasters = false;
 		glm::mat4 m_lightMatrix{};
 		TVector<uint32_t> m_internalCommandsList{};
 		TVector<RHIVisibleShadowCaster> m_meshList{};

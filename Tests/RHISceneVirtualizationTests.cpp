@@ -605,6 +605,38 @@ namespace
 			"material version identifiers must increase monotonically");
 	}
 
+	void TestShadowCasterAppend()
+	{
+		const Math::Frustum frustum(glm::mat4(1.0f));
+		auto scene = RHIScenePtr::Make();
+		auto record = MakeRecord(30ull, EMobilityType::Static);
+		record.m_renderFlags = 1u;
+		scene->AddInstance(record);
+		auto base = scene->PublishVersion();
+		auto added = MakeRecord(31ull, EMobilityType::Static, 0.25f);
+		added.m_renderFlags = 1u;
+		auto handle = scene->AddInstance(added);
+		auto streamed = scene->PublishVersion();
+		TVector<const RHISceneInstanceRecord*> additions;
+		const RHISceneInstanceRecord* resolved = nullptr;
+		Require(streamed->HasShadowChangesIntersecting(*base, frustum, true) &&
+			!streamed->RequiresShadowRedraw(*base, frustum, true, &additions) &&
+			streamed->Resolve(handle, resolved) && additions.Num() == 1u && additions[0] == resolved,
+			"only the added caster from the current immutable version must be appended");
+		additions.Clear();
+		auto moved = MakeRecord(31ull, EMobilityType::Static, 0.5f);
+		moved.m_renderFlags = 1u;
+		Require(scene->UpdateInstance(handle, moved,
+			ToMask(ESceneChangeBit::Transform) | ToMask(ESceneChangeBit::Bounds)),
+			"moving a streamed caster must succeed");
+		auto changed = scene->PublishVersion();
+		Require(changed->RequiresShadowRedraw(*streamed, frustum, true, &additions),
+			"movement must invalidate the original silhouette");
+		Require(scene->RemoveInstance(handle) &&
+			scene->PublishVersion()->RequiresShadowRedraw(*changed, frustum, true, &additions),
+			"removed casters must invalidate cached depth");
+	}
+
 	void TestLocalizedShadowVersionDiff()
 	{
 		auto scene = RHIScenePtr::Make();
@@ -1125,6 +1157,7 @@ namespace
 		view.m_cameraTransform.m_position = glm::vec4(0, 0, 0, 1);
 		RHIMotionHistory taa, blur;
 		glm::vec2 sum(0.f);
+		glm::vec2 offsets[8];
 		for (uint32_t i = 0; i < 10; ++i)
 		{
 			view.m_currentTime += view.m_deltaTime;
@@ -1153,10 +1186,29 @@ namespace
 			for (uint32_t column = 0; column < 4; ++column)
 				Require(glm::length(identity[column] - glm::mat4(1.f)[column]) < 0.0001f,
 					"depth reconstruction must use the inverse of the raster projection");
-			if (i < 8) sum += shift;
+			if (i < 8)
+			{
+				offsets[i] = shift;
+				sum += shift;
+			}
 			view.m_submissionCompletionToken->Complete(i != 7);
 		}
 		Require(glm::length(sum) < 0.0001f, "the temporal sample pattern must be centred");
+		// A moving edge should see multiple subpixel phases. Identical phases
+		// give a mean unit vector of length one, even with centred jitter.
+		for (int step = -4; step <= 4; ++step)
+		{
+			glm::vec2 real(0.f), imaginary(0.f);
+			for (int i = 0; i < 8; ++i)
+			{
+				const auto angle = glm::radians(360.f) * (offsets[i] - float(step * i) / 8.f);
+				real += glm::cos(angle);
+				imaginary += glm::sin(angle);
+			}
+			const auto coherence = glm::sqrt(real * real + imaginary * imaginary) / 8.f;
+			Require(glm::all(glm::lessThan(coherence, glm::vec2(0.65f))),
+				"temporal samples must not phase-lock to a moving horizontal or vertical edge");
+		}
 		view.m_submissionCompletionToken = RHISubmissionCompletionTokenPtr::Make();
 		view.m_currentTime += view.m_deltaTime;
 		blur.Prepare(view, extent);
@@ -1320,6 +1372,7 @@ int main()
 		TestRangePhysicalReuse();
 		TestSubmissionSemaphoreRetention();
 		TestImmutableMaterialBindingVersions();
+		TestShadowCasterAppend();
 		TestLocalizedShadowVersionDiff();
 		TestReflectionProbeAssignmentPublication();
 		TestSubmissionCompletionToken();

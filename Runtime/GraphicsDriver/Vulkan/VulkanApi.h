@@ -164,7 +164,7 @@ namespace Sailor::GraphicsDriver::Vulkan
 		SAILOR_API static VkExtent2D ChooseSwapExtent(const VkSurfaceCapabilitiesKHR& capabilities, uint32_t width, uint32_t height);
 
 		SAILOR_API static VkPhysicalDevice PickPhysicalDevice(VulkanSurfacePtr surface);
-		SAILOR_API static TVector<const char*> GetRequiredDeviceExtensions(uint32_t apiVersion)
+		SAILOR_API static TVector<const char*> GetRequiredDeviceExtensions(uint32_t apiVersion, [[maybe_unused]] bool bEditor)
 		{
 			TVector<const char*> extensions =
 			{
@@ -181,8 +181,11 @@ namespace Sailor::GraphicsDriver::Vulkan
 #endif
 
 #if defined(_WIN32)
-			extensions.Add(VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME);
-			extensions.Add(VK_KHR_WIN32_KEYED_MUTEX_EXTENSION_NAME);
+			if (bEditor)
+			{
+				extensions.Add(VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME);
+				extensions.Add(VK_KHR_WIN32_KEYED_MUTEX_EXTENSION_NAME);
+			}
 #endif
 
 #if defined(__APPLE__)

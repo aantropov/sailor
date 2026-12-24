@@ -413,10 +413,20 @@ namespace
 			overlay.m_shadowBaseColor = baseColor;
 			overlay.m_shadowBaseDepth = cachedDepth;
 			overlay.m_shadowBasePayload = basePayload;
+			overlay.m_renderArea = glm::ivec4(2, 3, 4, 3);
 			Prepare(*node, state.m_graph, snapshot);
 			if (auto error = Record(*node, state.m_graph, snapshot, 1u, { true }, readback); !error.empty())
 			{
 				return "dynamic cascade overlay: " + error;
+			}
+			for (size_t i = 0; i < staticPixels.size(); ++i)
+			{
+				const auto x = i % 8u;
+				const auto y = i / 8u;
+				if ((x < 2u || x >= 6u || y < 3u || y >= 6u) && pixels[i] != staticPixels[i])
+				{
+					return "dynamic cascade modified static samples outside the receiver region";
+				}
 			}
 			if (z > 0.0f && pixels[36] <= staticPixels[36])
 			{

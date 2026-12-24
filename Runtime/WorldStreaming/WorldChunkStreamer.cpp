@@ -522,7 +522,30 @@ namespace Sailor::WorldStreaming
 					state.m_order.Add({ distance, i, wanted });
 				}
 			}
-			state.m_order.Sort([](const auto& a, const auto& b) { return a.distance < b.distance; });
+			// Serve nearby gameplay first, then replace expensive residents before filling distant gaps.
+			const auto priority = [&state](const State::Transition& entry)
+			{
+				if (entry.wanted == EChunkDetail::Full)
+				{
+					return 0;
+				}
+				const auto resident = state.m_instances[entry.index].m_resident;
+				if (resident == EChunkDetail::Full)
+				{
+					return 1;
+				}
+				if (resident == EChunkDetail::Proxy && entry.wanted == EChunkDetail::ProxyFar)
+				{
+					return 2;
+				}
+				return 3;
+			};
+			state.m_order.Sort([&](const auto& a, const auto& b)
+			{
+				const int left = priority(a);
+				const int right = priority(b);
+				return left == right ? a.distance < b.distance : left < right;
+			});
 		}
 		uint32_t published = 0;
 		// Keep only unfinished transitions while the observer stays in place.
@@ -549,7 +572,7 @@ namespace Sailor::WorldStreaming
 		});
 
 		// Publishing or retiring an old request can free a slot anywhere in the
-		// queue. Assign those slots from the nearest unfinished chunk again.
+		// queue. Reuse those slots in the same priority order.
 		for (const auto& [distance, i, wanted] : state.m_order)
 		{
 			if (state.m_totals.m_pendingChunks >= state.m_manifest.m_maxConcurrentLoads)

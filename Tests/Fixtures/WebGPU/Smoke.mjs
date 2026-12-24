@@ -513,7 +513,7 @@ function publishAnimated(scene) {
     const web = parse(files["Web.renderer"].text);
     assert.ok(web.frame.find(p => p.name === "Sky").string.some(o => String(o.SunShafts) === "false"));
     const effects = web.frame.filter(p => p.name === "PostProcess").map(p => p.tag);
-    assert.deepEqual(effects, ["HBAO", "HBAOVertical", "HBAOHorizontal", "SSLR", "SSLRReconstruct", "SSLRComposite", "Tonemapping"]);
+    assert.deepEqual(effects, ["HBAO", "HBAOBlurHorizontal", "HBAOBlurVertical", "HBAOUpsample", "SSLR", "SSLRReconstruct", "SSLRComposite", "Tonemapping"]);
     assert.equal(web.frame.some(p => ["TAA", "MotionBlur", "EyeAdaptation", "Bloom", "AtmosphericFog"].includes(p.name)), false);
     const character = assets[model.toLowerCase()];
     assert.equal(character.parts, undefined);
@@ -753,7 +753,7 @@ function observeGpu(channel) {
         // The temporary Web graph owns its fullscreen quad, even while the upload is pending.
         let quad;
         observe(GPURenderPassEncoder, "setVertexBuffer", (pass, _, slot, buffer) => {
-            if (pass.label.endsWith("/HBAO.shader")) quad ??= buffer;
+            if (window.trackWebQuad && pass.label.endsWith("/HBAO.shader")) quad ??= buffer;
         });
         observe(GPUBuffer, "destroy", buffer => {
             if (buffer === quad) window.quadReleased = true;
@@ -1277,7 +1277,7 @@ async function verify(browser, directory, channel, expectedSizes) {
             });
             const high = await profile();
             assert.equal(await page.evaluate(() => window.pipelines.has("ContactShadows.shader") &&
-                window.pipelines.has("DepthAwareHBAO.shader UPSAMPLE")), true);
+                window.pipelines.has("HBAO.shader UPSAMPLE")), true);
             assert.equal(await depthHasGeometry(), true, "MSAA scene depth was lost before linearization");
             await page.waitForFunction(() => window.taaSamples.size === 2);
             assert.deepEqual(await page.evaluate(() => [...window.taaSamples].sort()), ["TAA Color A", "TAA Color B"]);
@@ -1291,9 +1291,12 @@ async function verify(browser, directory, channel, expectedSizes) {
             assert.deepEqual(await profile(), [1, 1, high[2] / 2, high[3] / 2]);
             assert.equal(await depthHasGeometry(), true, "Single-sample depth was lost before linearization");
             assert.equal(await page.evaluate(() => window.projectionOffset.every(v => v === 0)), true);
-            await page.evaluate(() => window.pipelines.clear());
+            await page.evaluate(() => {
+                window.trackWebQuad = true;
+                window.pipelines.clear();
+            });
             await page.waitForFunction(() => window.pipelines.has("SSLR.shader COMPOSITE"));
-            assert.equal(await page.evaluate(() => window.pipelines.has("HBAO.shader") &&
+            assert.equal(await page.evaluate(() => window.pipelines.has("HBAO.shader UPSAMPLE") &&
                 !window.pipelines.has("TAA.shader") && !window.pipelines.has("SunShafts.shader") && window.shadowSlots.every(s => s === 0x7fffffff)), true);
             await page.evaluate(() => window.pipelines.clear());
             await page.keyboard.down("t");

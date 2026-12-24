@@ -155,6 +155,10 @@ namespace Sailor::RHI
 		SAILOR_SHARED_API bool HasShadowChangesIntersecting(
 			const RHISceneVersion& previousVersion,
 			const Math::Frustum& shadowFrustum, bool bCachedCastersOnly = false) const;
+		// On false, additions are the only casters to rasterize. Discard them on true.
+		SAILOR_SHARED_API bool RequiresShadowRedraw(
+			const RHISceneVersion& previousVersion, const Math::Frustum& shadowFrustum,
+			bool bCachedCastersOnly, TVector<const RHISceneInstanceRecord*>* additions) const;
 
 		uint64_t m_sceneRevision = 0ull;
 		uint64_t m_sceneIdentity = 0ull;

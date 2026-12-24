@@ -4,6 +4,7 @@
 #include "Components/LandscapeComponent.h"
 #include "Components/MeshRendererComponent.h"
 #include "ECS/LightingECS.h"
+#include "FrameGraph/ShadowPrepassNode.h"
 #include "RHI/SceneView.h"
 #include "RHI/Material.h"
 #include "RHI/VertexDescription.h"
@@ -829,10 +830,10 @@ namespace
 			"a spot light must render one perspective shadow map");
 		Require(LightingECS::GetLocalShadowMapCount(ELightType::Directional) == 0u,
 			"local shadow allocation must not replace directional CSM");
-		Require(LightingECS::GetLocalShadowResolution(ELightShadowQuality::VeryLow) == 256u &&
-			LightingECS::GetLocalShadowResolution(ELightShadowQuality::Low) == 512u &&
-			LightingECS::GetLocalShadowResolution(ELightShadowQuality::Medium) == 1024u &&
-			LightingECS::GetLocalShadowResolution(ELightShadowQuality::High) == 2048u,
+		Require(LightingECS::GetLocalShadowResolution(ELightShadowQuality::VeryLow) == 128u &&
+			LightingECS::GetLocalShadowResolution(ELightShadowQuality::Low) == 256u &&
+			LightingECS::GetLocalShadowResolution(ELightShadowQuality::Medium) == 512u &&
+			LightingECS::GetLocalShadowResolution(ELightShadowQuality::High) == 1024u,
 			"local shadow quality must map to the documented power-of-two resolutions");
 		Require(LightingECS::LocalShadowMinResolution == 64u,
 			"distant local lights must be allowed to fall back to 64x64 shadow tiles");
@@ -877,6 +878,33 @@ namespace
 		resource.m_proxy.m_instancedGroups.Emplace();
 		Require(!snapshot.HasMatchingShadowLods(casters, cameraMatrix, cameraMatrix, glm::vec3(4.0f, 0.0f, 0.0f)),
 			"per-instance LOD decisions require the exact camera");
+	}
+
+	void TestNearCascadeProjectionHysteresis()
+	{
+		const glm::mat4 light(1.0f);
+		TVector<glm::mat4> matrices;
+		TVector<Math::Frustum> receivers;
+		const auto project = [&](float x, const glm::mat4& retained)
+		{
+			glm::mat4 camera(1.0f);
+			camera[3].x = x;
+			ShadowPrepassNode::CalculateLightProjectionForCascades(light, camera,
+				1.0f, 60.0f, 0.1f, 500.0f, matrices, receivers, {}, std::span(&retained, 1u));
+			return matrices[0];
+		};
+		glm::mat4 anchor = project(0.0f, glm::mat4(0.0f));
+		anchor[0] *= 0.8f;
+		anchor[1] *= 0.8f;
+		const float radius = 1.0f / anchor[0][0];
+		Require(project(radius * 0.05f, anchor) == anchor,
+			"small camera movements must retain the near cascade while the receiver fits");
+		Require(project(radius * 3.0f, anchor) != anchor,
+			"leaving a retained cascade must recenter the shadow projection");
+		auto clipped = anchor;
+		clipped[3][2] += 0.5f;
+		Require(project(0.0f, clipped) != clipped,
+			"an insufficient caster depth range must invalidate the retained projection");
 	}
 
 	void TestCsmSnapshotInvalidatesWhenCascadeProjectionMoves()
@@ -1131,6 +1159,14 @@ namespace
 			"the neighboring animation should be reallocated after the replacement");
 		Require(replacementOffset == 0 && survivorOffset == 100,
 			"replacement relayout should keep neighboring bone ranges disjoint");
+
+		nextOffset = 0;
+		for (uint32_t actor = 0; actor < 5000; ++actor)
+		{
+			Require(AnimationECS::TryAllocateBoneRange(55, nextOffset, allocatedOffset) &&
+				allocatedOffset == actor * 55,
+				"crowd skeletons should retain distinct offsets beyond the 16-bit boundary");
+		}
 
 		nextOffset = 0;
 		Require(AnimationECS::TryAllocateBoneRange(AnimationECS::BonesMaxNum, nextOffset, allocatedOffset),
@@ -1545,6 +1581,7 @@ int main()
 		{ "MeshLodChangesPublishWithoutTransformEdits", TestMeshLodChangesPublishWithoutTransformEdits },
 		{ "LocalLightShadowContract", TestLocalLightShadowContract },
 		{ "CsmCacheReusesUnchangedShadowLods", TestCsmCacheReusesUnchangedShadowLods },
+		{ "NearCascadeProjectionHysteresis", TestNearCascadeProjectionHysteresis },
 		{ "CsmSnapshotInvalidatesWhenCascadeProjectionMoves", TestCsmSnapshotInvalidatesWhenCascadeProjectionMoves },
 		{ "CsmShadowTargetFormatTracksShadowMode", TestCsmShadowTargetFormatTracksShadowMode },
 		{ "AnimationGpuBoneLayoutContract", TestAnimationGpuBoneLayoutContract },

@@ -96,9 +96,11 @@ void RHIMotionHistory::Prepare(RHISceneViewSnapshot& snapshot, glm::ivec2 extent
 	if (jitterScale > 0.0f && snapshot.m_deltaTime > 0.0f)
 	{
 		// Eight centred subpixel samples. Only the raster projection moves.
+		// Spread the phases on both axes so a slow pan does not cancel the
+		// jitter (a regular 3/8-pixel vertical step used to lock onto rails).
 		// Visibility, LOD selection and shadow fitting keep the camera's stable matrix.
 		static constexpr glm::vec2 pattern[] = {
-			{ 1, -3 }, { -3, 3 }, { 5, -7 }, { -5, -1 }, { 3, 5 }, { -1, -5 }, { 7, 1 }, { -7, 7 }
+			{ -7, -5 }, { -3, 7 }, { 5, -1 }, { 1, 3 }, { -5, -7 }, { 7, -3 }, { -1, 5 }, { 3, 1 }
 		};
 		const auto sample = pattern[current->m_sampleIndex % std::size(pattern)] / glm::vec2(16, 18);
 		const auto offset = sample * jitterScale * glm::vec2(2, -2) / glm::vec2(extent);

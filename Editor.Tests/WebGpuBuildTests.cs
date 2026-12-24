@@ -435,12 +435,19 @@ public sealed class WebGpuBuildTests : IDisposable
         var passes = frame.Where(pass => pass["name"].ToString() == "PostProcess").ToArray();
         Assert.Equal("Nearest", GraphTexture("g_noiseSampler")["metadata"]["filtration"].ToString());
         Assert.Equal("false", GraphTexture("g_lensDirtSampler")["metadata"]["bShouldGenerateMips"].ToString());
-        Assert.Equal("1.5", Parameter(passes[0], "float", "data.occlusionRadius").ToString());
-        Assert.Equal("5", Parameter(passes[1], "float", "data.radius").ToString());
-        Assert.Equal("g_AO", Parameter(passes[2], "renderTargets", "color").ToString());
+        var sourceFrame = ((YamlSequenceNode)ReadDocument(Path.Combine(engine, "DefaultRenderer.renderer"))["frame"]).Children;
+        var sourcePasses = sourceFrame.Where(pass => pass["name"].ToString() == "PostProcess").ToArray();
+        Assert.Equal(Parameter(sourcePasses[0], "float", "data.occlusionRadius").ToString(),
+            Parameter(passes[0], "float", "data.occlusionRadius").ToString());
+        Assert.Equal(new[] { "BLUR_HORIZONTAL", "BLUR_VERTICAL", "UPSAMPLE" },
+            passes.Skip(1).Take(3).Select(p => Parameter(p, "string", "defines").ToString()));
+        Assert.Equal("g_AO", Parameter(passes[3], "renderTargets", "color").ToString());
         var bloom = frame.Single(pass => pass["name"].ToString() == "Bloom");
-        Assert.Equal("0.35", Parameter(bloom, "vec4", "bloomIntensity")[0].ToString());
-        Assert.Equal("AGX", Parameter(passes[^1], "string", "defines").ToString());
+        var sourceBloom = sourceFrame.Single(pass => pass["name"].ToString() == "Bloom");
+        Assert.Equal(Parameter(sourceBloom, "vec4", "bloomIntensity")[0].ToString(),
+            Parameter(bloom, "vec4", "bloomIntensity")[0].ToString());
+        Assert.Equal(Parameter(sourcePasses[^1], "string", "defines").ToString(),
+            Parameter(passes[^1], "string", "defines").ToString());
         var mesh = Assert.Single(AssetsOfType("model"));
         using var document = WorldChunkGeometry.OpenGltf(Path.Combine(Output, mesh["file"].ToString()), out _);
         var primitive = document.RootElement.GetProperty("meshes")[0].GetProperty("primitives")[0];
@@ -808,6 +815,7 @@ public sealed class WebGpuBuildTests : IDisposable
         File.WriteAllBytes(Path.Combine(root, "SailorWeb.wasm"), [0, 97, 115, 109]);
         File.WriteAllText(Path.Combine(root, "Assets.mjs"), "");
         File.WriteAllText(Path.Combine(root, "Cache.mjs"), "");
+        File.WriteAllText(Path.Combine(root, "Controls.mjs"), "export function setup() { return {}; }");
         File.WriteAllText(Path.Combine(root, "hashes.json"), "{}");
         const string mesh = "cfccff90a045470799a34ad2fd8b0c87.glb";
         const string cell = "cfccff90a045470799a34ad2fd8b0c87.world";
@@ -823,6 +831,7 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.Equal("game", await client.GetStringAsync($"http://localhost:{preview.Address.Port}/"));
         Assert.Equal("{}", await client.GetStringAsync("hashes.json"));
         Assert.Equal("", await client.GetStringAsync("Cache.mjs"));
+        Assert.Equal("export function setup() { return {}; }", await client.GetStringAsync("Controls.mjs"));
         using (var concurrent = new WebGpuPreview(root))
         {
             Assert.NotEqual(preview.Address, concurrent.Address);

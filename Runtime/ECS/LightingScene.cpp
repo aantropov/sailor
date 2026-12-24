@@ -17,6 +17,27 @@
 using namespace Sailor;
 using namespace Sailor::Tasks;
 
+namespace
+{
+	// A spot may illuminate the viewport even when its emitter is behind the camera.
+	// Test the support of its radius-limited cone against each inward clip plane.
+	bool OutsideSpotVolume(const glm::vec4& plane, const glm::vec3& origin,
+		const glm::vec3& axis, float radius, float cosine, float sine)
+	{
+		const glm::vec3 normal(plane);
+		const float distance = glm::dot(normal, origin) + plane.w;
+		if (distance >= 0.f)
+		{
+			return false;
+		}
+		const float length = glm::length(normal);
+		const float axial = glm::dot(normal, axis);
+		const float support = axial >= length * cosine ? length :
+			glm::max(0.f, axial * cosine + glm::length(normal - axial * axis) * sine);
+		return distance + radius * support < -0.02f * length;
+	}
+}
+
 void LightingECS::FillLightingData(RHI::RHISceneViewPtr& sceneView, uint32_t shadowSlot)
 {
 	SAILOR_PROFILE_FUNCTION();
@@ -105,6 +126,36 @@ void LightingECS::FillLightingData(RHI::RHISceneViewPtr& sceneView, uint32_t sha
 			m_shadows.m_directionalLightsScratch,
 			m_shadows.m_pointLightsScratch,
 			m_shadows.m_spotLightsScratch);
+
+		if (!m_shadows.m_spotLightsScratch.IsEmpty())
+		{
+			// Refine the sphere broad phase before allocating tiles or tracing casters.
+			const auto rows = glm::transpose(camera.GetProjectionMatrix() *
+				glm::inverse(sceneView->m_cameraTransforms[i].Matrix()));
+			m_shadows.m_spotLightsScratch.RemoveAll([&](const auto& proxy)
+			{
+				const auto& light = m_components[proxy.m_index];
+				const float angle = glm::radians(glm::abs(light.m_cutOff.y));
+				if (!light.m_owner || angle >= glm::radians(90.f))
+				{
+					return false;
+				}
+				const auto& transform = static_cast<GameObject*>(light.m_owner.GetRawPtr())->GetTransformComponent();
+				const glm::vec3 origin = transform.GetWorldPosition();
+				const glm::vec3 axis = glm::normalize(transform.GetForwardVector());
+				const float cosine = glm::cos(angle);
+				const float sine = glm::sin(angle);
+				for (const auto& plane : { rows[3] + rows[0], rows[3] - rows[0],
+					rows[3] + rows[1], rows[3] - rows[1], rows[2], rows[3] - rows[2] })
+				{
+					if (OutsideSpotVolume(plane, origin, axis, light.m_radius, cosine, sine))
+					{
+						return true;
+					}
+				}
+				return false;
+			});
+		}
 
 		// Capture views are processed first, but the normal camera's cache slot
 		// must stay put when cameras for reflection probes come and go.

@@ -9,4 +9,10 @@ namespace Sailor::RHI::RenderQueue
 	inline constexpr size_t Masked = static_cast<size_t>(HashString("Masked"));
 	inline constexpr size_t Transparent = static_cast<size_t>(HashString("Transparent"));
 	inline constexpr size_t OpaqueAndMasked = static_cast<size_t>(HashString("OpaqueAndMasked"));
+
+	inline constexpr bool Matches(size_t queue, size_t materialTag)
+	{
+		return queue == OpaqueAndMasked ?
+			(materialTag == Opaque || materialTag == Masked) : materialTag == queue;
+	}
 }

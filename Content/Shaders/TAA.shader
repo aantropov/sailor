@@ -39,16 +39,17 @@ glslFragment: |
     return vec3(v.x + v.y - v.z, v.x + v.z, v.x - v.y - v.z);
   }
 
-  // Five bilinear taps approximate a Catmull-Rom reconstruction without
+  // Five bilinear taps approximate a cubic reconstruction without
   // repeatedly low-pass filtering fine edges during subpixel camera motion.
-  vec3 SampleHistory(vec2 uv, vec2 size)
+  vec3 SampleHistory(vec2 uv, vec2 size, float moving)
   {
     vec2 p = uv * size - 0.5;
     vec2 f = fract(p);
-    vec2 a = -0.5 * f * (1.0 - f) * (1.0 - f);
-    vec2 d = -0.5 * (1.0 - f) * f * f;
+    float slope = mix(0.72, 0.5, moving);
+    vec2 a = -slope * f * (1.0 - f) * (1.0 - f);
+    vec2 d = -slope * (1.0 - f) * f * f;
     vec2 mid = 1.0 - a - d;
-    vec2 c = f * (0.5 + f * (2.0 - 1.5 * f));
+    vec2 c = f * (slope + f * ((3.0 - 2.0 * slope) + (slope - 2.0) * f));
     vec2 base = floor(p) + 0.5;
     vec2 centre = (base + c / mid) / size;
     vec2 left = (base - 1.0) / size;
@@ -68,7 +69,6 @@ glslFragment: |
     vec2 shift = ProjectionOffset(frame.projection) * vec2(0.5, -0.5) * vec2(frame.viewportSize);
     shift = clamp(shift, vec2(-0.5), vec2(0.5));
     vec3 filtered = vec3(0.0);
-    float total = 0.0;
     for(int y = -1; y <= 1; ++y)
     {
       for(int x = -1; x <= 1; ++x)
@@ -76,10 +76,9 @@ glslFragment: |
         ivec2 p = clamp(pixel + ivec2(x, y), ivec2(0), frame.viewportSize - 1);
         vec3 tap = ToYCoCg(texelFetch(colorSampler, p, 0).rgb);
         vec2 d = vec2(x, y) - shift;
-        float k = max(0.0, 1.0 - dot(d, d) * 0.8);
-        float w = k * k;
+        vec2 k = max(vec2(0.0), 1.0 - abs(d));
+        float w = k.x * k.y;
         filtered += tap * w;
-        total += w;
         low = min(low, tap);
         high = max(high, tap);
         mean += tap;
@@ -88,7 +87,10 @@ glslFragment: |
     }
     mean *= 1.0 / 9.0;
     vec3 sigma = sqrt(max(moment * (1.0 / 9.0) - mean * mean, vec3(0)));
-    current = mix(current, filtered / total, moving * 0.6);
+    // Reconstruct high-contrast subpixel coverage even with a stationary camera.
+    float contrast = (high.x - low.x) / max(high.x, 0.001);
+    float edge = smoothstep(0.35, 0.88, contrast);
+    current = mix(current, filtered, mix(0.96 * edge, 0.6, moving));
     // Limit contrast recovery so bright windows cannot create a dark outline.
     float detail = clamp(current.x - mean.x, -0.33 * current.x, 0.33 * current.x);
     current *= 1.0 + (0.22 + 0.21 * moving) * (detail / max(current.x, 0.001));
@@ -116,43 +118,103 @@ glslFragment: |
     vec2 size = vec2(frame.viewportSize);
     vec2 uv = (vec2(pixel) + 0.5) / size;
     float depth = texelFetch(depthSampler, pixel, 0).x;
+    // Static geometry at different depths has different motion under translation.
+    // Keep the foreground velocity across a subpixel wire, even on jitter phases
+    // where the centre sample sees only the surface behind it.
+    vec3 translation = frame.cameraPosition.xyz - previousFrame.cameraPosition.xyz;
+    float travel = length(translation) * abs(frame.projection[1].y) * size.y * 0.5;
+    ivec2 owner = pixel;
+    float backdrop = depth;
+    // Bound the displacement to the reconstruction footprint. Skip sky,
+    // pure rotation and fast foreground motion.
+    const float reach = 1.5;
+    if(travel > 0.01 && travel < reach * depth && depth < frame.cameraZNearZFar.y * 0.999)
+    {
+      // A centred cross keeps ownership independent of the jitter phase.
+      for(int i = 0; i < 4; ++i)
+      {
+        int stepSign = i < 2 ? -1 : 1;
+        ivec2 stepDir = (i & 1) == 0 ? ivec2(stepSign, 0) : ivec2(0, stepSign);
+        ivec2 tap = clamp(pixel + stepDir, ivec2(0), frame.viewportSize - 1);
+        float z = texelFetch(depthSampler, tap, 0).x;
+        backdrop = max(backdrop, z);
+        if(z < depth * 0.975 && z * reach > travel)
+        {
+          owner = tap;
+          depth = z;
+        }
+      }
+    }
     bool sky = !(depth > 0.0 && depth < frame.cameraZNearZFar.y * 0.999);
     // Reproject the sky as a direction, discarding camera translation at infinity.
     vec2 ndc = FramebufferUvToSceneProjectionUv(uv) * 2.0 - 1.0;
     vec3 ray = (frame.invProjection * vec4(ndc, 1.0, 1.0)).xyz;
     float invZ = sky ? 0.0 : 1.0 / depth;
     vec3 worldRay = transpose(mat3(frame.view)) * (ray / -ray.z);
-    vec3 offset = (frame.cameraPosition.xyz - previousFrame.cameraPosition.xyz) * invZ;
+    vec3 offset = translation * invZ;
     vec3 priorRay = mat3(previousFrame.view) * (worldRay + offset);
     vec4 oldClip = previousFrame.projection * vec4(priorRay, invZ);
     if(oldClip.w <= 0.00001) return;
 
-    vec4 motion = texelFetch(motionSampler, pixel, 0);
+    vec4 motion = texelFetch(motionSampler, owner, 0);
     vec2 camera = (ndc - oldClip.xy / oldClip.w) * vec2(0.5, -0.5);
     vec2 rasterVelocity = motion.xy + camera * (1.0 - clamp(motion.a, 0.0, 1.0));
     vec2 velocity = RemoveProjectionJitter(rasterVelocity);
     float speed = length(velocity * size);
-    float moving = smoothstep(0.05, 0.5, speed);
+    // Panning moves every depth layer together. Preserve coverage across
+    // jitter phases while parallax and independently moving objects still
+    // shorten the history on silhouettes.
+    float relativeSpeed = length((rasterVelocity - camera) * size);
+    float parallax = travel * invZ;
+    float penalty = mix(0.26, 0.45, smoothstep(0.7, reach, parallax));
+    float separation = max(relativeSpeed, parallax * penalty);
+    float moving = max(smoothstep(0.10, 1.8, speed), smoothstep(0.05, 0.5, separation));
+    // On camera-driven silhouettes, resolve coverage over several jitter phases.
+    float coverage = sky ? 0.0 : smoothstep(0.04, 0.18, (backdrop - depth) * invZ)
+        * (1.0 - smoothstep(0.03, 0.24, relativeSpeed))
+        * (1.0 - smoothstep(0.76, reach, max(speed, parallax)));
+    moving *= 1.0 - 0.83 * coverage;
     vec2 priorUV = uv - velocity;
     if(any(isnan(priorUV)) || any(lessThan(priorUV, vec2(0))) || any(greaterThanEqual(priorUV, vec2(1)))) return;
 
     // Depth is a raster sample. Only colour has already been resolved at the pixel centre.
     float predicted = sky ? 0.0 : depth * oldClip.w;
-    vec2 raster = (uv - rasterVelocity) * size;
+    // Validate the depth at the selected tap, but resolve colour at the centre.
+    vec2 raster = vec2(owner) + 0.5 - rasterVelocity * size;
     if(!DepthMatches(ivec2(raster), predicted, sky))
     {
       // At slowly moving silhouettes a sample can cross an edge between jitter phases.
       ivec2 p = ivec2(floor(raster - 0.5));
-      if(speed > 2.0 || !(DepthMatches(p, predicted, sky) || DepthMatches(p + ivec2(1, 0), predicted, sky) ||
-        DepthMatches(p + ivec2(0, 1), predicted, sky) || DepthMatches(p + ivec2(1), predicted, sky))) return;
+      if(speed > 2.0) return;
+      bool valid = DepthMatches(p, predicted, sky) || DepthMatches(p + ivec2(1, 0), predicted, sky) ||
+        DepthMatches(p + ivec2(0, 1), predicted, sky) || DepthMatches(p + ivec2(1), predicted, sky);
+      if(!valid)
+      {
+        // A subpixel bar can miss the entire prior footprint. Keep history only
+        // when the prior surface is still present immediately beside this sample.
+        if(speed > 1.25 || separation > 0.25) return;
+        float oldZ = texelFetch(historyDepthSampler, clamp(ivec2(raster), ivec2(0), frame.viewportSize - 1), 0).x;
+        float tolerance = max(0.075, abs(oldZ) * 0.025);
+        bool adjacent = false;
+        for(int i = 0; i < 4; ++i)
+        {
+          int signum = i < 2 ? -1 : 1;
+          ivec2 stepDir = (i & 1) == 0 ? ivec2(signum,0) : ivec2(0,signum);
+          ivec2 tap = clamp(pixel + stepDir, ivec2(0), frame.viewportSize - 1);
+          adjacent = adjacent || abs(texelFetch(depthSampler, tap, 0).x - oldZ) <= tolerance;
+        }
+        if(!adjacent) return;
+      }
     }
 
-    vec3 previous = speed < 0.01 ? texelFetch(historySampler, pixel, 0).rgb : SampleHistory(priorUV, size);
+    vec3 previous = speed < 0.01 ? texelFetch(historySampler, pixel, 0).rgb : SampleHistory(priorUV, size, moving);
     vec3 current = ToYCoCg(source.rgb);
     vec3 clipped = ClipHistory(pixel, ToYCoCg(previous), current, moving);
     float change = abs(current.x - clipped.x) / max(max(current.x, clipped.x), 0.001);
-    float weight = mix(sqrt(max(data.historyWeight, 0.0)), data.historyWeight * 0.75, moving);
+    float stableWeight = sqrt(max(data.historyWeight, 0.0));
+    float weight = mix(stableWeight, data.historyWeight * 0.75, moving);
     // A new history contains too few samples for full feedback.
+    weight = mix(weight, stableWeight, coverage);
     weight = min(weight, data.historyFrames / (data.historyFrames + 1.0));
     weight *= 1.0 - 0.52 * moving * smoothstep(0.33, 0.95, change);
     outColor = vec4(max(ToRGB(mix(current, clipped, clamp(weight, 0.0, 0.98))), vec3(0.0)), source.a);

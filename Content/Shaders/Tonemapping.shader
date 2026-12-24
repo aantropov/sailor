@@ -6,6 +6,7 @@ includes:
 defines:
 - ACES
 - AGX
+- PHOTOGRAPHIC
 - ENVIRONMENT_EXPOSURE
 - UNCHARTED2
 - LUMINANCE
@@ -56,9 +57,13 @@ glslFragment: |
   
   layout(set=1, binding=0) uniform PostProcessDataUBO
   {
-    vec4 whitePoint;
+    vec4 whitePoint; // RGB scene white. W optionally sets the photographic knee in linear display space.
     vec4 exposureCompensation;
   #ifdef FILM
+  #ifdef PHOTOGRAPHIC
+    vec4 localExposure; // Shadow lift, highlight hold, maximum lift in EV, white balance strength.
+    vec4 farLens; // Start and end in metres, maximum radius at 1080p, relative depth tolerance.
+  #endif
     vec4 filmGrade; // Contrast, saturation, split tone strength, vignette.
     vec4 filmGrain; // Grain amplitude in display code values.
   #ifdef FILM_LENS_DIRT
@@ -68,9 +73,10 @@ glslFragment: |
   } data;
   
   layout(set=1, binding=1) uniform sampler2D colorSampler;
-  #ifdef ENVIRONMENT_EXPOSURE
+  #if defined(ENVIRONMENT_EXPOSURE) || defined(PHOTOGRAPHIC)
   layout(set=2, binding=3) uniform samplerCube g_irradianceCubemap;
-  #else
+  #endif
+  #ifndef ENVIRONMENT_EXPOSURE
   layout(set=1, binding=2) uniform sampler2D averageLuminanceSampler;
   #endif
   #if defined(FILM) && defined(FILM_NEAR_DOF)
@@ -96,6 +102,44 @@ glslFragment: |
   layout(location=0) in vec2 fragTexcoord;
   layout(location=0) out vec4 outColor;
   
+  #if defined(PHOTOGRAPHIC) && defined(FILM)
+  layout(set=1, binding=5) uniform sampler2D depthSampler;
+
+  vec3 FarField(vec2 uv, vec3 center)
+  {
+      float depth = textureLod(depthSampler, uv, 0.0).r;
+      vec2 size = vec2(textureSize(colorSampler, 0));
+      float radius = data.farLens.z * size.y / 1080.0 *
+          smoothstep(data.farLens.x, max(data.farLens.x + 1.0, data.farLens.y), depth);
+      if (radius < 0.1) return center;
+
+      vec3 sum = center * 2.0;
+      float weight = 2.0;
+      float range = max(depth * data.farLens.w, 1.0);
+      for (int i = 0; i < 4; ++i)
+      {
+          vec2 offset = vec2((i & 1) == 0 ? -1.0 : 1.0, (i & 2) == 0 ? -1.0 : 1.0);
+          vec2 tap = clamp(uv + offset * (radius * 0.7071) / size, 0.5 / size, 1.0 - 0.5 / size);
+          float z = textureLod(depthSampler, tap, 0.0).r;
+          float w = 1.0 - smoothstep(range * 0.25, range, abs(z - depth));
+          sum += textureLod(colorSampler, tap, 0.0).rgb * w;
+          weight += w;
+      }
+      return sum / weight;
+  }
+
+  vec3 AdaptColour(vec3 color, vec2 uv)
+  {
+      int level = min(6, textureQueryLevels(colorSampler) - 1);
+      float localEV = level > 0 ? textureLod(colorSampler, uv, float(level)).a : 0.0;
+      float correction = clamp(-localEV * (localEV < 0.0 ? data.localExposure.x : data.localExposure.y),
+                               -1.6, max(0.0, data.localExposure.z));
+      vec3 sky = max(textureLod(g_irradianceCubemap, vec3(0, 1, 0), 0.0).rgb, vec3(0.0001));
+      vec3 balance = pow(clamp(vec3(sky.g) / sky, vec3(0.65), vec3(1.55)), vec3(data.localExposure.w));
+      return color * balance * exp2(correction);
+  }
+  #endif
+
   #ifdef ACES
   //
   // This code is modified from 'Baking Lab' by MJP and David Neubelt (licensed under the MIT license):
@@ -215,6 +259,38 @@ glslFragment: |
   }
   #endif
 
+  #if defined(PHOTOGRAPHIC) && defined(FILM)
+  // Smooth toe and a rational shoulder with an explicit scene-linear white point.
+  vec3 PrintCurve(vec3 x)
+  {
+      vec3 white = max(data.whitePoint.rgb, vec3(1.0));
+      vec3 v = x * (x + 0.006) / (x + 0.018);
+      vec3 mapped = v * (1.0 + v / (white * white)) / (1.0 + v);
+      float knee = data.whitePoint.w;
+      if (knee > 0.0 && knee < 1.0)
+      {
+          // Unit slope at the join. Keep texture above scene white on illuminated surfaces.
+          float range = 1.0 - knee;
+          vec3 over = max(mapped - knee, vec3(0.0));
+          mapped = min(mapped, vec3(knee)) + range * (over / (range + over));
+      }
+      return mapped;
+  }
+
+  vec3 Photographic(vec3 hdr, float dither)
+  {
+      vec3 x = clamp(AdaptColour(hdr, fragTexcoord), vec3(0.0), vec3(65504.0));
+      float peak = max(max(x.r, x.g), max(x.b, 0.00001));
+      vec3 hue = x * (PrintCurve(vec3(peak)) / peak);
+      vec3 mapped = clamp(mix(PrintCurve(x), hue, 0.55), vec3(0.0), vec3(1.0));
+      vec3 display = mix(12.92 * mapped, 1.055 * pow(mapped, vec3(1.0 / 2.4)) - 0.055,
+                         greaterThan(mapped, vec3(0.0031308)));
+      display = clamp(ApplyFilmGrade(display, fragTexcoord, gl_FragCoord.xy) + dither, 0.0, 1.0);
+      return mix(display / 12.92, pow((display + 0.055) / 1.055, vec3(2.4)),
+                 greaterThan(display, vec3(0.04045)));
+  }
+  #endif
+
   vec3 AGX_tonemap(vec3 color, float displayDither)
   {
       const float minEV = -12.47393f;
@@ -275,13 +351,16 @@ glslFragment: |
   {
       outColor = texture(colorSampler, fragTexcoord);
       vec3 hdrColor = outColor.xyz;
+  #if defined(PHOTOGRAPHIC) && defined(FILM)
+      hdrColor = FarField(fragTexcoord, hdrColor);
+  #endif
   #if defined(FILM) && defined(FILM_NEAR_DOF)
       vec4 foreground = textureLod(nearBlurSampler, fragTexcoord, 0.0f);
       hdrColor = hdrColor * (1.0f - foreground.a) + foreground.rgb;
   #endif
       hdrColor = mix(hdrColor, vec3(0.0f), isnan(hdrColor));
-      hdrColor = mix(hdrColor, vec3(0.0f), isinf(hdrColor));
-      hdrColor = min(max(hdrColor, vec3(0.0f)), vec3(65504.0f));
+      // A positive overflow in RGBA16F is a highlight, not black.
+      hdrColor = clamp(hdrColor, vec3(0.0f), vec3(65504.0f));
 
   #ifdef ENVIRONMENT_EXPOSURE
       // Use upward diffuse irradiance so passing geometry cannot change the exposure.
@@ -331,7 +410,11 @@ glslFragment: |
   #if defined(AGX) || defined(FILM)
       const float displayDither =
         (interleavedGradientNoise(gl_FragCoord.xy) - 0.5f) / 255.0f;
+  #if defined(PHOTOGRAPHIC) && defined(FILM)
+      color = Photographic(color, displayDither);
+  #else
       color = AGX_tonemap(color, displayDither);
+  #endif
   #elif defined(ACES)
       color = ACES_tonemap(color);
   #elif defined(UNCHARTED2)

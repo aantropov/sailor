@@ -598,6 +598,29 @@ float ManualPCF(
        vec2(0.19984126, 0.78641367), vec2(0.14383161, -0.14100790)
    );
 
+#ifndef SAILOR_WEBGPU
+   // All sixteen bilinear footprints fit inside the same six-texel box.
+   // Test it once. At the edge the scalar path treats outside taps as lit.
+   const vec2 center = projCoords.xy * vec2(mapSize) - 0.5;
+   if (all(greaterThanEqual(center, vec2(radius))) &&
+       all(lessThan(center, vec2(mapSize) - (radius + 1.0))))
+   {
+     const vec2 slope = receiverDepthGradient * texelSize;
+     const vec4 correction = vec4(0.0, slope.x, slope.y, slope.x + slope.y);
+     for (int i = 0; i < samples; ++i)
+     {
+       const vec2 tap = center + poissonDisk[i] * radius;
+       const vec2 base = floor(tap);
+       const vec2 w = fract(tap);
+       // Gather order is (01, 11, 10, 00). Compare before interpolation.
+       const vec4 depths = textureGather(shadowMap, (base + 1.0) * texelSize, 0).wzxy;
+       const vec4 plane = (currentDepth + dot(slope, base - center)) + correction;
+       const vec4 lit = max(vec4(equal(depths, vec4(0.0))), vec4(greaterThan(plane, depths)));
+       shadow += mix(mix(lit.x, lit.y, w.x), mix(lit.z, lit.w, w.x), w.y);
+     }
+     return shadow / float(samples);
+   }
+#endif
    for(int i = 0; i < samples; ++i)
    {
        const vec2 offset = poissonDisk[i] * radius * texelSize;
@@ -736,26 +759,24 @@ float CalculateLocalPcfShadow(
   const float receiverDepth = projCoords.z + receiverBiasScale * depthQuantization;
   if(softShadow)
   {
-    const vec2 poissonDisk[16] = vec2[](
-      vec2(-0.94201624, -0.39906216), vec2(0.94558609, -0.76890725),
-      vec2(-0.094184101, -0.92938870), vec2(0.34495938, 0.29387760),
-      vec2(-0.91588581, 0.45771432), vec2(-0.81544232, -0.87912464),
-      vec2(-0.38277543, 0.27676845), vec2(0.97484398, 0.75648379),
-      vec2(0.44323325, -0.97511554), vec2(0.53742981, -0.47373420),
-      vec2(-0.26496911, -0.41893023), vec2(0.79197514, 0.19090188),
-      vec2(-0.24188840, 0.99706507), vec2(-0.81409955, 0.91437590),
-      vec2(0.19984126, 0.78641367), vec2(0.14383161, -0.14100790));
+    // Reconstruct the visibility comparisons with a separable tent. Each
+    // axis sums to two. At a texel boundary the departing tap fades to zero.
+    const vec2 pixel = atlasUv / atlasTexelSize - 0.5f;
+    const vec2 phase = fract(pixel);
+    const vec2 origin = floor(pixel) + 0.5f;
     float lit = 0.0f;
-    for(int sampleIndex = 0; sampleIndex < 16; ++sampleIndex)
+    for(int y = -1; y <= 2; ++y)
     {
-      const vec2 sampleUv = clamp(
-        atlasUv + poissonDisk[sampleIndex] * 2.0f * atlasTexelSize,
-        tileMin,
-        tileMax);
-      lit += SampleLocalShadowReceiverPlane(shadowMap, sampleUv, receiverUv,
-        receiverDepth, receiverDepthGradient);
+      for(int x = -1; x <= 2; ++x)
+      {
+        const vec2 offset = vec2(x, y);
+        const vec2 weight = 1.0f - 0.5f * abs(offset - phase);
+        const vec2 sampleUv = clamp((origin + offset) * atlasTexelSize, tileMin, tileMax);
+        lit += weight.x * weight.y * SampleLocalShadowReceiverPlane(
+          shadowMap, sampleUv, receiverUv, receiverDepth, receiverDepthGradient);
+      }
     }
-    return lit / 16.0f;
+    return lit * 0.25f;
   }
 
   return SampleLocalShadowReceiverPlane(shadowMap, atlasUv, receiverUv,
