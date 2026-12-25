@@ -156,6 +156,9 @@ Renderer::Renderer(Platform::Window* pViewport, RHI::EMsaaSamples msaaSamples, b
 #elif defined(SAILOR_WEBGPU)
 	m_driverInstance = TUniquePtr<Sailor::GraphicsDriver::WebGPU::WebGPUGraphicsDriver>::Make();
 	m_driverInstance->Initialize(pViewport, msaaSamples, bIsDebug);
+#else
+	SAILOR_LOG_ERROR("No graphics backend was built.");
+	return;
 #endif
 	m_bIsInitialized = true;
 

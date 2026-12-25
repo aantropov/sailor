@@ -161,7 +161,7 @@ void MaterialImporter::SubmitUniformUpdate(Material& source, RHI::RHICommandList
 MaterialImporter::MaterialImporter(MaterialAssetInfoHandler* infoHandler)
 {
 	SAILOR_PROFILE_FUNCTION();
-	m_allocator = ObjectAllocatorPtr::Make(EAllocationPolicy::SharedMemory_MultiThreaded);
+	m_allocator = Memory::ObjectAllocatorPtr::Make(Memory::EAllocationPolicy::SharedMemory_MultiThreaded);
 	m_source = TUniquePtr<Source>::Make(*this, *infoHandler);
 }
 

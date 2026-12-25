@@ -11,7 +11,9 @@
 #include "ShaderYamlIncludeResolver.h"
 #include "RHI/Shader.h"
 #include "RHI/Cubemap.h"
+#if defined(SAILOR_BUILD_WITH_VULKAN)
 #include "GraphicsDriver/Vulkan/VulkanShaderModule.h"
+#endif
 #include "Core/Utils.h"
 #include <cctype>
 #include <filesystem>
@@ -25,7 +27,9 @@
 #include <string_view>
 
 #include "Core/YamlSerializable.h"
+#if defined(SAILOR_BUILD_WITH_VULKAN)
 #include <shaderc/shaderc.hpp>
+#endif
 #include <thread>
 #include <mutex>
 
@@ -128,7 +132,7 @@ ShaderCompiler::ShaderCompiler(ShaderAssetInfoHandler* infoHandler)
 {
 	SAILOR_PROFILE_FUNCTION();
 	m_source = TUniquePtr<Source>::Make(*this, *infoHandler);
-	m_allocator = ObjectAllocatorPtr::Make(EAllocationPolicy::SharedMemory_MultiThreaded);
+	m_allocator = Memory::ObjectAllocatorPtr::Make(Memory::EAllocationPolicy::SharedMemory_MultiThreaded);
 	m_source->m_shaderCache.Initialize();
 	App::GetSubmodule<AssetRegistry>()->SubscribeContentChanges(m_source.GetRawPtr());
 
@@ -469,6 +473,7 @@ bool ShaderCompiler::ForceCompilePermutation(ShaderAssetInfoPtr assetInfo, uint3
 		{
 			return debug.IsEmpty();
 		}
+#if defined(SAILOR_BUILD_WITH_VULKAN)
 		RHI::ShaderStageLayout executable;
 		std::string diagnostic;
 		using GraphicsDriver::Vulkan::VulkanShaderStage;
@@ -484,6 +489,9 @@ bool ShaderCompiler::ForceCompilePermutation(ShaderAssetInfoPtr assetInfo, uint3
 		result.m_fragmentOutputMask = executable.m_fragmentOutputMask;
 		result.m_pushConstants = std::move(executable.m_pushConstants);
 		return true;
+#else
+		return false;
+#endif
 	};
 	const bool bLayoutReady = bCompiledRegular && bCompiledDebug &&
 		reflectLayout(RHI::EShaderStage::Vertex, spirvVertexByteCode, spirvVertexByteCodeDebug, layout.m_vertex) &&
@@ -1477,6 +1485,7 @@ bool ShaderCompiler::CompileGlslToSpirv(const std::string& filename, std::string
 {
 	SAILOR_PROFILE_FUNCTION();
 
+#if defined(SAILOR_BUILD_WITH_VULKAN)
 	shaderc::Compiler compiler;
 	shaderc::CompileOptions options;
 
@@ -1535,6 +1544,10 @@ bool ShaderCompiler::CompileGlslToSpirv(const std::string& filename, std::string
 	outByteCode = TVector(module.cbegin(), module.cend() - module.cbegin());
 
 	return true;
+#else
+	SAILOR_LOG_ERROR("SPIR-V compilation requires the Vulkan backend.");
+	return false;
+#endif
 }
 
 uint32_t ShaderCompiler::GetPermutation(const TVector<std::string>& defines, const TVector<std::string>& actualDefines)

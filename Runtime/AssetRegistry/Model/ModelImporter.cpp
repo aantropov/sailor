@@ -24,7 +24,7 @@ ModelImporter::ModelImporter(ModelAssetInfoHandler* infoHandler, Tasks::Schedule
 {
 	SAILOR_PROFILE_FUNCTION();
 	m_source = TUniquePtr<Source>::Make(*this, *infoHandler);
-	m_allocator = ObjectAllocatorPtr::Make(EAllocationPolicy::SharedMemory_MultiThreaded);
+	m_allocator = Memory::ObjectAllocatorPtr::Make(Memory::EAllocationPolicy::SharedMemory_MultiThreaded);
 }
 
 ModelImporter::~ModelImporter()
@@ -218,7 +218,7 @@ Tasks::TaskPtr<ModelPtr> ModelImporter::LoadModel(FileId uid, ModelPtr& outModel
 }
 
 Tasks::TaskPtr<ModelPtr> ModelImporter::CreateTransientModel(FileId uid,
-	const ObjectAllocatorPtr& allocator, ModelPtr& outModel)
+	const Memory::ObjectAllocatorPtr& allocator, ModelPtr& outModel)
 {
 	auto* info = m_assetRegistry->GetAssetInfoPtr<ModelAssetInfoPtr>(uid);
 	if (!info || !allocator)

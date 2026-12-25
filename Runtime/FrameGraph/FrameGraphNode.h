@@ -7,6 +7,7 @@
 #include "FrameGraph/RHIFrameGraph.h"
 #include "Tasks/Tasks.h"
 #include "AssetRegistry/FrameGraph/FrameGraphImporter.h"
+#include "AssetRegistry/Shader/ShaderCompiler.h"
 
 namespace Sailor::Framegraph
 {

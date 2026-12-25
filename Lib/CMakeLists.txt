@@ -150,6 +150,12 @@ file(GLOB_RECURSE SAILOR_RUNTIME_SOURCES
   "${SAILOR_RUNTIME_DIR}/*.natvis")
 list(FILTER SAILOR_RUNTIME_SOURCES EXCLUDE REGEX "/(Platform/Web|GraphicsDriver/WebGPU|AssetRegistry/Packaging)/")
 
+if(NOT SAILOR_BUILD_WITH_VULKAN)
+  list(FILTER SAILOR_RUNTIME_SOURCES EXCLUDE REGEX "/GraphicsDriver/Vulkan/")
+  # These native graphics fixtures access Vulkan handles and allocator types directly.
+  list(FILTER SAILOR_RUNTIME_SOURCES EXCLUDE REGEX "/Components/Tests/(BufferLifetime|DescriptorPreparation|DeviceMemoryPool|GpuOcclusionTestCase|GraphicsBindingResult|RenderSceneBindingPublication|ShadowBindingPublication|ShadowDrawCompletion|SkyDrawCompletion|TextureBindingPublication|TextureUpload)(Test)?Component[.]cpp$")
+endif()
+
 # vcpkg builds Jolt without compiler RTTI. Keep the Sailor adapter that derives
 # from Jolt's JobSystemWithBarrier on the same ABI while the rest of Sailor
 # retains RTTI for reflected engine types.
