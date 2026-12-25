@@ -40,7 +40,7 @@ public static class AssetSourcePathContract
         }
 
         var sourcePath = Path.GetFullPath(Path.Combine(metadataDirectory, declaredFilename));
-        if (!ProjectContentPathPolicy.IsSamePath(Path.GetDirectoryName(sourcePath)!, metadataDirectory))
+        if (!string.Equals(Path.GetDirectoryName(sourcePath), metadataDirectory, ProjectContentPathPolicy.PathComparison))
         {
             error = "Asset metadata source must stay in the metadata directory.";
             return false;
@@ -51,9 +51,9 @@ public static class AssetSourcePathContract
             return false;
         }
 
-        var ownsSourceFile = ProjectContentPathPolicy.IsSamePath(
-            canonicalMetadataPath,
-            sourcePath + ".asset");
+        var primaryMetadataPath = sourcePath + ".asset";
+        var ownsSourceFile = string.Equals(canonicalMetadataPath, primaryMetadataPath, ProjectContentPathPolicy.PathComparison) ||
+            ProjectContentPathPolicy.IsSamePath(canonicalMetadataPath, primaryMetadataPath);
         var typedAssetPath = ownsSourceFile
             ? sourcePath
             : Path.ChangeExtension(canonicalMetadataPath, null);

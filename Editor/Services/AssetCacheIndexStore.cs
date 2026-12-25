@@ -20,7 +20,13 @@ internal sealed record AssetCacheIndexEntry(
     string FileId,
     string SourcePath,
     string MetadataFilename,
-    string AssetInfoType);
+    string AssetInfoType,
+    long? MetadataModificationNanoseconds)
+{
+    public bool MatchesMetadataTime(DateTime lastWriteTimeUtc) =>
+        MetadataModificationNanoseconds is long ns && ns > 0 &&
+        ns / 100 == lastWriteTimeUtc.Ticks - DateTime.UnixEpoch.Ticks;
+}
 
 internal sealed record AssetCacheIndexLoadResult(
     AssetCacheIndexStatus Status,
@@ -160,8 +166,8 @@ internal sealed class AssetCacheIndexStore
                 var metadataFilename = RequireScalar(fields, "metadataFilename");
                 var assetInfoType = RequireScalar(fields, "assetInfoType");
                 _ = RequireScalar(fields, "assetImportTime");
-                ValidateRevision(fields["sourceRevision"], "sourceRevision");
-                ValidateRevision(fields["metadataRevision"], "metadataRevision");
+                ReadRevision(fields["sourceRevision"], "sourceRevision");
+                var metadataTime = ReadRevision(fields["metadataRevision"], "metadataRevision");
 
                 if (!string.Equals(fileId, mapFileId, StringComparison.Ordinal) ||
                     !fileIds.Add(fileId))
@@ -182,7 +188,7 @@ internal sealed class AssetCacheIndexStore
                     fileId,
                     Path.GetFullPath(sourcePath),
                     metadataFilename,
-                    assetInfoType));
+                    assetInfoType, metadataTime));
             }
 
             return new AssetCacheIndexLoadResult(
@@ -200,14 +206,15 @@ internal sealed class AssetCacheIndexStore
         }
     }
 
-    static void ValidateRevision(YamlNode node, string fieldName)
+    static long? ReadRevision(YamlNode node, string fieldName)
     {
         var fields = ReadStrictFields(RequireMapping(node, fieldName), fieldName);
         RequireExactFields(
             fields,
             ["modificationTimeNanoseconds"],
             fieldName);
-        _ = RequireScalar(fields, "modificationTimeNanoseconds");
+        var text = RequireScalar(fields, "modificationTimeNanoseconds");
+        return long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ns) ? ns : null;
     }
 
     static YamlDocument LoadSingleDocument(string yaml)

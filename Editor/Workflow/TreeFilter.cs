@@ -1,5 +1,7 @@
 #nullable enable
 
+using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using System.Text.RegularExpressions;
 
 namespace SailorEditor.Workflow;
@@ -99,5 +101,37 @@ public sealed class TreeFilter
             }
         }
         return result;
+    }
+}
+
+// Large search changes should cause one layout pass. Small edits retain row identity and scroll position.
+internal sealed class TreeRows<T> : ObservableCollection<T>
+{
+    public bool TryReplaceLargeChange(IReadOnlyList<T> rows)
+    {
+        const int batchThreshold = 64;
+        var changes = Math.Abs(Count - rows.Count);
+        for (var i = 0; changes < batchThreshold && i < Math.Min(Count, rows.Count); ++i)
+        {
+            if (!EqualityComparer<T>.Default.Equals(this[i], rows[i]))
+            {
+                ++changes;
+            }
+        }
+        if (changes < batchThreshold)
+        {
+            return false;
+        }
+
+        CheckReentrancy();
+        Items.Clear();
+        foreach (var row in rows)
+        {
+            Items.Add(row);
+        }
+        OnPropertyChanged(new(nameof(Count)));
+        OnPropertyChanged(new("Item[]"));
+        OnCollectionChanged(new(NotifyCollectionChangedAction.Reset));
+        return true;
     }
 }

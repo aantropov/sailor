@@ -21,7 +21,7 @@ namespace SailorEditor.Views
         readonly HierarchyProjectionService projectionService;
         readonly InspectorPendingEditCoordinator inspectorPendingEditCoordinator;
         readonly GameObjectClipboardService gameObjectClipboardService;
-        readonly ObservableCollection<HierarchyListRow> visibleRows = [];
+        readonly TreeRows<HierarchyListRow> visibleRows = [];
         readonly Dictionary<string, GameObject> gameObjectsById = new(StringComparer.Ordinal);
         readonly SelectionService selectionService;
         readonly HashSet<Border> rowBorders = [];
@@ -216,7 +216,10 @@ namespace SailorEditor.Views
                 selectionAnchorId = selectionService.SelectedInstanceIds.LastOrDefault()?.Value;
             }
 
-            HierarchyRowReconciler.Reconcile(visibleRows, desiredRows);
+            if (!visibleRows.TryReplaceLargeChange(desiredRows))
+            {
+                HierarchyRowReconciler.Reconcile(visibleRows, desiredRows);
+            }
             UpdateRootDropOverlay();
             foreach (var border in rowBorders)
             {

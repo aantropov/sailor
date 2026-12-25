@@ -20,6 +20,10 @@ public class AssetCacheIndexStoreTests
         Assert.Equal(sourcePath, entry.SourcePath);
         Assert.Equal("Duck.glb.asset", entry.MetadataFilename);
         Assert.Equal("Sailor::ModelAssetInfo", entry.AssetInfoType);
+        Assert.Equal(4L, entry.MetadataModificationNanoseconds);
+        var timed = entry with { MetadataModificationNanoseconds = 123456789 };
+        Assert.True(timed.MatchesMetadataTime(DateTime.UnixEpoch.AddTicks(1234567)));
+        Assert.False(timed.MatchesMetadataTime(DateTime.UnixEpoch.AddTicks(1234568)));
     }
 
     [Fact]
