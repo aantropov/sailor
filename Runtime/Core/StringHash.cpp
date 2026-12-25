@@ -48,3 +48,10 @@ const std::string& StringHash::GetStrFromHashedStringsTable(StringHash hash)
 	// Entries are never replaced or removed, and the table never rehashes.
 	return GetHashedStrings()[hash];
 }
+
+#if defined(SAILOR_ECS_TEST_HOOKS)
+size_t StringHash::GetTableSizeForTests()
+{
+	return GetHashedStrings().Num();
+}
+#endif

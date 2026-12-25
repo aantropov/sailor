@@ -1,4 +1,6 @@
 #include "Engine/InstanceId.h"
+#include "AssetRegistry/FileId.h"
+#include "Core/StringHash.h"
 #include "Core/Reflection.h"
 #include "Core/YamlUtils.h"
 
@@ -56,6 +58,44 @@ namespace
 		return Reflection::CreateReflectedData(
 			TypeInfo::Get<ComponentIdentityReflectionFixture>(),
 			properties);
+	}
+
+	void TestIdentifiersRetainTextAndHashesWithoutInterning()
+	{
+		const auto baseline = StringHash::GetTableSizeForTests();
+		for (size_t i = 0; i < 100000; ++i)
+		{
+			const FileId id = FileId::CreateNewFileId();
+			Require(id && FileId(id.ToString()) == id, "generated GUIDs must round trip");
+		}
+
+		const std::string canonical = "01234567-89AB-CDEF-0123-456789ABCDEF";
+		const FileId guid = FileId::FromReference(YAML::Node("{01234567-89ab-cdef-0123-456789abcdef}"));
+		Require(guid == FileId(canonical) && guid.Serialize().Scalar() == canonical &&
+			guid.GetHash() == size_t(HashString(canonical)), "GUID spelling and hashes must remain canonical");
+		Require(!FileId{} && FileId{}.ToString() == "NullFileId" && !FileId(""), "invalid file IDs must remain stable");
+		Require(!InstanceId{} && InstanceId{}.ToString() == "NullInstanceId" && !InstanceId(""),
+			"invalid instance IDs must remain stable");
+
+		const std::string custom = "legacy-identifier-longer-than-the-small-string-buffer";
+		FileId file;
+		file.Deserialize(YAML::Node(custom));
+		Require(file.ToString() == custom && file.GetHash() == size_t(HashString(custom)), "legacy file ID ownership");
+		Require(Parse(custom).ToString() == custom, "legacy instance ID ownership");
+
+		for (const std::string owner : { "0123456789ABCDEFF", "0123456789abCDEFFFFF" })
+		{
+			for (const std::string prefix : { "0123456789ABCDEF", "FFF4417DA65649588B6B279D47D0EC3E" })
+			{
+				const std::string text = prefix + "_" + owner;
+				const auto id = Parse(text);
+				Require(id == InstanceId(InstanceId(prefix), InstanceId(owner)) &&
+					id.GameObjectId().ToString() == owner && id.ComponentId().ToString() == prefix &&
+					id.Serialize().Scalar() == text && id.GetHash() == size_t(HashString(text)),
+					"composite IDs must retain spelling, ownership and hashes");
+			}
+		}
+		Require(StringHash::GetTableSizeForTests() == baseline, "creating and parsing IDs must not intern strings");
 	}
 
 	void TestGeneratedGameObjectIdsUseCanonicalFormat()
@@ -305,6 +345,7 @@ namespace
 int main()
 {
 	const std::pair<const char*, std::function<void()>> tests[] = {
+		{ "IdentifiersRetainTextAndHashesWithoutInterning", TestIdentifiersRetainTextAndHashesWithoutInterning },
 		{ "GeneratedGameObjectIdsUseCanonicalFormat", TestGeneratedGameObjectIdsUseCanonicalFormat },
 		{ "DeterministicIdsAreStableAndCanonical", TestDeterministicIdsAreStableAndCanonical },
 		{ "LegacyDirectGameObjectIdsRemainReadable", TestLegacyDirectGameObjectIdsRemainReadable },

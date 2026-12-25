@@ -1,9 +1,9 @@
 #include "Engine/InstanceId.h"
-#include "Containers/Hash.h"
+#include "Core/IdHex.h"
 #include <algorithm>
 #include <array>
 #include <cctype>
-#include <cstdio>
+
 #ifdef _WIN32
 #include <combaseapi.h>
 #endif
@@ -74,6 +74,55 @@ namespace
 		outGameObjectId = instanceId.substr(separator + 1);
 		return IsHexComponentId(outComponentId) && IsHexGameObjectId(outGameObjectId);
 	}
+
+	// Canonical IDs use uppercase hex. Preserve other spellings as owned text.
+	template<size_t N>
+	bool Pack(std::string_view text, std::array<uint8_t, N>& bytes)
+	{
+		if (text.size() > N * 2)
+		{
+			return false;
+		}
+		for (size_t i = 0; i < text.size(); ++i)
+		{
+			const int digit = IdHex::Decode(text[i]);
+			if (digit < 0 || text[i] != IdHex::Digits[digit])
+			{
+				return false;
+			}
+			bytes[i / 2] |= static_cast<uint8_t>(digit << (i % 2 ? 0 : 4));
+		}
+		return true;
+	}
+
+	void WriteNumber(uint8_t* bytes, uint64_t value)
+	{
+		for (size_t i = 0; i < 8; ++i)
+		{
+			bytes[i] = static_cast<uint8_t>(value >> (56 - i * 8));
+		}
+	}
+
+	using IdBuffer = std::array<char, CanonicalComponentIdLength + 1 + CanonicalGameObjectIdLength>;
+
+	std::string_view Format(const auto& parts, IdBuffer& buffer)
+	{
+		size_t offset = 0;
+		auto append = [&](const auto& bytes, uint8_t length)
+		{
+			for (size_t i = 0; i < length; ++i)
+			{
+				buffer[offset++] = IdHex::Digits[(bytes[i / 2] >> (i % 2 ? 0 : 4)) & 15];
+			}
+		};
+		append(parts.component, parts.componentLength);
+		if (parts.componentLength && parts.objectLength)
+		{
+			buffer[offset++] = '_';
+		}
+		append(parts.object, parts.objectLength);
+		return { buffer.data(), offset };
+	}
 }
 
 const InstanceId InstanceId::Invalid = InstanceId();
@@ -92,15 +141,33 @@ YAML::Node InstanceId::Serialize() const
 
 InstanceId::InstanceId(const InstanceId& inComponentId, const InstanceId& inGameObjectId)
 {
-	if (inGameObjectId)
-	{
-		std::string combinedId = inComponentId.ToString() + "_" + inGameObjectId.ToString();
-		Assign(combinedId);
-	}
-	else
+	if (!inGameObjectId)
 	{
 		*this = inComponentId;
+		return;
 	}
+
+	const auto* prefix = std::get_if<Parts>(&inComponentId.m_value);
+	const auto* owner = std::get_if<Parts>(&inGameObjectId.m_value);
+	if (owner && !owner->componentLength && prefix &&
+		((!prefix->componentLength && prefix->objectLength == LegacyComponentIdLength) ||
+		(!prefix->objectLength && prefix->componentLength == CanonicalComponentIdLength)))
+	{
+		Parts parts = *owner;
+		if (prefix->objectLength)
+		{
+			std::copy_n(prefix->object.begin(), 8, parts.component.begin());
+			parts.componentLength = LegacyComponentIdLength;
+		}
+		else
+		{
+			parts.component = prefix->component;
+			parts.componentLength = CanonicalComponentIdLength;
+		}
+		*this = InstanceId(parts);
+		return;
+	}
+	Assign(inComponentId.ToString() + "_" + inGameObjectId.ToString());
 }
 
 void InstanceId::Deserialize(const YAML::Node& inData)
@@ -113,16 +180,25 @@ void InstanceId::Deserialize(const YAML::Node& inData)
 	Assign(inData.Scalar());
 }
 
-const std::string& InstanceId::ToString() const
+InstanceId::InstanceId(const Parts& parts) : m_value(parts)
 {
-	// Constant-initialized sentinels have a hash but may not have registered text yet.
-	if (m_instanceId == InstanceId::Invalid.m_instanceId) return "NullInstanceId"_h.ToString();
-	return m_instanceId.ToString();
+	IdBuffer buffer;
+	m_hash = HashString(Format(parts, buffer));
+}
+
+std::string InstanceId::ToString() const
+{
+	if (const auto* parts = std::get_if<Parts>(&m_value))
+	{
+		IdBuffer buffer;
+		return std::string(Format(*parts, buffer));
+	}
+	return std::get<std::string>(m_value);
 }
 
 bool InstanceId::operator==(const InstanceId& rhs) const
 {
-	return m_instanceId == rhs.m_instanceId;
+	return m_hash == rhs.m_hash && m_value == rhs.m_value;
 }
 
 InstanceId InstanceId::GenerateNewInstanceId()
@@ -152,104 +228,114 @@ InstanceId InstanceId::GenerateDeterministic(
 
 InstanceId InstanceId::FromHash(uint64_t hash, uint16_t suffix)
 {
-	char value[21]{};
-	std::snprintf(
-		value,
-		sizeof(value),
-		"%016llX%04X",
-		static_cast<unsigned long long>(hash),
-		static_cast<unsigned int>(suffix));
-	return InstanceId(value);
+	Parts parts;
+	parts.objectLength = CanonicalGameObjectIdLength;
+	WriteNumber(parts.object.data(), hash);
+	parts.object[8] = static_cast<uint8_t>(suffix >> 8);
+	parts.object[9] = static_cast<uint8_t>(suffix);
+	return InstanceId(parts);
 }
 
 InstanceId InstanceId::GenerateNewComponentId(const InstanceId& gameObjectId)
 {
-	InstanceId newComponentInstanceId;
-
-	char buffer[17];
-
+	Parts prefix;
+	prefix.objectLength = LegacyComponentIdLength;
 #ifdef _WIN32
-	::GUID win32;
-	CoCreateGuid(&win32);
-	sprintf_s(buffer, "%08lX%04hX%04hX", win32.Data1, win32.Data2, win32.Data3);
-#else
-	const uint64_t randomNumber = GetInstanceIdGenerator()();
-	std::snprintf(buffer, sizeof(buffer), "%016llX", static_cast<unsigned long long>(randomNumber));
-#endif
-
-	newComponentInstanceId.Assign(buffer);
-
-	if (gameObjectId)
+	GUID guid{};
+	if (FAILED(CoCreateGuid(&guid)))
 	{
-		std::string combinedId = newComponentInstanceId.ToString() + "_" + gameObjectId.ToString();
-		newComponentInstanceId.Assign(combinedId);
+		return Invalid;
 	}
-
-	return newComponentInstanceId;
+	WriteNumber(prefix.object.data(), (uint64_t(guid.Data1) << 32) | (uint64_t(guid.Data2) << 16) | guid.Data3);
+#else
+	WriteNumber(prefix.object.data(), GetInstanceIdGenerator()());
+#endif
+	return InstanceId(InstanceId(prefix), gameObjectId);
 }
 
 bool InstanceId::IsGameObjectId() const
 {
-	return m_kind == EKind::GameObject;
+	if (const auto* parts = std::get_if<Parts>(&m_value))
+	{
+		return !parts->componentLength && parts->objectLength;
+	}
+	return IsHexGameObjectId(std::get<std::string>(m_value));
 }
 
 InstanceId InstanceId::GameObjectId() const
 {
-	if (m_kind == EKind::GameObject)
+	if (IsGameObjectId())
 	{
 		return *this;
 	}
-
-	if (m_kind == EKind::Component)
+	if (const auto* parts = std::get_if<Parts>(&m_value))
 	{
-		InstanceId result;
-		result.m_instanceId = m_gameObjectId;
-		result.m_gameObjectId = m_gameObjectId;
-		result.m_kind = EKind::GameObject;
-		return result;
+		if (parts->objectLength)
+		{
+			Parts owner;
+			owner.object = parts->object;
+			owner.objectLength = parts->objectLength;
+			return InstanceId(owner);
+		}
+		return Invalid;
 	}
-
-	return InstanceId::Invalid;
+	std::string_view component, object;
+	return SplitComponentInstanceId(std::get<std::string>(m_value), component, object) ? InstanceId(object) : Invalid;
 }
 
 InstanceId InstanceId::ComponentId() const
 {
-	if (m_kind == EKind::Component)
+	if (const auto* parts = std::get_if<Parts>(&m_value))
 	{
-		InstanceId result;
-		result.m_instanceId = m_componentId;
-		if (m_bStandaloneComponentIsGameObjectId)
+		if (!parts->componentLength || !parts->objectLength)
 		{
-			result.m_gameObjectId = m_componentId;
-			result.m_kind = EKind::GameObject;
+			return Invalid;
 		}
-		return result;
+		Parts prefix;
+		if (parts->componentLength == LegacyComponentIdLength)
+		{
+			// A standalone 16-digit prefix is also a valid legacy object ID.
+			std::copy_n(parts->component.begin(), 8, prefix.object.begin());
+			prefix.objectLength = LegacyComponentIdLength;
+		}
+		else
+		{
+			prefix.component = parts->component;
+			prefix.componentLength = CanonicalComponentIdLength;
+		}
+		return InstanceId(prefix);
 	}
-
-	return InstanceId::Invalid;
+	std::string_view component, object;
+	return SplitComponentInstanceId(std::get<std::string>(m_value), component, object) ? InstanceId(component) : Invalid;
 }
 
 void InstanceId::Assign(std::string_view value)
 {
-	m_instanceId = StringHash::Runtime(value);
-	m_gameObjectId = {};
-	m_componentId = {};
-	m_kind = EKind::Invalid;
-	m_bStandaloneComponentIsGameObjectId = false;
+	Parts parts;
+	std::string_view component, object;
+	if (IsHexGameObjectId(value))
+	{
+		object = value;
+	}
+	else if (value.size() == CanonicalComponentIdLength && IsHexComponentId(value))
+	{
+		component = value;
+	}
+	else if (!SplitComponentInstanceId(value, component, object))
+	{
+		component = object = {};
+	}
 
-	std::string_view componentId;
-	std::string_view gameObjectId;
-	if (SplitComponentInstanceId(value, componentId, gameObjectId))
+	if ((!component.empty() || !object.empty()) &&
+		Pack(component, parts.component) && Pack(object, parts.object))
 	{
-		m_componentId = StringHash::Runtime(componentId);
-		m_gameObjectId = StringHash::Runtime(gameObjectId);
-		m_kind = EKind::Component;
-		m_bStandaloneComponentIsGameObjectId = IsHexGameObjectId(componentId);
+		parts.componentLength = static_cast<uint8_t>(component.size());
+		parts.objectLength = static_cast<uint8_t>(object.size());
+		m_value = parts;
 	}
-	else if (value.find('_') == std::string_view::npos &&
-		IsHexGameObjectId(value))
+	else
 	{
-		m_gameObjectId = m_instanceId;
-		m_kind = EKind::GameObject;
+		m_value = std::string(value);
 	}
+	m_hash = HashString(value);
 }

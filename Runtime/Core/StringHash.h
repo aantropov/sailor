@@ -42,6 +42,9 @@ namespace Sailor
 
 		[[nodiscard]] __forceinline constexpr uint64_t GetHash() const { return m_hash; }
 
+#if defined(SAILOR_ECS_TEST_HOOKS)
+		static size_t GetTableSizeForTests();
+#endif
 		static void AddToHashedStringsTable(StringHash Hash, std::string_view str);
 		static const std::string& GetStrFromHashedStringsTable(StringHash Hash);
 	};
