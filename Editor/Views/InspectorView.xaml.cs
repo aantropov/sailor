@@ -155,8 +155,8 @@ namespace SailorEditor.Views
                 return;
             }
 
-            InspectorPreviewHost.Content = selectedItem is MaterialFile
-                ? new MaterialPreviewView { BindingContext = selectedItem }
+            InspectorPreviewHost.Content = selectedItem is MaterialFile or ModelFile
+                ? new MaterialPreviewView(selectedItem is ModelFile) { BindingContext = selectedItem }
                 : null;
             var selector = (DataTemplateSelector)Resources["InspectorTemplateSelector"];
             var template = selector.SelectTemplate(selectedItem, InspectedItemHost);

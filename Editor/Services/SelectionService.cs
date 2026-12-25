@@ -145,7 +145,11 @@ namespace SailorEditor.Services
                 UpdateSelection(targets, selectionChanged, raiseAssetAction: true);
                 foreach (var asset in targets.OfType<AssetFile>())
                 {
-                    if (asset is ModelFile model)
+                    if (asset is TextureFile texture)
+                    {
+                        await texture.LoadDependentResources(requestCancellation.Token);
+                    }
+                    else if (asset is ModelFile model)
                     {
                         await model.LoadDependentResources(requestCancellation.Token);
                     }
