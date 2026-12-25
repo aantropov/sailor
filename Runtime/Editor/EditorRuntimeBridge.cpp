@@ -11,7 +11,9 @@
 #include "ECS/GlobalIlluminationECS.h"
 #include "Engine/World.h"
 #include "Engine/InstanceId.h"
+#if defined(SAILOR_BUILD_WITH_VULKAN)
 #include "GraphicsDriver/Vulkan/VulkanGraphicsDriver.h"
+#endif
 #include "Memory/WeakPtr.hpp"
 #include "Platform/Win32/Input.h"
 #include "RHI/Buffer.h"

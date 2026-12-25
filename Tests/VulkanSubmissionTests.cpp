@@ -3987,7 +3987,7 @@ frame: []
 					Require(overrides.samplerCreateCalls == samplers && overrides.bufferCreateCalls == buffers,
 						"capability refusal must precede self-retaining sampler caches and buffer creation");
 				};
-				for (uint32_t version : { VK_API_VERSION_1_2, VK_API_VERSION_1_3 })
+				for (uint32_t version : { VK_API_VERSION_1_2, VK_API_VERSION_1_3, VK_API_VERSION_1_4 })
 				{
 					overrides.deviceApiVersion = version;
 					for (uint32_t missing : { 1u, 2u, 3u })
@@ -4025,8 +4025,12 @@ frame: []
 				overrides.deviceCreationResult = VK_SUCCESS;
 				overrides.loaderApiVersion = VK_API_VERSION_1_0;
 				expectFailure(0u, 0u, 0u);
+				overrides.loaderApiVersion = VK_API_VERSION_1_4;
+				overrides.loaderResult = VK_ERROR_OUT_OF_HOST_MEMORY;
+				expectFailure(0u, 0u, 0u);
+				overrides.loaderResult = VK_SUCCESS;
 				overrides.loaderApiVersion = 0;
-				std::cout << "Native Vulkan capabilities: 27 refusals release native objects before caches and uploads\n";
+				std::cout << "Native Vulkan capabilities: refusals release native objects before caches and uploads\n";
 			}
 #else
 			(void)capabilityTests;
@@ -8529,9 +8533,9 @@ int main(int argc, const char** argv)
 			const int result = Tests::RunPathTracerCommandTests(argc, argv);
 			if (result != 0) return result;
 			if (!overrides.khrRenderingLookups || overrides.coreRenderingLookups || !overrides.enabledKhrRendering ||
-				overrides.instanceTarget != VK_API_VERSION_1_3)
+				overrides.instanceTarget != VK_API_VERSION_1_4)
 			{
-				std::cerr << "Vulkan 1.2 device must render through enabled KHR commands with the application's 1.3 target\n";
+				std::cerr << "Vulkan 1.2 device must render through enabled KHR commands with the application's 1.4 target\n";
 				return 1;
 			}
 			std::cout << "Native Vulkan KHR rendering passed with a simulated 1.1 loader and 1.2 device\n";

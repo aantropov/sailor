@@ -4580,6 +4580,16 @@ frame:
 		return buffer;
 	}
 
+	void SetCullingFixtureCamera(RHISceneViewSnapshot& snapshot, const Math::AABB& bounds)
+	{
+		// Keep all candidates in the CPU broad phase. The changing GPU frame
+		// matrices must independently compact the full candidate list.
+		snapshot.m_camera = TUniquePtr<CameraData>::Make();
+		snapshot.m_camera->SetViewMatrix(glm::mat4(1.0f));
+		snapshot.m_camera->SetProjectionMatrix(glm::ortho(bounds.m_min.x, bounds.m_max.x,
+			bounds.m_min.y, bounds.m_max.y, 0.1f, 100.0f));
+	}
+
 	void TestDepthPrepassCulling(ShaderSetPtr sourceShader, ShaderSetPtr indexReadback,
 		const std::array<ShaderSetPtr, 4>& depthReadback, bool named, bool surface, bool paged)
 	{
@@ -4613,7 +4623,7 @@ frame:
 		RHISceneViewSnapshot snapshot;
 		snapshot.m_sceneVersions = TSharedPtr<const TVector<RHISceneVersionPtr>>::Make(TVector<RHISceneVersionPtr>{ scene->PublishVersion() });
 		snapshot.ForEachSceneProxy(record.m_mobility, [&](const RHIVisibleSceneProxy& proxy) { snapshot.m_proxies.Add(proxy); });
-		snapshot.m_camera = TUniquePtr<CameraData>::Make();
+		SetCullingFixtureCamera(snapshot, record.m_worldBounds);
 		snapshot.m_submissionContext = RHIRenderSubmissionContextPtr::Make();
 		auto depth = driver->CreateRenderTarget(glm::ivec2(Side), 1, EFormat::D32_SFLOAT, ETextureFiltration::Nearest,
 			ETextureClamping::Clamp, ETextureUsageBit::DepthStencilAttachment_Bit | ETextureUsageBit::Sampled_Bit);
@@ -4877,7 +4887,7 @@ frame:
 			RHISceneViewSnapshot snapshot;
 			snapshot.m_sceneVersions = TSharedPtr<const TVector<RHISceneVersionPtr>>::Make(TVector<RHISceneVersionPtr>{ scene->PublishVersion() });
 			snapshot.ForEachSceneProxy(record.m_mobility, [&](const RHIVisibleSceneProxy& proxy) { snapshot.m_proxies.Add(proxy); });
-			snapshot.m_camera = TUniquePtr<CameraData>::Make();
+			SetCullingFixtureCamera(snapshot, record.m_worldBounds);
 			snapshot.m_frameBindings = frameBindings;
 			snapshot.m_rhiLightsData = driver->CreateShaderBindings();
 			snapshot.m_submissionContext = context;
@@ -4895,8 +4905,14 @@ frame:
 			auto resources = node->GetResources(snapshot);
 			const auto& groups = customMaterial ? resources->m_customPacket.GetGroups() : resources->m_packet.GetGroups();
 			const auto candidateCount = customMaterial ? resources->m_customPacket.GetNumDrawInstances() : resources->m_packet.GetNumDrawInstances();
-			Require(seed->GetResources(snapshot)->m_packet.GetNumDrawInstances() == 1 && candidateCount == Count &&
-				groups.Num() == 1, "Hi-Z fixture must prepare the occluder and all candidates");
+			const auto occluders = seed->GetResources(snapshot)->m_packet.GetNumDrawInstances();
+			if (occluders != 1 || candidateCount != Count || groups.Num() != 1)
+			{
+				throw std::runtime_error("Hi-Z frame " + std::to_string(frame) + " occluders=" + std::to_string(occluders) +
+					" candidates=" + std::to_string(candidateCount) + " groups=" + std::to_string(groups.Num()) +
+					" proxies=" + std::to_string(snapshot.m_proxies.Num()) + " complete=" + std::to_string(resources->m_bPacketComplete) +
+					" ready=" + std::to_string(resources->m_bAreMaterialsReady));
+			}
 			if (customMaterial)
 			{
 				Require(groups[0].m_batch.m_material->GetSourceShader()->GetDefines().Contains("DEPTH_ONLY"),

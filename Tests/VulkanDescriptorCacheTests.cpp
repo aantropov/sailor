@@ -97,7 +97,7 @@ namespace
 			features.m_apiVersion = version;
 			Require(features.GetMissingRequirement(), "a successful instance must not imply an unsupported device API is usable");
 		}
-		features.m_apiVersion = VK_API_VERSION_1_3;
+		features.m_apiVersion = VK_API_VERSION_1_4;
 		Require(!features.GetMissingRequirement(), "core dynamic rendering must preserve the supported path");
 		const std::pair<VkBool32*, const char*> required[] = {
 			{ &features.m_base.features.samplerAnisotropy, "samplerAnisotropy" },
@@ -126,7 +126,7 @@ namespace
 		Require(features.m_core12.timelineSemaphore && !features.GetMissingRequirement(),
 			"supported timeline semaphores must stay enabled without becoming a device requirement");
 
-		for (uint32_t version : { VK_API_VERSION_1_2, VK_API_VERSION_1_3 })
+		for (uint32_t version : { VK_API_VERSION_1_2, VK_API_VERSION_1_3, VK_API_VERSION_1_4 })
 		{
 			auto extensions = VulkanApi::GetRequiredDeviceExtensions(version, false);
 			const auto requiresExtension = [&](const char* name)

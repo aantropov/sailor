@@ -130,6 +130,9 @@ namespace SailorEditor.ViewModels
     }
     public class TextureFile : AssetFile
     {
+        public virtual Task<bool> LoadDependentResources(CancellationToken token)
+            => base.LoadDependentResources().WaitAsync(token);
+
         public string Filtration { get; set; } = "Linear";
         public string Format { get; set; } = "R8G8B8A8_SRGB";
         public string Clamping { get; set; } = "Repeat";

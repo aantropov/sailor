@@ -1,7 +1,9 @@
 #include "Platform/FileSystem.h"
 #include "AssetRegistry/Texture/TextureImporter.h"
 #include "TextureStreamingInternal.h"
+#if defined(SAILOR_BUILD_WITH_VULKAN)
 #include "GraphicsDriver/Vulkan/VulkanImageView.h"
+#endif
 #include "AssetRegistry/Texture/RenderTextureDescriptor.h"
 #include "RHI/RenderTarget.h"
 #include "RHI/Fence.h"
@@ -25,7 +27,7 @@ TextureImporter::TextureImporter(TextureAssetInfoHandler* infoHandler)
 {
 	SAILOR_PROFILE_FUNCTION();
 	m_source = TUniquePtr<Source>::Make(*this, *infoHandler);
-	m_allocator = ObjectAllocatorPtr::Make(EAllocationPolicy::SharedMemory_MultiThreaded);
+	m_allocator = Memory::ObjectAllocatorPtr::Make(Memory::EAllocationPolicy::SharedMemory_MultiThreaded);
 	m_streaming = TextureStreaming::Controller::Create();
 
 	InitializeTextureSamplers();
@@ -633,9 +635,13 @@ void TextureImporter::ProcessStreaming()
 	}
 	c.m_retiring.RemoveAll([](const auto& image)
 		{
+#if defined(SAILOR_BUILD_WITH_VULKAN)
 			// Queued Vulkan descriptors can hold the view after releasing the RHI wrapper.
 			const auto& view = image->m_vulkan.m_imageView;
 			return !image.IsShared() && (!view || !view.IsShared());
+#else
+			return !image.IsShared();
+#endif
 		});
 	for (const auto& image : c.m_retiring)
 	{

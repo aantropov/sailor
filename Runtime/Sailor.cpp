@@ -11,7 +11,9 @@
 #include "Platform/Win32/ConsoleWindow.h"
 #endif
 #include "Platform/Win32/Input.h"
+#if defined(SAILOR_BUILD_WITH_VULKAN)
 #include "GraphicsDriver/Vulkan/VulkanApi.h"
+#endif
 #include "Tasks/Scheduler.h"
 #include "Tasks/Tasks.h"
 #include "Physics/JoltRuntime.h"

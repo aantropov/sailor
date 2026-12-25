@@ -39,6 +39,8 @@ namespace Sailor::RHI
 		} m_webgpu;
 
 		bool HasImageView() const { return m_webgpu.m_view.Get() != nullptr; }
+#else
+		bool HasImageView() const { return false; }
 #endif
 
 		SAILOR_API RHITexture(ETextureFiltration filtration, ETextureClamping clamping, bool bShouldGenerateMips, EImageLayout defaultLayout = EImageLayout::ShaderReadOnlyOptimal, ESamplerReductionMode reduction = ESamplerReductionMode::Average) :

@@ -1,5 +1,6 @@
 #include "Texture.h"
 #include "Types.h"
+#if defined(SAILOR_BUILD_WITH_VULKAN)
 #include "GraphicsDriver/Vulkan/VulkanApi.h"
 #include "GraphicsDriver/Vulkan/VulkanDevice.h"
 #include "GraphicsDriver/Vulkan/VulkanImage.h"
@@ -44,7 +45,6 @@ size_t RHITexture::GetSize() const
 	return m_vulkan.m_image ? m_vulkan.m_image->GetMemoryRequirements().size : 0;
 }
 
-#if defined(SAILOR_BUILD_WITH_VULKAN)
 uintptr_t RHITexture::GetNativeDeviceHandle() const
 {
 	auto image = m_vulkan.m_image;
@@ -63,4 +63,11 @@ uintptr_t RHITexture::GetNativeImageViewHandle() const
 	auto imageView = m_vulkan.m_imageView;
 	return imageView ? reinterpret_cast<uintptr_t>(static_cast<VkImageView>(*imageView)) : 0;
 }
+#else
+using namespace Sailor::RHI;
+
+glm::ivec2 RHITexture::GetExtent() const { return {}; }
+EFormat RHITexture::GetFormat() const { return EFormat::UNDEFINED; }
+EMsaaSamples RHITexture::GetMsaaSamples() const { return EMsaaSamples::Samples_1; }
+size_t RHITexture::GetSize() const { return 0; }
 #endif

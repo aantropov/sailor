@@ -68,6 +68,7 @@ namespace Sailor::Tests
 		std::atomic<uint32_t> missingRenderingCommands{ 0 };
 		std::atomic<uint32_t> hiddenRenderingCommands{ 0 };
 		std::atomic<uint32_t> deviceApiVersion{ 0 };
+		std::atomic<VkResult> loaderResult{ VK_SUCCESS };
 		std::atomic<uint32_t> loaderApiVersion{ 0 };
 		std::atomic<MissingVulkanFeature> missingFeature{ MissingVulkanFeature::None };
 		std::atomic<VkResult> deviceCreationResult{ VK_SUCCESS };

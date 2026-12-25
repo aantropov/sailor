@@ -193,13 +193,13 @@ def package(build: Path, editor: Path, dependencies: Path, output: Path,
             f'Sailor Engine and Editor {version} ({target})\n\n'
             'Launch SailorEditor.command on macOS, SailorEditor.cmd on Windows, or ./SailorEditor.sh on Linux.\n'
             'The Editor directory also contains the application for direct launch.\n'
-            'Windows requires a Vulkan-capable graphics driver. macOS targets Apple Silicon.\n'
+            'Sailor targets Vulkan 1.4 and requires a 1.1+ loader and 1.2+ device with dynamic rendering and descriptor indexing. macOS targets Apple Silicon.\n'
             'This macOS package is ad-hoc signed, not Apple-notarized; allow it through macOS Privacy & Security.\n'
             'To compile C++ workspace logic, install CMake and a C++20 toolchain (Xcode command-line tools or Visual Studio 2022).\n'
-            'C++ SDK consumers also need Vulkan SDK 1.3+ on Windows, or brew install vulkan-headers on macOS.\n'
+            'For C++ modules install LunarG Vulkan SDK 1.4.370.0 and set VULKAN_SDK. Include MoltenVK on macOS.\n'
             'Linux targets Ubuntu 24.04 x86-64 (glibc 2.39+) with GTK4, Vulkan loader/driver and .NET native runtime dependencies.\n'
             'Ubuntu runtime packages: libgtk-4-1 libvulkan1 libuuid1 libasound2t64 libicu74 libssl3t64 libgssapi-krb5-2 zlib1g.\n'
-            'Linux C++ SDK consumers also need libvulkan-dev. No system .NET installation is required.\n'
+            'No system .NET installation is required.\n'
             'The matching SDK and dependency headers/libraries are included.\n'
             'GitHub releases: https://github.com/aantropov/sailor/releases\n', encoding='utf-8')
         # Validate the relocated runtime too, before emitting a publishable archive.

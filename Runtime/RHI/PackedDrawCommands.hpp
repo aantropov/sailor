@@ -2,6 +2,7 @@
 
 #include "RHI/PackedDraw.hpp"
 #include "RHI/Renderer.h"
+#include "RHI/Shader.h"
 #include "RHI/GpuCulling.h"
 
 namespace Sailor::RHI

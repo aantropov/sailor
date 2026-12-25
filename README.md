@@ -21,6 +21,8 @@ multithreading and engine systems.
 **In active development.** Desktop packages are available for Windows x64,
 macOS Apple Silicon and Linux x64. Linux editor support is experimental.
 
+Desktop builds use [LunarG Vulkan SDK 1.4.370.0](https://vulkan.lunarg.com/sdk/home). Sailor targets Vulkan 1.4 and supports devices from 1.2 with the required features. See [platform setup](BUILDING.md).
+
 ## Inside the engine
 
 - **Rendering:** Bindless Vulkan, [WebGPU](Tools/SailorBuild/WebGPU/README.md), a data-driven frame graph, Forward+ lighting,

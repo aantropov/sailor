@@ -18,8 +18,23 @@ Windows needs a Vulkan-capable graphics driver. macOS packages are ad-hoc signed
 not Apple-notarized; allow the application through Privacy & Security if prompted.
 Compiling C++ workspace logic also requires CMake and a C++20 toolchain, such as
 Visual Studio 2022 or the Xcode command-line tools.
-Windows SDK consumers also need the Vulkan SDK 1.3 or newer. On macOS, install
-the Vulkan headers with `brew install vulkan-headers` before compiling C++ modules.
+### Vulkan toolchain
+
+Engine and C++ module builds require Vulkan 1.4 headers. Use the
+[LunarG SDK](https://vulkan.lunarg.com/sdk/home) **1.4.370.0** used by
+[CI](Tools/CI/install_vulkan.py), including shaderc, glslang and SPIRV-Tools.
+On Windows install the x64 SDK and open a new shell. On Linux extract the
+x86_64 archive and source its `setup-env.sh`. On Apple Silicon include the
+**MoltenVK** component and set `VULKAN_SDK` to the SDK's `macOS` directory.
+CMake prints the selected headers and libraries. Without this variable CMake
+searches system and toolchain paths for compatible development files.
+
+The runtime targets Vulkan 1.4. It needs a 1.1+ loader and a 1.2+ device with
+dynamic rendering and the required descriptor indexing features. On Vulkan 1.2
+the driver must expose `VK_KHR_dynamic_rendering`. Windows stages the 1.4.304.1
+loader pinned by the vcpkg submodule. macOS links MoltenVK directly.
+Running a packaged application does not require the build SDK.
+
 The Linux editor uses the GTK4 desktop head. On Ubuntu 24.04 install its native
 runtime dependencies and a Vulkan driver:
 
@@ -29,7 +44,7 @@ sudo apt-get install libgtk-4-1 libvulkan1 libuuid1 libasound2t64 \
 ```
 
 To build C++ workspace modules on Linux, also install CMake, a C++20 toolchain and
-`libvulkan-dev`. GPU drivers remain supplied by the operating system.
+the LunarG SDK. GPU drivers remain supplied by the operating system.
 
 ### macOS first launch
 
@@ -82,7 +97,8 @@ Install Xcode and a .NET SDK/MAUI workload compatible with that Xcode version.
 Install the native dependencies and build:
 
 ```sh
-brew install vulkan-headers molten-vk shaderc ninja
+brew install ninja
+export VULKAN_SDK="$HOME/VulkanSDK/1.4.370.0/macOS"
 python3 update_deps.py
 python3 build_engine.py --config Release --target SailorExec
 python3 run_editor.py --config Release
@@ -100,7 +116,7 @@ On Ubuntu 24.04, install the native build dependencies:
 
 ```sh
 sudo apt-get install -y build-essential clang-18 cmake ninja-build pkg-config autoconf automake libtool \
-  libvulkan-dev vulkan-tools libshaderc-dev glslc glslang-tools libssl-dev libasound2-dev \
+  libvulkan1 vulkan-tools libssl-dev libasound2-dev \
   libx11-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev \
   libwayland-dev libxkbcommon-dev libgtk-4-dev xvfb xauth
 ```

@@ -667,6 +667,11 @@ bool VulkanDevice::CreateLogicalDevice(VkPhysicalDevice physicalDevice)
 	VkPhysicalDeviceVulkan12Properties core12Properties{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES };
 	VkPhysicalDeviceProperties2 properties{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &core12Properties };
 	vkGetPhysicalDeviceProperties2(physicalDevice, &properties);
+	SAILOR_LOG("Vulkan device %s (driver=%u, device API=%u.%u.%u, effective API=%u.%u)",
+		properties.properties.deviceName, properties.properties.driverVersion, VK_VERSION_MAJOR(properties.properties.apiVersion),
+		VK_VERSION_MINOR(properties.properties.apiVersion), VK_VERSION_PATCH(properties.properties.apiVersion),
+		VK_VERSION_MAJOR(features.m_apiVersion), VK_VERSION_MINOR(features.m_apiVersion));
+
 	m_depthStencilResolveProperties.supportedDepthResolveModes = core12Properties.supportedDepthResolveModes;
 	m_depthStencilResolveProperties.supportedStencilResolveModes = core12Properties.supportedStencilResolveModes;
 	m_depthStencilResolveProperties.independentResolveNone = core12Properties.independentResolveNone;

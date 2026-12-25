@@ -9,8 +9,10 @@
 #import <Metal/Metal.h>
 #import <IOSurface/IOSurface.h>
 #import <dispatch/dispatch.h>
+#if defined(SAILOR_BUILD_WITH_VULKAN)
 #define VK_USE_PLATFORM_METAL_EXT 1
-#include "../../../External/renderdoc/renderdoc/driver/vulkan/official/vulkan.h"
+#include <vulkan/vulkan.h>
+#endif
 #include <algorithm>
 #include <dlfcn.h>
 #include "RHI/Fence.h"
@@ -394,6 +396,9 @@ namespace Sailor::EditorRemote
 	Failure ExportMacMetalTextureFromVulkanRenderTarget(const RHI::RHITexture& texture, const RHI::RHIFence& completion, uintptr_t& outTextureObject)
 	{
 		outTextureObject = 0;
+#if !defined(SAILOR_BUILD_WITH_VULKAN)
+		return Failure::FromDomain(ErrorDomain::Capability, 1024, "Vulkan support is disabled");
+#else
 		const auto status = completion.GetStatus();
 		if (status == RHI::EFenceStatus::Failed)
 		{
@@ -438,6 +443,7 @@ namespace Sailor::EditorRemote
 		CFRetain((__bridge CFTypeRef)textureInfo.mtlTexture);
 		outTextureObject = reinterpret_cast<uintptr_t>((__bridge void*)textureInfo.mtlTexture);
 		return Failure::Ok();
+#endif
 	}
 
 	MacIOSurfaceAllocation::~MacIOSurfaceAllocation()

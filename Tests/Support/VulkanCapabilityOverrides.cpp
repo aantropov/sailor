@@ -155,7 +155,7 @@ namespace
 	VKAPI_ATTR VkResult VKAPI_CALL EnumerateInstanceVersion(uint32_t* version)
 	{
 		*version = GetVulkanCapabilityOverrides().loaderApiVersion;
-		return VK_SUCCESS;
+		return GetVulkanCapabilityOverrides().loaderResult;
 	}
 
 	VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetInstanceProc(VkInstance instance, const char* name)

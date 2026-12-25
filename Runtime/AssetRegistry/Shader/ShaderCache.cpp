@@ -8,6 +8,10 @@
 #include "Core/Utils.h"
 #include "Sailor.h"
 
+#if defined(SAILOR_BUILD_WITH_VULKAN)
+#include <vulkan/vulkan_core.h>
+#endif
+
 #include <algorithm>
 #include <filesystem>
 #include <mutex>
@@ -113,6 +117,13 @@ bool ShaderCache::CaptureSourceState(const FileId& uid, ShaderSourceState& outSt
 	}
 
 	outState.m_fingerprint = CalculateShaderDependencyFingerprint(dependencies);
+#if defined(SAILOR_BUILD_WITH_VULKAN)
+	// The SDK bundles shaderc and its optimizer. Recompile after SDK changes.
+	if (outState.m_fingerprint != 0)
+	{
+		HashValue(outState.m_fingerprint, static_cast<uint64_t>(VK_HEADER_VERSION_COMPLETE));
+	}
+#endif
 	if (outState.m_fingerprint == 0)
 	{
 		outDiagnostic = "Shader dependency fingerprint contains an invalid source revision.";
