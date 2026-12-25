@@ -271,9 +271,11 @@ void VulkanApi::Initialize(Platform::Window* viewport, RHI::EMsaaSamples msaaSam
 
 	uint32_t loaderApiVersion = VK_API_VERSION_1_0;
 	const auto pfnEnumerateInstanceVersion = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(vkGetInstanceProcAddr(VK_NULL_HANDLE, "vkEnumerateInstanceVersion"));
-	if (pfnEnumerateInstanceVersion)
+	if (pfnEnumerateInstanceVersion && pfnEnumerateInstanceVersion(&loaderApiVersion) != VK_SUCCESS)
 	{
-		pfnEnumerateInstanceVersion(&loaderApiVersion);
+		SAILOR_LOG_ERROR("Cannot query the Vulkan loader API version.");
+		VulkanApi::Shutdown();
+		return;
 	}
 
 	if (loaderApiVersion < VK_API_VERSION_1_1)

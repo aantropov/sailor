@@ -117,7 +117,7 @@ namespace Sailor::GraphicsDriver::Vulkan
 
 	struct VulkanDeviceFeatures
 	{
-		static constexpr uint32_t TargetApiVersion = VK_API_VERSION_1_3;
+		static constexpr uint32_t TargetApiVersion = VK_API_VERSION_1_4;
 		static constexpr uint32_t MinimumApiVersion = VK_API_VERSION_1_2;
 
 		uint32_t m_apiVersion = 0;

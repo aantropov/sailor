@@ -95,6 +95,7 @@ def main() -> int:
     if system == 'Linux':
         packages.append('glfw3')
     if system == 'Windows':
+        # Redistributable DLL for tests and packaging. CMake uses the SDK for compilation.
         packages.append('vulkan-loader')
 
     for pkg in packages:
