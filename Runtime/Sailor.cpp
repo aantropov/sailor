@@ -27,6 +27,7 @@
 #include "Engine/EngineLoop.h"
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <condition_variable>
 #include <filesystem>
 #include <cstring>
@@ -1048,6 +1049,12 @@ void App::Start()
 		systemInputState = Win32::GlobalInput::GetInputState();
 		systemInputState.TrackForChanges(oldInputState);
 
+		// The host may still be loading the world before it can supply a drawable.
+		// Keep pumping engine commands without spinning a core during that wait.
+		if (!bEditorRenderAreaReady)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		}
 	}
 
 	pMainWindow->SetActive(false);
