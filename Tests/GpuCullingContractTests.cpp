@@ -1369,6 +1369,10 @@ renderTargets:
 			return arena.EndUpdate(bPublish);
 		};
 		const auto firstPayload = updateArena(first, 1u, true);
+		Require(!arena.Find(1u, 1u, 2u, &materialChange) &&
+			arena.GetSceneState(1u)->m_sceneVersions == first.m_sceneVersions &&
+			arena.GetSceneState(1u)->m_configurationRevision == first.m_configurationRevision,
+			"a combined revision collision must not reuse the previous material configuration or advance the scene root");
 		const auto unpublished = updateArena(moved, 2u, false);
 		const uint64_t movedKey = RHI::BuildPackedDrawRangeKey(handles[65], 65u, resource.GetRawPtr());
 		Require(arena.GetSceneState(1u)->m_sceneVersions == first.m_sceneVersions &&

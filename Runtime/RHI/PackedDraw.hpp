@@ -267,8 +267,11 @@ namespace Sailor::RHI
 			const RHIPackedDrawSceneState* currentSceneState = nullptr)
 		{
 			Entry* entry = nullptr;
+			// Simultaneous material and scene changes can cancel out in the
+			// combined revision. Never advance the scene root across that miss.
 			if (m_entries.Find(slotKey, entry) && entry && entry->m_payload &&
-				entry->m_revision == revision)
+				entry->m_revision == revision &&
+				(!currentSceneState || entry->m_sceneState.m_configurationRevision == currentSceneState->m_configurationRevision))
 			{
 				entry->m_lastUsedFrame = frame;
 				if (currentSceneState)
