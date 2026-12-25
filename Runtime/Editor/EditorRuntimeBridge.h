@@ -2,6 +2,7 @@
 #include "Core/Defines.h"
 #include "Containers/Vector.h"
 #include "Editor/EditorViewportEvent.h"
+#include <glm/vec2.hpp>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -45,6 +46,7 @@ namespace Sailor::EditorRuntime
 	SAILOR_API bool ApplyPendingEditorViewportOnEngineThread();
 	SAILOR_API void DrainEditorRemoteViewportInputOnEngineThread();
 	void UpdateRuntimeGIWorkAllowanceOnEngineThread();
+	glm::ivec2 GetViewportInputExtent();
 	bool HasAppliedEditorRenderArea();
 	void PumpEditorRemoteViewportsOnEngineThread();
 }

@@ -10,6 +10,7 @@
 #include "Tasks/Scheduler.h"
 #include "AssetRegistry/AssetRegistry.h"
 #include "ImGuiInput.h"
+#include "Editor/EditorRuntimeBridge.h"
 
 #include "Memory/MemoryBlockAllocator.hpp"
 #include "RHI/Renderer.h"
@@ -123,21 +124,25 @@ void ImGuiApi::NewFrame()
 		io.DisplaySize = ImVec2(displayWidth, displayHeight);
 
 		const glm::ivec2 renderArea = window->GetRenderArea();
-#if defined(_WIN32) || defined(__linux__)
-		// These backends deliver input in render pixels. The GTK editor's hidden
-		// GLFW window can have a different size from the visible viewport.
-		io.DisplaySize = ImVec2(static_cast<float>(renderArea.x), static_cast<float>(renderArea.y));
-		io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
-#else
-		if (displayWidth > 0.0f && displayHeight > 0.0f && renderArea.x > 0 && renderArea.y > 0)
+		// Remote pointer events use the visible drawable, independent of the
+		// hidden window, Retina backing scale and internal scene resolution.
+		if (App::IsEditorMode())
 		{
-			io.DisplayFramebufferScale = ImVec2((float)renderArea.x / displayWidth, (float)renderArea.y / displayHeight);
+			const glm::ivec2 extent = EditorRuntime::GetViewportInputExtent();
+			const auto input = extent.x > 0 && extent.y > 0 ? extent : renderArea;
+			io.DisplaySize = ImVec2(static_cast<float>(input.x), static_cast<float>(input.y));
 		}
+#if defined(_WIN32) || defined(__linux__)
 		else
 		{
-			io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
+			io.DisplaySize = ImVec2(static_cast<float>(renderArea.x), static_cast<float>(renderArea.y));
 		}
 #endif
+		io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
+		if (io.DisplaySize.x > 0 && io.DisplaySize.y > 0 && renderArea.x > 0 && renderArea.y > 0)
+		{
+			io.DisplayFramebufferScale = ImVec2(renderArea.x / io.DisplaySize.x, renderArea.y / io.DisplaySize.y);
+		}
 	}
 	io.DeltaTime = deltaTime > 0.0f ? deltaTime : (1.0f / 60.0f);
 	if (!window)

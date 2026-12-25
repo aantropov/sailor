@@ -130,37 +130,134 @@ bool EditorViewport::BuildWorldRay(
 		return false;
 	}
 
-	const glm::mat4 viewProjection = projection * view;
-	glm::mat4 inverseViewProjection{};
-	if (!TryInvertTransformMatrix(viewProjection, inverseViewProjection))
+	// A perspective matrix is not an affine transform. Its upper 3x3 can
+	// approach singularity for a valid reversed-Z camera with a long far plane.
+	const auto inverse = glm::inverse(glm::dmat4(projection) * glm::dmat4(view));
+	const double x = 2.0 * pointerX / viewportWidth - 1.0;
+	const double y = 1.0 - 2.0 * pointerY / viewportHeight;
+	const auto nearH = inverse * glm::dvec4(x, y, 1.0, 1.0);
+	const auto middleH = inverse * glm::dvec4(x, y, 0.5, 1.0);
+	if (nearH.w == 0.0 || middleH.w == 0.0)
 	{
 		return false;
 	}
-
-	const float ndcX = (2.0f * pointerX / viewportWidth) - 1.0f;
-	const float ndcY = 1.0f - (2.0f * pointerY / viewportHeight);
-
-	// Sailor uses a Vulkan-style [0, 1] reversed-Z projection: near=1, far=0.
-	glm::vec4 nearPoint = inverseViewProjection * glm::vec4(ndcX, ndcY, 1.0f, 1.0f);
-	glm::vec4 farPoint = inverseViewProjection * glm::vec4(ndcX, ndcY, 0.0f, 1.0f);
-	if (std::abs(nearPoint.w) <= std::numeric_limits<float>::epsilon() ||
-		std::abs(farPoint.w) <= std::numeric_limits<float>::epsilon())
-	{
-		return false;
-	}
-
-	nearPoint /= nearPoint.w;
-	farPoint /= farPoint.w;
-	const glm::vec3 direction = glm::vec3(farPoint - nearPoint);
+	const auto start = glm::dvec3(nearH) / nearH.w;
+	const glm::vec3 nearPoint(start);
+	const glm::vec3 direction(glm::dvec3(middleH) / middleH.w - start);
 	const float directionLength = glm::length(direction);
-	if (!Math::AllFinite(nearPoint) || !Math::AllFinite(farPoint) ||
+	if (!Math::AllFinite(nearPoint) || !Math::AllFinite(direction) ||
 		!std::isfinite(directionLength) || directionLength <= std::numeric_limits<float>::epsilon())
 	{
 		return false;
 	}
 
-	outRay = Math::Ray(glm::vec3(nearPoint), direction / directionLength);
+	outRay = Math::Ray(nearPoint, direction / directionLength);
 	return true;
+}
+
+namespace
+{
+	// Preserve the ray parameter through non-uniform scale so hits on different
+	// instances are comparable in world units.
+	Math::Ray LocalRay(const Math::Ray& ray, const glm::mat4& inverse)
+	{
+		return { glm::vec3(inverse * glm::vec4(ray.GetOrigin(), 1.0f)),
+			glm::mat3(inverse) * ray.GetDirection() };
+	}
+
+	float PickSurface(const Math::Ray& ray, const TObjectPtr<GameObject>& object, float fallback)
+	{
+		const auto world = CalculateCurrentWorldMatrix(object);
+		float nearest = std::numeric_limits<float>::max();
+		bool hasSurface = false;
+		for (const auto& component : object->GetComponents())
+		{
+			const auto renderer = component.DynamicCast<MeshRendererComponent>();
+			if (!renderer || !renderer->GetModel() || !renderer->GetModel()->IsReady())
+			{
+				continue;
+			}
+
+			const auto& model = *renderer->GetModel();
+			const int32_t meshIndex = renderer->GetMeshIndex();
+			const auto& instances = model.GetBLASInstances(meshIndex);
+			const auto& meshes = model.GetPickMeshes();
+			if (instances.IsEmpty() && meshes.IsEmpty())
+			{
+				continue;
+			}
+			const glm::mat4 inverseWorld = glm::inverse(world);
+			if (!Math::AllFinite(inverseWorld))
+			{
+				continue;
+			}
+			hasSurface = true;
+			for (const auto& instance : instances)
+			{
+				const auto local = LocalRay(ray, instance.m_inverseModelMatrix * inverseWorld);
+				Math::RaycastHit hit{};
+				if (instance.m_geometry->m_blas->IntersectBVH(local, hit, 0, nearest))
+				{
+					nearest = std::max(0.0f, hit.m_rayLenght);
+				}
+			}
+			if (!instances.IsEmpty())
+			{
+				continue;
+			}
+
+			auto testMesh = [&](uint32_t index, const glm::mat4& inverse)
+			{
+				if (index >= meshes.Num() || !Math::AllFinite(inverse))
+				{
+					return;
+				}
+				const auto& mesh = meshes[index];
+				const auto local = LocalRay(ray, inverse);
+				if (Math::IntersectRayAABB(local, mesh.m_bounds.m_min, mesh.m_bounds.m_max, nearest) ==
+					std::numeric_limits<float>::max())
+				{
+					return;
+				}
+				const auto& positions = mesh.m_positions;
+				const auto& indices = mesh.m_indices;
+				for (size_t i = 0; i + 2 < indices.Num(); i += 3)
+				{
+					glm::vec2 barycentric{};
+					float distance = 0;
+					if (Math::IntersectRayTriangle(local.GetOrigin(), local.GetDirection(),
+						positions[indices[i]], positions[indices[i + 1]], positions[indices[i + 2]],
+						barycentric, distance) && distance >= 0 && distance < nearest)
+					{
+						nearest = distance;
+					}
+				}
+			};
+
+			if (meshIndex == Model::AllMeshes)
+			{
+				for (const auto& instance : model.GetRenderInstances())
+				{
+					testMesh(instance.m_renderMeshIndex, glm::inverse(instance.m_modelMatrix) * inverseWorld);
+				}
+				if (model.GetRenderInstances().IsEmpty())
+				{
+					for (uint32_t i = 0; i < meshes.Num(); ++i)
+					{
+						testMesh(i, inverseWorld);
+					}
+				}
+			}
+			else if (model.IsSourceMeshIndexValid(meshIndex))
+			{
+				for (uint32_t index : model.GetSourceMeshes()[meshIndex].m_renderMeshIndices)
+				{
+					testMesh(index, inverseWorld);
+				}
+			}
+		}
+		return hasSurface ? nearest : fallback;
+	}
 }
 
 bool EditorViewport::TryPickNearest(
@@ -188,7 +285,19 @@ bool EditorViewport::TryPickNearest(
 			continue;
 		}
 
-		const float distance = std::max(0.0f, rawDistance);
+		float distance = std::max(0.0f, rawDistance);
+		if (distance > outDistance + 0.0001f)
+		{
+			continue;
+		}
+		if (candidate.m_object)
+		{
+			distance = PickSurface(ray, candidate.m_object, distance);
+			if (distance == std::numeric_limits<float>::max())
+			{
+				continue;
+			}
+		}
 		const bool bCloser = distance + 0.0001f < outDistance;
 		const bool bTie = std::abs(distance - outDistance) <= 0.0001f;
 		if (bCloser || (bTie && (!outInstanceId || candidate.m_instanceId.ToString() < outInstanceId.ToString())))
@@ -914,7 +1023,7 @@ bool EditorViewportController::TraceViewportRay(
 				bUsesSelectableGeometry) &&
 			bUsesSelectableGeometry)
 		{
-			candidates.Add(PickCandidate{ gameObject->GetInstanceId(), bounds });
+			candidates.Add(PickCandidate{ gameObject->GetInstanceId(), bounds, gameObject });
 		}
 	}
 
@@ -1231,7 +1340,7 @@ void EditorViewportController::TickSelection(World& world)
 				bUsesSelectableGeometry) &&
 			bUsesSelectableGeometry)
 		{
-			candidates.Add(PickCandidate{ gameObject->GetInstanceId(), bounds });
+			candidates.Add(PickCandidate{ gameObject->GetInstanceId(), bounds, gameObject });
 		}
 	}
 

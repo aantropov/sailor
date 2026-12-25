@@ -1,4 +1,5 @@
 #include "ModelImporter.h"
+#include "Sailor.h"
 
 #include "AssetRegistry/AssetRegistry.h"
 #include "AssetRegistry/Animation/AnimationAssetInfo.h"
@@ -255,6 +256,7 @@ Tasks::TaskPtr<ModelPtr> ModelImporter::CreateModelTask(ModelPtr pModel, ModelAs
 		[pAssetInfo, pModel, bTransient, sourcePath = pAssetInfo->GetAssetFilepath(),
 			unitScale = options->GetUnitScale(), batchByMaterial = options->ShouldBatchByMaterial(),
 			flipTexcoordY = options->ShouldFlipTexcoordY(),
+			bPreparePicking = !bTransient && App::IsEditorMode(),
 			bKeepCpuBuffers = !bTransient && pAssetInfo->ShouldKeepCpuBuffers(),
 			bGenerateBLAS = !bTransient && pAssetInfo->ShouldGenerateBLAS()
 #if defined(SAILOR_MODEL_IMPORT_TEST_HOOKS)
@@ -298,6 +300,28 @@ Tasks::TaskPtr<ModelPtr> ModelImporter::CreateModelTask(ModelPtr pModel, ModelAs
 				}
 			}
 			pModel->ProceedCpuMeshes(bGenerateBLAS, bKeepCpuBuffers);
+			// Reuse the ray tracing acceleration structure when available. Otherwise
+			// retain only indexed positions from the original LOD for editor clicks.
+			if (bPreparePicking && !pModel->HasBLAS())
+			{
+				pModel->m_pickMeshes.Reserve(pData->m_parsedMeshes.Num());
+				for (const auto& mesh : pData->m_parsedMeshes)
+				{
+					if (!mesh.HasGeometry())
+					{
+						continue;
+					}
+					Model::PickMesh pick{};
+					pick.m_bounds = mesh.bounds;
+					pick.m_indices = mesh.outIndices;
+					pick.m_positions.Reserve(mesh.outVertices.Num());
+					for (const auto& vertex : mesh.outVertices)
+					{
+						pick.m_positions.Add(vertex.m_position);
+					}
+					pModel->m_pickMeshes.Add(std::move(pick));
+				}
+			}
 			return pData;
 		});
 
