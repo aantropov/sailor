@@ -165,7 +165,7 @@ namespace
 			glm::mat3(inverse) * ray.GetDirection() };
 	}
 
-	float PickSurface(const Math::Ray& ray, const TObjectPtr<GameObject>& object, float fallback)
+	bool PickSurface(const Math::Ray& ray, const TObjectPtr<GameObject>& object, float& distance)
 	{
 		const auto world = CalculateCurrentWorldMatrix(object);
 		float nearest = std::numeric_limits<float>::max();
@@ -223,6 +223,10 @@ namespace
 				const auto& indices = mesh.m_indices;
 				for (size_t i = 0; i + 2 < indices.Num(); i += 3)
 				{
+					if (indices[i] >= positions.Num() || indices[i + 1] >= positions.Num() || indices[i + 2] >= positions.Num())
+					{
+						continue;
+					}
 					glm::vec2 barycentric{};
 					float distance = 0;
 					if (Math::IntersectRayTriangle(local.GetOrigin(), local.GetDirection(),
@@ -256,7 +260,11 @@ namespace
 				}
 			}
 		}
-		return hasSurface ? nearest : fallback;
+		if (hasSurface)
+		{
+			distance = nearest;
+		}
+		return hasSurface;
 	}
 }
 
@@ -268,6 +276,7 @@ bool EditorViewport::TryPickNearest(
 {
 	outInstanceId = InstanceId::Invalid;
 	outDistance = std::numeric_limits<float>::max();
+	bool pickedSurface = false;
 
 	for (const auto& candidate : candidates)
 	{
@@ -286,23 +295,23 @@ bool EditorViewport::TryPickNearest(
 		}
 
 		float distance = std::max(0.0f, rawDistance);
-		if (distance > outDistance + 0.0001f)
+		if (pickedSurface && distance > outDistance + 0.0001f)
 		{
 			continue;
 		}
-		if (candidate.m_object)
+		// Collision volumes are useful for objects without a mesh, but an
+		// enclosing trigger must never obscure a visible triangle.
+		const bool surface = candidate.m_object && PickSurface(ray, candidate.m_object, distance);
+		if (distance == std::numeric_limits<float>::max() || (pickedSurface && !surface))
 		{
-			distance = PickSurface(ray, candidate.m_object, distance);
-			if (distance == std::numeric_limits<float>::max())
-			{
-				continue;
-			}
+			continue;
 		}
 		const bool bCloser = distance + 0.0001f < outDistance;
 		const bool bTie = std::abs(distance - outDistance) <= 0.0001f;
-		if (bCloser || (bTie && (!outInstanceId || candidate.m_instanceId.ToString() < outInstanceId.ToString())))
+		if ((surface && !pickedSurface) || bCloser || (bTie && (!outInstanceId || candidate.m_instanceId.ToString() < outInstanceId.ToString())))
 		{
 			outDistance = distance;
+			pickedSurface = surface;
 			outInstanceId = candidate.m_instanceId;
 		}
 	}

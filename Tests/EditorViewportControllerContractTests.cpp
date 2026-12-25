@@ -300,6 +300,7 @@ namespace
 		back->AddComponent<MeshRendererComponent>()->SetModel(b);
 		const auto bounds = MakeBounds({ -4, -2, -20 }, { 4, 2, -1 });
 		const TVector<EditorViewport::PickCandidate> candidates = {
+			{ ParseInstanceId("0000000000000010"), MakeBounds({ -1, -1, -20 }, { 1, 1, 1 }) },
 			{ front->GetInstanceId(), bounds, front }, { back->GetInstanceId(), bounds, back }
 		};
 		InstanceId id;
