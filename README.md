@@ -2,7 +2,7 @@
 
 **An independent C++20 game engine with a built-in editor, Vulkan support on macOS, Windows and Linux, and WebGPU support in the browser.**
 
-[Download](https://github.com/aantropov/sailor/releases) · [Watch the Belgrade demo](https://youtu.be/m1fCA8rnSTc) · [Documentation](https://github.com/aantropov/sailor/wiki) · [Build from source](BUILDING.md)
+[Watch the Belgrade demo](https://youtu.be/m1fCA8rnSTc) · [Documentation](https://github.com/aantropov/sailor/wiki) · [Build from source](BUILDING.md)
 
 [![Watch Zombie runners in Belgrade on YouTube — crowds in Dorćol by day and night, a street corner and an aerial view of Kalemegdan](.github/media/belgrade-cover.jpg)](https://youtu.be/m1fCA8rnSTc)
 
