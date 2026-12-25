@@ -30,7 +30,7 @@ namespace SailorEditor.Views
         readonly ICommandDispatcher dispatcher;
         readonly IActionContextProvider contextProvider;
         readonly InspectorPendingEditCoordinator inspectorPendingEditCoordinator;
-        readonly ObservableCollection<ContentListRow> visibleRows = [];
+        readonly TreeRows<ContentListRow> visibleRows = [];
         readonly HashSet<int> expandedFolderIds = [];
         CancellationTokenSource? searchLoad;
         readonly Dictionary<string, object> rowModelsById = new(StringComparer.Ordinal);
@@ -735,8 +735,12 @@ namespace SailorEditor.Views
             searchLoad = request;
             try
             {
-                PopulateRows(contentStore.Projection);
-                await service.LoadSearchFoldersAsync(request.Token);
+                var loading = service.LoadSearchFoldersAsync(request.Token);
+                if (!loading.IsCompleted)
+                {
+                    PopulateRows(contentStore.Projection);
+                }
+                await loading;
             }
             catch (OperationCanceledException) when (request.IsCancellationRequested)
             {
@@ -885,7 +889,7 @@ namespace SailorEditor.Views
             if (filter.Error is not null)
             {
                 Search.ShowStatus(null);
-                ContentRowReconciler.Reconcile(visibleRows, rows, row => row.Id);
+                visibleRows.Clear();
                 return;
             }
 
@@ -914,7 +918,10 @@ namespace SailorEditor.Views
                 AppendChildren(rows, foldersByParent, assetsByFolder, foldersById, -1, projection.TopLevelDepth, projection);
             }
 
-            ContentRowReconciler.Reconcile(visibleRows, rows, row => row.Id);
+            if (!visibleRows.TryReplaceLargeChange(rows))
+            {
+                ContentRowReconciler.Reconcile(visibleRows, rows, row => row.Id);
+            }
             foreach (var border in rowBorders)
             {
                 UpdateRowHighlight(border);

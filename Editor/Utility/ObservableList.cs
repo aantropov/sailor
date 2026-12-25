@@ -86,7 +86,9 @@ namespace SailorEditor.Utility
 
         public bool Accepts(Type type) => type == typeof(ObservableList<T>);
 
-        public object ReadYaml(IParser parser, Type type)
+        IDeserializer? itemDeserializer;
+
+        IDeserializer CreateItemDeserializer()
         {
             var deserializerBuilder = SerializationUtils.CreateDeserializerBuilder();
 
@@ -95,8 +97,12 @@ namespace SailorEditor.Utility
                 deserializerBuilder.WithTypeConverter(valueConverter);
             }
 
-            var deserializer = deserializerBuilder.Build();
+            return deserializerBuilder.Build();
+        }
 
+        public object ReadYaml(IParser parser, Type type)
+        {
+            var deserializer = itemDeserializer ??= CreateItemDeserializer();
             var list = new ObservableList<T>();
             if (parser.Current is SequenceStart)
             {

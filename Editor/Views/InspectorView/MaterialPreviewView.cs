@@ -17,7 +17,8 @@ public sealed class MaterialPreviewView : ContentView
     readonly Button toggle;
     readonly List<VisualElement> visibilityAncestors = [];
     EngineService? engine;
-    MaterialFile? material;
+    AssetFile? asset;
+    readonly string idleText;
     MaterialPreviewController? controller;
     ShellState? shellState;
     RenderViewFocusCoordinator? focusCoordinator;
@@ -34,17 +35,20 @@ public sealed class MaterialPreviewView : ContentView
     float distance = 3;
     internal int ReceivedWheelEvents { get; private set; }
 
-    public MaterialPreviewView()
+    public MaterialPreviewView(bool isModel = false)
     {
-        AutomationId = "MaterialPreview";
+        var prefix = isModel ? "ModelPreview" : "MaterialPreview";
+        var kind = isModel ? "model" : "material";
+        idleText = $"Start the engine to preview this {kind}.";
+        AutomationId = prefix;
         previewImage = new Image
         {
-            AutomationId = "MaterialPreviewImage",
+            AutomationId = prefix + "Image",
             Aspect = Aspect.AspectFit,
             HeightRequest = 224,
             HorizontalOptions = LayoutOptions.Fill
         };
-        SemanticProperties.SetDescription(previewImage, "Rendered material preview. Drag to orbit, scroll to zoom.");
+        SemanticProperties.SetDescription(previewImage, $"Rendered {kind} preview. Drag to orbit, scroll to zoom.");
         previewBorder = new Border
         {
             Content = previewImage,
@@ -69,20 +73,21 @@ public sealed class MaterialPreviewView : ContentView
             HorizontalOptions = LayoutOptions.Fill
         };
         primitive.SelectedIndexChanged += (_, _) => QueueSnapshot();
-        var focus = new Button { AutomationId = "MaterialPreviewFocus", Text = "Focus", Padding = new Thickness(8, 3) };
+        var focus = new Button { AutomationId = prefix + "Focus", Text = "Focus", Padding = new Thickness(8, 3) };
         focus.Clicked += (_, _) => ResetCamera();
         var shapeControls = new Grid
         {
             ColumnDefinitions = [new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Auto)],
             ColumnSpacing = 6
         };
+        primitive.IsVisible = !isModel;
         shapeControls.Add(primitive, 0, 0);
         shapeControls.Add(focus, 1, 0);
 
         status = new Label
         {
-            AutomationId = "MaterialPreviewStatus",
-            Text = "Start the engine to preview this material.",
+            AutomationId = prefix + "Status",
+            Text = idleText,
             FontSize = 11,
             LineBreakMode = LineBreakMode.WordWrap
         };
@@ -91,7 +96,7 @@ public sealed class MaterialPreviewView : ContentView
             Spacing = 4,
             Children = { previewBorder, shapeControls, status }
         };
-        toggle = new Button { AutomationId = "MaterialPreviewToggle", Text = "Hide", Padding = new Thickness(8, 3) };
+        toggle = new Button { AutomationId = prefix + "Toggle", Text = "Hide", Padding = new Thickness(8, 3) };
         toggle.Clicked += (_, _) =>
         {
             expanded = !expanded;
@@ -103,13 +108,13 @@ public sealed class MaterialPreviewView : ContentView
         {
             ColumnDefinitions = [new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Auto)]
         };
-        heading.Add(new Label { Text = "Material preview", FontAttributes = FontAttributes.Bold, VerticalOptions = LayoutOptions.Center }, 0, 0);
+        heading.Add(new Label { Text = isModel ? "Model preview" : "Material preview", FontAttributes = FontAttributes.Bold, VerticalOptions = LayoutOptions.Center }, 0, 0);
         heading.Add(toggle, 1, 0);
         Content = new VerticalStackLayout { Spacing = 6, Margin = new Thickness(0, 8), Children = { heading, previewContent } };
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
         SizeChanged += (_, _) => SyncContext();
-        BindingContextChanged += (_, _) => BindMaterial();
+        BindingContextChanged += (_, _) => BindAsset();
     }
 
     void OnLoaded(object? sender, EventArgs args)
@@ -127,7 +132,7 @@ public sealed class MaterialPreviewView : ContentView
         controller = new MaterialPreviewController(engine);
         controller.Changed += OnPreviewChanged;
         ObserveVisibility();
-        BindMaterial();
+        BindAsset();
     }
 
     void OnUnloaded(object? sender, EventArgs args)
@@ -142,11 +147,11 @@ public sealed class MaterialPreviewView : ContentView
         shellState = null;
         UpdateFocusVisual();
         snapshotQueued = false;
-        if (material is not null)
+        if (asset is not null)
         {
-            material.PropertyChanged -= OnMaterialChanged;
+            asset.PropertyChanged -= OnAssetChanged;
         }
-        material = null;
+        asset = null;
         materialYaml = null;
         if (engine is not null)
         {
@@ -163,17 +168,17 @@ public sealed class MaterialPreviewView : ContentView
         previewImage.Source = null;
     }
 
-    void BindMaterial()
+    void BindAsset()
     {
-        if (material is not null)
+        if (asset is not null)
         {
-            material.PropertyChanged -= OnMaterialChanged;
+            asset.PropertyChanged -= OnAssetChanged;
         }
-        material = loaded ? BindingContext as MaterialFile : null;
+        asset = loaded && BindingContext is MaterialFile or ModelFile ? (AssetFile)BindingContext : null;
         materialYaml = null;
-        if (material is not null)
+        if (asset is not null)
         {
-            material.PropertyChanged += OnMaterialChanged;
+            asset.PropertyChanged += OnAssetChanged;
         }
         SyncContext();
     }
@@ -213,7 +218,7 @@ public sealed class MaterialPreviewView : ContentView
         }
     }
 
-    bool CanPreview() => loaded && expanded && Window is not null && material is not null && engine?.IsRunning == true &&
+    bool CanPreview() => loaded && expanded && Window is not null && asset is not null && engine?.IsRunning == true &&
         Width > 0 && Height > 0 && visibilityAncestors.All(parent => parent.IsVisible && parent.Width != 0 && parent.Height != 0);
 
     void SyncContext()
@@ -227,20 +232,20 @@ public sealed class MaterialPreviewView : ContentView
         {
             focusCoordinator?.ReleaseIfOwned();
         }
-        var changed = controller.SetContext(material, engine.Generation, active);
+        var changed = controller.SetContext(asset, engine.Generation, active);
         if (active && changed)
         {
             QueueSnapshot();
         }
         if (!engine.IsRunning)
         {
-            status.Text = "Start the engine to preview this material.";
+            status.Text = idleText;
         }
     }
 
     void OnEngineStateChanged(EngineLifecycleState state) => SyncContext();
 
-    void OnMaterialChanged(object? sender, PropertyChangedEventArgs args) => Dispatcher.Dispatch(() =>
+    void OnAssetChanged(object? sender, PropertyChangedEventArgs args) => Dispatcher.Dispatch(() =>
     {
         materialYaml = null;
         QueueSnapshot();
@@ -256,16 +261,16 @@ public sealed class MaterialPreviewView : ContentView
         Dispatcher.Dispatch(() =>
         {
             snapshotQueued = false;
-            if (!CanPreview() || controller is null || material is null)
+            if (!CanPreview() || controller is null || asset is null)
             {
                 return;
             }
             try
             {
                 controller.Update(new MaterialPreviewSnapshot(
-                    materialYaml ??= material.CreatePreviewSnapshot(),
+                    asset is MaterialFile material ? (materialYaml ??= material.CreatePreviewSnapshot()) : string.Empty,
                     (PreviewPrimitive)(Math.Max(primitive.SelectedIndex, 0) + 1),
-                    yaw, pitch, distance));
+                    yaw, pitch, distance, ModelFileId: asset is ModelFile model ? model.FileId.Value : string.Empty));
             }
             catch (Exception exception)
             {
@@ -297,7 +302,7 @@ public sealed class MaterialPreviewView : ContentView
             status.Text = state.IsLoading ? "Rendering…" :
                 !string.IsNullOrEmpty(state.Diagnostic) ? state.Diagnostic :
                 state.Png is not null ? "Drag to orbit. Scroll to zoom. Focus resets the camera." :
-                "Start the engine to preview this material.";
+                idleText;
         });
     }
 

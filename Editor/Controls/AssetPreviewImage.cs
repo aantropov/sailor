@@ -135,7 +135,7 @@ public sealed class AssetPreviewImage : Image
     {
         try
         {
-            var asset = await assetsService!.ResolveAssetAsync(new FileId(requestedFileId), cancellation.Token);
+            var asset = await assetsService!.FindIndexedAssetAsync(new FileId(requestedFileId), cancellation.Token);
             if (asset is not null)
             {
                 await asset.EnsureMetadataLoadedAsync(cancellation.Token);

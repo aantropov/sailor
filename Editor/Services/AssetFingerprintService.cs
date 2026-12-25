@@ -76,6 +76,10 @@ sealed class AssetFingerprintService : IDisposable
             filename);
     }
 
+    // Workspace images are external files. Each native image request needs its own stream.
+    static ImageSource OpenPreview(string path) =>
+        ImageSource.FromStream(() => File.OpenRead(path));
+
     public ImageSource? TryGetCachedPreview(AssetFile asset)
     {
         if (asset is ModelFile or MaterialFile)
@@ -90,7 +94,7 @@ sealed class AssetFingerprintService : IDisposable
 
         var fingerprintPath = GetFingerprintPath(asset.FileId);
         return fingerprintPath is not null && File.Exists(fingerprintPath)
-            ? ImageSource.FromFile(fingerprintPath)
+            ? OpenPreview(fingerprintPath)
             : null;
     }
 
@@ -190,18 +194,18 @@ sealed class AssetFingerprintService : IDisposable
                 fingerprintPath,
                 cancellationToken);
             if (generatedPath is not null)
-                return ImageSource.FromFile(generatedPath);
+                return OpenPreview(generatedPath);
         }
         else if (texture.Asset?.Exists == true &&
                  await CanDecodeImageAsync(
                      texture.Asset.FullName,
                      cancellationToken))
         {
-            return ImageSource.FromFile(texture.Asset.FullName);
+            return OpenPreview(texture.Asset.FullName);
         }
 
         return fingerprintPath is not null && File.Exists(fingerprintPath)
-            ? ImageSource.FromFile(fingerprintPath)
+            ? OpenPreview(fingerprintPath)
             : null;
     }
 

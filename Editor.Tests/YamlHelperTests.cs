@@ -1,11 +1,33 @@
 using System.Globalization;
 using SailorEditor.Helpers;
+using SailorEditor.Utility;
 using YamlDotNet.RepresentationModel;
 
 namespace Editor.Tests;
 
 public sealed class YamlHelperTests
 {
+    [Fact]
+    public void RepeatedLists_KeepIndependentValuesAndItemNotifications()
+    {
+        var reader = SerializationUtils.CreateDeserializerBuilder()
+            .WithTypeConverter(new ObservableListConverter<Observable<int>>(
+                [new ObservableObjectYamlConverter<int>()]))
+            .Build();
+        var lists = reader.Deserialize<List<ObservableList<Observable<int>>>>(
+            "[[1, 2], [], [1]]");
+
+        Assert.Empty(lists[1]);
+        Assert.Equal(2, lists[0][1].Value);
+        var changes = 0;
+        lists[0].ItemChanged += (_, _) => changes++;
+        lists[2][0].Value = 9;
+        Assert.Equal(1, lists[0][0].Value);
+        Assert.Equal(0, changes);
+        lists[0][0].Value = 4;
+        Assert.Equal(1, changes);
+    }
+
     [Fact]
     public void TypedLookups_OnlyReturnMatchingNodeKinds()
     {

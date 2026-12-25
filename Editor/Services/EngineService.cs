@@ -300,6 +300,7 @@ namespace SailorEditor.Services
         }
 
         public event Action<string[]> OnPullMessagesAction = delegate { };
+        internal Func<string, Action>? PrepareWorldUpdate { get; set; }
         public event Action<string> OnUpdateCurrentWorldAction = delegate { };
 
         public EngineTypes EngineTypes => Volatile.Read(ref editorTypes);
@@ -1278,7 +1279,7 @@ namespace SailorEditor.Services
                 serializedWorld = serializedWorldResult.SerializedWorld;
                 serializedWorldSequence = serializedWorldResult.Sequence;
 #endif
-                QueueWorldUpdate(serializedWorld, generation, serializedWorldSequence);
+                await QueueWorldUpdateAsync(serializedWorld, generation, serializedWorldSequence).ConfigureAwait(false);
 
                 var bootstrapMessages = await PullMessagesAsync(
                     generation,
@@ -1338,17 +1339,25 @@ namespace SailorEditor.Services
                     }
                 }, 100, 100, pollCancellation.Token, generation));
 
+                var startupEpoch = EditorViewportEventEpoch;
                 pollTasks.Add(RunPeriodicTaskAsync(async () =>
                 {
+                    if (startupEpoch != EditorViewportEventEpoch)
+                    {
+                        return;
+                    }
                     var serializedWorldResult =
                         await SerializeWorldAsync(
                         generation,
                         cancellationToken: pollCancellation.Token)
                         .ConfigureAwait(false);
-                    QueueWorldUpdate(
-                        serializedWorldResult.SerializedWorld,
-                        generation,
-                        serializedWorldResult.Sequence);
+                    if (startupEpoch == EditorViewportEventEpoch)
+                    {
+                        await QueueWorldUpdateAsync(
+                            serializedWorldResult.SerializedWorld,
+                            generation,
+                            serializedWorldResult.Sequence).ConfigureAwait(false);
+                    }
                 }, 1500, 0, pollCancellation.Token, generation));
 
                 var session = new EngineSession
@@ -2209,23 +2218,31 @@ namespace SailorEditor.Services
             return identity;
         }
 
-        void QueueWorldUpdate(string serializedWorld, long generation, long snapshotSequence)
+        async Task QueueWorldUpdateAsync(string serializedWorld, long generation, long snapshotSequence)
         {
             if (string.IsNullOrEmpty(serializedWorld) || !IsGenerationActive(generation, allowStarting: true))
             {
                 return;
             }
 
+            var apply = await PrepareWorldAsync(serializedWorld).ConfigureAwait(false);
             MainThread.BeginInvokeOnMainThread(() =>
             {
-                PublishWorldUpdate(serializedWorld, generation, snapshotSequence, allowStarting: true);
+                PublishWorldUpdate(serializedWorld, generation, snapshotSequence, apply, allowStarting: true);
             });
+        }
+
+        Task<Action?> PrepareWorldAsync(string yaml)
+        {
+            var prepare = PrepareWorldUpdate;
+            return prepare is null ? Task.FromResult<Action?>(null) : Task.Run<Action?>(() => prepare(yaml));
         }
 
         void PublishWorldUpdate(
             string serializedWorld,
             long generation,
             long snapshotSequence,
+            Action? apply,
             bool allowStarting = false)
         {
             if (string.IsNullOrEmpty(serializedWorld) ||
@@ -2236,7 +2253,10 @@ namespace SailorEditor.Services
             }
 
             if (IsGenerationActive(generation, allowStarting))
+            {
+                apply?.Invoke();
                 OnUpdateCurrentWorldAction?.Invoke(serializedWorld);
+            }
         }
 
         static bool TryParseEditorTypes(
@@ -2560,21 +2580,9 @@ namespace SailorEditor.Services
                     .ConfigureAwait(false);
             if (!string.IsNullOrEmpty(snapshot.SerializedWorld))
             {
-                if (MainThread.IsMainThread)
-                {
-                    PublishWorldUpdate(
-                        snapshot.SerializedWorld,
-                        generation,
-                        snapshot.Sequence);
-                }
-                else
-                {
-                    await MainThread.InvokeOnMainThreadAsync(() =>
-                        PublishWorldUpdate(
-                            snapshot.SerializedWorld,
-                            generation,
-                            snapshot.Sequence));
-                }
+                var apply = await PrepareWorldAsync(snapshot.SerializedWorld).ConfigureAwait(false);
+                await MainThread.InvokeOnMainThreadAsync(() =>
+                    PublishWorldUpdate(snapshot.SerializedWorld, generation, snapshot.Sequence, apply));
             }
         }
 

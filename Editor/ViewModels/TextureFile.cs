@@ -86,11 +86,15 @@ public partial class TextureFile : AssetFile
         {
             try
             {
-                await PrepareInspectorResources();
                 var preview = await MauiProgram
                     .GetService<AssetFingerprintService>()
                     .LoadTexturePreviewAsync(this, cancellationToken);
-                LoadRuntimeDataWithoutDirtyTracking(() => Texture = preview);
+                LoadRuntimeDataWithoutDirtyTracking(() =>
+                {
+                    Texture = preview;
+                    OnPropertyChanged(nameof(Texture));
+                    OnPropertyChanged(nameof(IsImageLoaded));
+                });
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -135,7 +139,10 @@ public partial class TextureFile : AssetFile
 
                 DisplayName = GlbTextureIndex == -1 ? Asset.Name : $"{AssetInfo.Name} (Texture {GlbTextureIndex})";
 
+                Texture = null;
                 IsLoaded = false;
+                OnPropertyChanged(nameof(Texture));
+                OnPropertyChanged(nameof(IsImageLoaded));
             });
         }
         catch (Exception ex)

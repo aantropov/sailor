@@ -16,7 +16,6 @@ namespace SailorEditor.Services
     {
         readonly EngineService engineService;
         readonly AssetsService assetsService;
-        Action<string> worldUpdateHandler = delegate { };
         long workspaceEpoch;
 
         class WorldCache
@@ -41,7 +40,7 @@ namespace SailorEditor.Services
             engineService = MauiProgram.GetService<EngineService>();
             assetsService = MauiProgram.GetService<AssetsService>();
             assetsService.Changed += RebindCurrentWorldAsset;
-            SubscribeToWorldUpdates();
+            engineService.PrepareWorldUpdate = PrepareWorldUpdate;
         }
 
         void RebindCurrentWorldAsset()
@@ -75,17 +74,16 @@ namespace SailorEditor.Services
             IsCurrentWorldUntitled = result.IsUntitled;
         }
 
-        void SubscribeToWorldUpdates()
+        Action PrepareWorldUpdate(string yaml)
         {
-            var subscribedEpoch = WorkspaceEpoch;
-            worldUpdateHandler = yaml => TryPopulateWorld(yaml, subscribedEpoch);
-            engineService.OnUpdateCurrentWorldAction += worldUpdateHandler;
+            var epoch = WorkspaceEpoch;
+            var world = ReadWorld(yaml);
+            return () => ApplyWorld(world, epoch);
         }
 
         public void ResetForWorkspaceChange()
         {
             Interlocked.Increment(ref workspaceEpoch);
-            engineService.OnUpdateCurrentWorldAction -= worldUpdateHandler;
 
             worldCaches.Clear();
             currentCache = new WorldCache();
@@ -94,7 +92,6 @@ namespace SailorEditor.Services
             IsCurrentWorldUntitled = false;
             GameObjects.Clear();
 
-            SubscribeToWorldUpdates();
             OnUpdateWorldAction?.Invoke(Current);
         }
 
@@ -904,18 +901,44 @@ namespace SailorEditor.Services
             if (expectedWorkspaceEpoch != WorkspaceEpoch)
                 return false;
 
+            return ApplyWorld(ReadWorld(yaml), expectedWorkspaceEpoch);
+        }
+
+        static World ReadWorld(string yaml)
+        {
+            using var perfScope = EditorPerf.Scope("WorldService.ReadWorld");
+            var world = SerializationUtils.CreateDeserializerBuilder()
+                .WithTypeConverter(new WorldYamlConverter())
+                .Build().Deserialize<World>(yaml);
+            if (world is null)
+            {
+                return null;
+            }
+
+            // These objects are detached until publication. Initialize their undo baselines here.
+            foreach (var prefab in world.Prefabs)
+            {
+                prefab.GameObjects ??= [];
+                prefab.Components ??= [];
+                foreach (var component in prefab.Components)
+                {
+                    component.Initialize();
+                }
+                foreach (var gameObject in prefab.GameObjects)
+                {
+                    gameObject.Initialize();
+                }
+            }
+            return world;
+        }
+
+        bool ApplyWorld(World world, long expectedWorkspaceEpoch)
+        {
             using var perfScope = EditorPerf.Scope("WorldService.PopulateWorld");
-
-            var deserializer = SerializationUtils.CreateDeserializerBuilder()
-            .WithTypeConverter(new WorldYamlConverter())
-            .Build();
-
-            var world = deserializer.Deserialize<World>(yaml);
-            if (world == null)
+            if (world is null || expectedWorkspaceEpoch != WorkspaceEpoch)
+            {
                 return false;
-
-            if (expectedWorkspaceEpoch != WorkspaceEpoch)
-                return false;
+            }
 
             GameObjects.Clear();
             Current.Prefabs.Clear();
@@ -939,24 +962,14 @@ namespace SailorEditor.Services
             int prefabIndex = 0;
             foreach (var prefab in world.Prefabs)
             {
-                prefab.GameObjects ??= [];
-                prefab.Components ??= [];
-
-                var newPrefab = (Prefab)prefab.Clone();
-                newPrefab.GameObjects.Clear();
-                newPrefab.Components.Clear();
-
                 foreach (var component in prefab.Components)
                 {
-                    component.Initialize();
                     componentsDict[component.InstanceId] = component;
-                    newPrefab.Components.Add(component);
                 }
 
                 foreach (var go in prefab.GameObjects)
                 {
                     var gameObject = go;
-                    gameObject.Initialize();
                     gameObjectsDict[go.InstanceId] = gameObject;
 
                     gameObject.PrefabIndex = prefabIndex;
@@ -966,12 +979,10 @@ namespace SailorEditor.Services
                         componentOwnersDict[component.InstanceId] = gameObject;
                         component.DisplayName = $"{go.DisplayName} ({component.Typename.Name})";
                     }
-
-                    newPrefab.GameObjects.Add(gameObject);
                 }
 
-                Current.Prefabs.Add(newPrefab);
-                GameObjects.Add([.. newPrefab.GameObjects]);
+                Current.Prefabs.Add(prefab);
+                GameObjects.Add([.. prefab.GameObjects]);
 
                 prefabIndex++;
             }

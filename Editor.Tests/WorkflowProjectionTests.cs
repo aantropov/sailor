@@ -7,6 +7,23 @@ namespace Editor.Tests;
 public sealed class WorkflowProjectionTests
 {
     [Fact]
+    public void LargeTreeChangesPublishOnceAndSmallEditsUseReconciliation()
+    {
+        var rows = new TreeRows<int>();
+        var notifications = new List<NotifyCollectionChangedAction>();
+        rows.CollectionChanged += (_, change) => notifications.Add(change.Action);
+        var all = Enumerable.Range(0, 2000).ToArray();
+        Assert.True(rows.TryReplaceLargeChange(all));
+        Assert.True(rows.TryReplaceLargeChange(all.Reverse().ToArray()));
+        Assert.Equal(all.Reverse(), rows);
+        Assert.True(rows.TryReplaceLargeChange([5, 6]));
+        Assert.False(rows.TryReplaceLargeChange([5, 7]));
+        Assert.Equal(new[] { 5, 6 }, rows);
+        Assert.Equal(3, notifications.Count);
+        Assert.All(notifications, action => Assert.Equal(NotifyCollectionChangedAction.Reset, action));
+    }
+
+    [Fact]
     public void TreeFilter_SearchesCollapsedPrefabChildrenWithoutChangingExpansion()
     {
         var roots = HierarchyProjectionBuilder.Build(

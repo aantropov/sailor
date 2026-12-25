@@ -33,6 +33,8 @@ namespace SailorEditor.Services
         bool _assetReloadPending;
         readonly SemaphoreSlim _folderLoadLock = new(1, 1);
         readonly AssetCacheIndexStore _assetCacheIndexStore = new();
+        volatile Dictionary<string, AssetCacheIndexEntry> _metadataIndex = [];
+        Dictionary<string, IndexedDirectory> _indexedDirectories = [];
         Task _assetCacheIndexLoadTask = Task.CompletedTask;
         EngineLaunchContext? _activeLaunchContext;
         CancellationTokenSource? _pendingFilesystemReload;
@@ -1505,6 +1507,7 @@ namespace SailorEditor.Services
             // Folder loads append children. Walk that growing list on the UI thread,
             // and publish once instead of rebuilding the tree after each directory.
             var generation = Interlocked.Read(ref _contentGeneration);
+            await Volatile.Read(ref _assetCacheIndexLoadTask).WaitAsync(cancellationToken);
             bool changed = false;
             try
             {
@@ -1559,6 +1562,12 @@ namespace SailorEditor.Services
                 if (folder is null || folder.IsLoaded ||
                     generation != Interlocked.Read(ref _contentGeneration))
                 {
+                    return;
+                }
+
+                if (!notify && MainThread.IsMainThread && _indexedDirectories.TryGetValue(folder.FullPath, out var indexed) && indexed.Complete)
+                {
+                    MergeIndexedDirectory(folder, indexed);
                     return;
                 }
 
@@ -1631,7 +1640,7 @@ namespace SailorEditor.Services
                         canonicalPath)));
         }
 
-        public async Task<AssetFile?> ResolveAssetAsync(
+        internal async Task<AssetFile?> FindIndexedAssetAsync(
             FileId fileId,
             CancellationToken cancellationToken = default)
         {
@@ -1651,6 +1660,14 @@ namespace SailorEditor.Services
                     Assets.TryGetValue(fileId, out var current) ? current : null);
             }
 
+            return asset;
+        }
+
+        public async Task<AssetFile?> ResolveAssetAsync(
+            FileId fileId,
+            CancellationToken cancellationToken = default)
+        {
+            var asset = await FindIndexedAssetAsync(fileId, cancellationToken);
             if (asset is null)
             {
                 return null;
@@ -1742,6 +1759,8 @@ namespace SailorEditor.Services
             Root = new ProjectRoot { Name = string.Empty, Id = ActiveProjectRootId };
             Folders = [];
             Assets = [];
+            _metadataIndex = [];
+            _indexedDirectories = [];
             Files = [];
             CurrentProjectRootPath = string.Empty;
             _activeLaunchContext = null;
@@ -1774,6 +1793,8 @@ namespace SailorEditor.Services
 
             Folders = [];
             Assets = [];
+            _metadataIndex = [];
+            _indexedDirectories = [];
             Files = [];
             _folderIdAllocator = new ProjectContentFolderIdAllocator();
             _visitedDirectories = new HashSet<string>(ProjectContentPathPolicy.PathComparer);
@@ -1858,9 +1879,10 @@ namespace SailorEditor.Services
                                 engineTypes,
                                 cancellation)
                             : [];
-                        return new AssetCacheIndexBackgroundResult(
-                            result,
-                            preparedEntries);
+                        var directories = result.Succeeded
+                            ? IndexDirectories(launchContext, _engineContentDirectory, preparedEntries, cancellation)
+                            : [];
+                        return new AssetCacheIndexBackgroundResult(result, preparedEntries, directories);
                     },
                     cancellation).ConfigureAwait(false);
                 var result = backgroundResult.LoadResult;
@@ -1882,6 +1904,7 @@ namespace SailorEditor.Services
                         return;
                     }
 
+                    _indexedDirectories = backgroundResult.Directories;
                     MergeAssetCacheIndex(backgroundResult.PreparedEntries);
                     Changed?.Invoke();
                 });
@@ -2035,25 +2058,130 @@ namespace SailorEditor.Services
 
         private sealed record PreparedAssetCacheEntry(
             FileId FileId,
-            AssetFile Asset);
+            AssetFile Asset,
+            AssetCacheIndexEntry Source);
 
         private sealed record AssetCacheIndexBackgroundResult(
             AssetCacheIndexLoadResult LoadResult,
-            IReadOnlyList<PreparedAssetCacheEntry> PreparedEntries);
+            IReadOnlyList<PreparedAssetCacheEntry> PreparedEntries,
+            Dictionary<string, IndexedDirectory> Directories);
+
+        private sealed class IndexedDirectory
+        {
+            public List<string> Children { get; } = [];
+            public List<AssetFile> Assets { get; } = [];
+            public bool Complete { get; set; } = true;
+        }
+
+        // Inventory names once alongside the cache. Empty folders and uncached metadata
+        // are absent from the native asset index.
+        private static Dictionary<string, IndexedDirectory> IndexDirectories(
+            EngineLaunchContext context, string engineRoot, IReadOnlyList<PreparedAssetCacheEntry> entries,
+            CancellationToken token)
+        {
+            var comparer = ProjectContentPathPolicy.PathComparer;
+            var directories = new Dictionary<string, IndexedDirectory>(comparer);
+            var metadata = new Dictionary<string, PreparedAssetCacheEntry>(entries.Count, comparer);
+            foreach (var entry in entries)
+            {
+                metadata[entry.Asset.AssetInfo.FullName] = entry;
+            }
+            var pending = new Stack<DirectoryInfo>();
+            pending.Push(new DirectoryInfo(ProjectContentPathPolicy.NormalizeRoot(context.ContentDirectory)));
+            if (context.Mode == EditorProjectMode.Workspace)
+            {
+                pending.Push(new DirectoryInfo(engineRoot));
+            }
+            while (pending.TryPop(out var directory))
+            {
+                token.ThrowIfCancellationRequested();
+                var current = new IndexedDirectory();
+                if (!directories.TryAdd(directory.FullName, current))
+                {
+                    continue;
+                }
+                try
+                {
+                    foreach (var item in directory.EnumerateFileSystemInfos())
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if ((item.Attributes & FileAttributes.ReparsePoint) != 0)
+                        {
+                            current.Complete = false;
+                        }
+                        else if (item is DirectoryInfo child)
+                        {
+                            if (!ProjectContentInternalPathPolicy.IsTransactionDirectory(child.FullName))
+                            {
+                                current.Children.Add(child.FullName);
+                                pending.Push(child);
+                            }
+                        }
+                        else if (item.Extension.Equals(".asset", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (metadata.TryGetValue(item.FullName, out var entry) &&
+                                entry.Source.MatchesMetadataTime(item.LastWriteTimeUtc) && entry.Asset.Asset.Exists)
+                            {
+                                current.Assets.Add(entry.Asset);
+                            }
+                            else
+                            {
+                                current.Complete = false;
+                            }
+                        }
+                    }
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    current.Complete = false;
+                }
+            }
+            return directories;
+        }
+
+        private void MergeIndexedDirectory(AssetFolder folder, IndexedDirectory directory)
+        {
+            var root = folder.ProjectRootId == EngineProjectRootId ? _engineContentDirectory : CurrentProjectRootPath;
+            foreach (var path in directory.Children)
+            {
+                Folders.Add(new AssetFolder
+                {
+                    Id = _folderIdAllocator.Allocate(folder.ProjectRootId, Path.GetRelativePath(root, path), true),
+                    ProjectRootId = folder.ProjectRootId,
+                    ParentFolderId = folder.Id,
+                    FullPath = path,
+                    Name = Path.GetFileName(path),
+                    IsReadOnly = folder.IsReadOnly,
+                    HasChildren = !_indexedDirectories.TryGetValue(path, out var child) ||
+                        !child.Complete || child.Children.Count > 0 || child.Assets.Count > 0
+                });
+            }
+            foreach (var asset in directory.Assets)
+            {
+                asset.FolderId = folder.Id;
+                Files.Add(asset);
+            }
+            folder.IsLoaded = true;
+            folder.HasChildren = directory.Children.Count > 0 || directory.Assets.Count > 0;
+        }
+
+        private static bool SameMetadataPath(FileInfo left, FileInfo right) =>
+            string.Equals(left.FullName, right.FullName, ProjectContentPathPolicy.PathComparison) ||
+            ProjectContentPathPolicy.IsSamePath(left.FullName, right.FullName);
 
         private void MergeAssetCacheIndex(
             IReadOnlyList<PreparedAssetCacheEntry> entries)
         {
             using var perfScope = EditorPerf.Scope("AssetsService.MergeAssetCacheIndex");
+            var byPath = new Dictionary<string, AssetCacheIndexEntry>(entries.Count, ProjectContentPathPolicy.PathComparer);
             foreach (var entry in entries)
             {
                 var indexedAsset = entry.Asset;
+                byPath[indexedAsset.AssetInfo.FullName] = entry.Source;
                 if (Assets.TryGetValue(entry.FileId, out var existing))
                 {
                     if ((existing.AssetInfo is not null &&
-                         ProjectContentPathPolicy.IsSamePath(
-                             existing.AssetInfo.FullName,
-                             indexedAsset.AssetInfo.FullName)) ||
+                         SameMetadataPath(existing.AssetInfo, indexedAsset.AssetInfo)) ||
                         !ProjectContentAssetResolutionPolicy.ShouldReplace(
                             existing.IsReadOnly,
                             indexedAsset.IsReadOnly))
@@ -2065,6 +2193,7 @@ namespace SailorEditor.Services
                 indexedAsset.Id = _nextAssetId++;
                 Assets[entry.FileId] = indexedAsset;
             }
+            _metadataIndex = byPath;
         }
 
         private static IReadOnlyList<PreparedAssetCacheEntry>
@@ -2108,7 +2237,7 @@ namespace SailorEditor.Services
                     entry.AssetInfoType,
                     Path.GetExtension(indexedFilename),
                     engineTypes);
-                indexedAsset.DisplayName = indexedFilename;
+                indexedAsset.DisplayName = sourceFile.Name;
                 indexedAsset.FolderId = -1;
                 indexedAsset.ProjectRootId = projectRootId;
                 indexedAsset.AssetInfo = metadataFile;
@@ -2122,7 +2251,7 @@ namespace SailorEditor.Services
                 indexedAsset.IsDirty = false;
                 indexedAsset.IsReadOnly = isReadOnly;
                 indexedAsset.IsMetadataLoaded = false;
-                prepared.Add(new PreparedAssetCacheEntry(fileId, indexedAsset));
+                prepared.Add(new PreparedAssetCacheEntry(fileId, indexedAsset, entry));
             }
 
             return prepared;
@@ -2171,21 +2300,26 @@ namespace SailorEditor.Services
                 });
             }
 
-            foreach (var file in Directory.GetFiles(directoryPath)
-                .Order(ProjectContentPathPolicy.PathComparer))
+            var index = _metadataIndex;
+            foreach (var file in new DirectoryInfo(directoryPath).EnumerateFiles()
+                .Where(file => string.Equals(file.Extension, ".asset", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(file => file.Name, ProjectContentPathPolicy.PathComparer))
             {
-                if (!ProjectContentPathPolicy.IsInsideRoot(rootPath, file) ||
-                    !string.Equals(Path.GetExtension(file), ".asset", StringComparison.OrdinalIgnoreCase))
+                // The parent was resolved and checked above. Only links can redirect a direct child.
+                if ((file.Attributes & FileAttributes.ReparsePoint) != 0 &&
+                    !ProjectContentPathPolicy.IsInsideRoot(rootPath, file.FullName))
                 {
                     continue;
                 }
                 try
                 {
-                    var asset = ReadAssetFile(
-                        new FileInfo(file),
-                        parentFolder.Id,
-                        parentFolder.ProjectRootId,
-                        parentFolder.IsReadOnly);
+                    AssetMetadataIdentity? cached = null;
+                    if (index.TryGetValue(file.FullName, out var entry) && entry.MatchesMetadataTime(file.LastWriteTimeUtc))
+                    {
+                        cached = new AssetMetadataIdentity(entry.FileId, Path.GetFileName(entry.SourcePath), entry.AssetInfoType);
+                    }
+                    var asset = ReadAssetFile(file, parentFolder.Id, parentFolder.ProjectRootId,
+                        parentFolder.IsReadOnly, cached);
                     if (asset.FileId is not null && !asset.FileId.IsEmpty())
                     {
                         files.Add(asset);
@@ -2204,11 +2338,12 @@ namespace SailorEditor.Services
             AssetFolder parentFolder,
             FolderLoadSnapshot snapshot)
         {
+            // Folder paths are already physically normalized by ReadDirectoryLevel.
+            var knownPaths = Folders.Where(folder => folder.ProjectRootId == parentFolder.ProjectRootId)
+                .Select(folder => folder.FullPath).ToHashSet(ProjectContentPathPolicy.PathComparer);
             foreach (var folder in snapshot.Folders)
             {
-                if (!Folders.Any(candidate =>
-                    candidate.ProjectRootId == folder.ProjectRootId &&
-                    ProjectContentPathPolicy.IsSamePath(candidate.FullPath, folder.FullPath)))
+                if (knownPaths.Add(folder.FullPath))
                 {
                     Folders.Add(folder);
                 }
@@ -2221,9 +2356,7 @@ namespace SailorEditor.Services
                 {
                     var bSameMetadata = existing.AssetInfo is not null &&
                         file.AssetInfo is not null &&
-                        ProjectContentPathPolicy.IsSamePath(
-                            existing.AssetInfo.FullName,
-                            file.AssetInfo.FullName);
+                        SameMetadataPath(existing.AssetInfo, file.AssetInfo);
                     if (bSameMetadata || ProjectContentAssetResolutionPolicy.ShouldReplace(
                         existing.IsReadOnly,
                         file.IsReadOnly))
@@ -2400,9 +2533,10 @@ namespace SailorEditor.Services
             return writer.ToString();
         }
 
-        private AssetFile ReadAssetFile(FileInfo assetInfo, int parentFolderId, int projectRootId, bool isReadOnly)
+        private AssetFile ReadAssetFile(FileInfo assetInfo, int parentFolderId, int projectRootId, bool isReadOnly,
+            AssetMetadataIdentity? cached = null)
         {
-            var identity = ReadAssetMetadataIdentity(assetInfo);
+            var identity = cached ?? ReadAssetMetadataIdentity(assetInfo);
             var declaredFilename = identity.Filename;
             if (!AssetSourcePathContract.TryResolve(
                     assetInfo.FullName,

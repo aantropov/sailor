@@ -112,23 +112,6 @@ public partial class MaterialFile : AssetFile
             try
             {
                 await PrepareInspectorResources();
-
-                var AssetService = MauiProgram.GetService<AssetsService>();
-                var preloadTasks = new List<Task>();
-                foreach (var tex in Samplers)
-                {
-                    var task = Task.Run(() =>
-                    {
-                        if (AssetService.Assets.TryGetValue(tex.Value.Value, out var file))
-                        {
-                            _ = file.LoadDependentResources();
-                        }
-                    });
-
-                    preloadTasks.Add(task);
-                }
-
-                await Task.WhenAll(preloadTasks);
             }
             catch (Exception ex)
             {

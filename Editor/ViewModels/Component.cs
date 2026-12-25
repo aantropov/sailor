@@ -206,6 +206,19 @@ public class ComponentYamlConverter : IYamlTypeConverter
         .CreateSerializerBuilder()
         .BuildValueSerializer();
 
+    EngineTypes? valueCatalog;
+    ReflectedValueCodec? valueCodec;
+
+    ReflectedValueCodec ValuesFor(EngineTypes catalog)
+    {
+        if (valueCodec is null || !ReferenceEquals(valueCatalog, catalog))
+        {
+            valueCatalog = catalog;
+            valueCodec = new ReflectedValueCodec(catalog);
+        }
+        return valueCodec;
+    }
+
     public bool Accepts(Type type) => type == typeof(Component);
 
     public object ReadYaml(IParser parser, Type type)
@@ -222,7 +235,7 @@ public class ComponentYamlConverter : IYamlTypeConverter
         }
 
         var component = new Component { Typename = componentType };
-        var values = new ReflectedValueCodec(catalog);
+        var values = ValuesFor(catalog);
         try
         {
             foreach (var property in document.OverrideProperties ?? [])
@@ -282,7 +295,7 @@ public class ComponentYamlConverter : IYamlTypeConverter
         emitter.Emit(new Scalar(null, "overrideProperties"));
         emitter.Emit(new MappingStart(null, null, false, MappingStyle.Block));
 
-        var values = new ReflectedValueCodec(MauiProgram.GetService<EngineService>().EngineTypes);
+        var values = ValuesFor(MauiProgram.GetService<EngineService>().EngineTypes);
         foreach (var kvp in component.OverrideProperties)
         {
             emitter.Emit(new Scalar(null, kvp.Key));
