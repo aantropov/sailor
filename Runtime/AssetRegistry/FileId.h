@@ -4,7 +4,9 @@
 #include "Core/JsonSerializable.h"
 #include "Core/YamlSerializable.h"
 #include "Sailor.h"
-#include "Core/StringHash.h"
+#include "Containers/Hash.h"
+#include <array>
+#include <variant>
 
 using namespace nlohmann;
 namespace Sailor { class FileId; }
@@ -24,7 +26,7 @@ namespace Sailor
 
 		static FileId CreateNewFileId();
 		static FileId FromReference(const YAML::Node& reference);
-		const std::string& ToString() const;
+		std::string ToString() const;
 
 		FileId() = default;
 		explicit FileId(std::string_view value);
@@ -34,23 +36,26 @@ namespace Sailor
 		FileId& operator=(const FileId& inFileId) = default;
 		FileId& operator=(FileId&& inFileId) noexcept = default;
 
-		__forceinline bool operator==(const FileId& rhs) const;
-		__forceinline bool operator!=(const FileId& rhs) const { return !(rhs == *this); }
+		bool operator==(const FileId& rhs) const;
+		bool operator!=(const FileId& rhs) const { return !(rhs == *this); }
 
-		explicit operator bool() const { return !m_fileId.IsEmpty() && m_fileId != FileId::Invalid.m_fileId; }
+		explicit operator bool() const { return m_hash != 0 && m_hash != HashString("") && m_hash != HashString("NullFileId"); }
 
 		~FileId() = default;
 
 		virtual YAML::Node Serialize() const override;
 		virtual void Deserialize(const YAML::Node& inData) override;
 
-		size_t GetHash() const { return m_fileId.GetHash(); }
+		size_t GetHash() const { return m_hash; }
 
-	protected:
+	private:
 
 		void Assign(std::string_view value);
 
-		StringHash m_fileId = "NullFileId"_h;
+		using Guid = std::array<uint8_t, 16>;
+		void AssignGuid(const Guid& guid);
+		std::variant<Guid, std::string> m_value{ "NullFileId" };
+		uint64_t m_hash = HashString("NullFileId");
 	};
 }
 

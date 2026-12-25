@@ -3,7 +3,9 @@
 #include <string>
 #include <string_view>
 #include "Core/YamlSerializable.h"
-#include "Core/StringHash.h"
+#include "Containers/Hash.h"
+#include <array>
+#include <variant>
 #include "Sailor.h"
 
 namespace Sailor { class InstanceId; }
@@ -28,7 +30,7 @@ namespace Sailor
 			uint32_t variant = 0);
 		static InstanceId FromHash(uint64_t hash, uint16_t suffix);
 
-		const std::string& ToString() const;
+		std::string ToString() const;
 
 		InstanceId() = default;
 		explicit InstanceId(std::string_view value);
@@ -39,38 +41,38 @@ namespace Sailor
 		InstanceId& operator=(const InstanceId& inInstanceId) = default;
 		InstanceId& operator=(InstanceId&& inInstanceId) = default;
 
-		__forceinline bool operator==(const InstanceId& rhs) const;
-		__forceinline bool operator!=(const InstanceId& rhs) const { return !(rhs == *this); }
+		bool operator==(const InstanceId& rhs) const;
+		bool operator!=(const InstanceId& rhs) const { return !(rhs == *this); }
 
-		explicit operator bool() const { return !m_instanceId.IsEmpty() && m_instanceId != InstanceId::Invalid.m_instanceId; }
+		explicit operator bool() const { return m_hash != 0 && m_hash != HashString("") && m_hash != HashString("NullInstanceId"); }
 
 		~InstanceId() = default;
 
 		virtual YAML::Node Serialize() const override;
 		virtual void Deserialize(const YAML::Node& inData) override;
 
-		size_t GetHash() const { return m_instanceId.GetHash(); }
+		size_t GetHash() const { return m_hash; }
 
 		bool IsGameObjectId() const;
 		InstanceId GameObjectId() const;
 		InstanceId ComponentId() const;
 
-	protected:
-
-		enum class EKind : uint8_t
-		{
-			Invalid,
-			GameObject,
-			Component
-		};
+	private:
 
 		void Assign(std::string_view value);
 
-		StringHash m_instanceId = "NullInstanceId"_h;
-		StringHash m_gameObjectId{};
-		StringHash m_componentId{};
-		EKind m_kind = EKind::Invalid;
-		bool m_bStandaloneComponentIsGameObjectId = false;
+		struct Parts
+		{
+			std::array<uint8_t, 16> component{};
+			std::array<uint8_t, 10> object{};
+			uint8_t componentLength = 0;
+			uint8_t objectLength = 0;
+			bool operator==(const Parts&) const = default;
+		};
+
+		explicit InstanceId(const Parts& parts);
+		std::variant<Parts, std::string> m_value{ "NullInstanceId" };
+		uint64_t m_hash = HashString("NullInstanceId");
 	};
 }
 

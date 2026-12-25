@@ -3,6 +3,7 @@
 #include "Components/MeshRendererComponent.h"
 #include "Components/UnknownComponent.h"
 #include "Core/YamlUtils.h"
+#include "Core/StringHash.h"
 #include "ECS/PhysicsECS.h"
 #include "Submodules/Editor.h"
 #include "Support/EcsTestFixtures.h"
@@ -1490,6 +1491,47 @@ namespace
 		}
 	}
 
+	void TestTransientIdsDoNotGrowStringTable()
+	{
+		PrefabTestWorld world;
+		ScopeExit cleanup([&]() { world.Clear(); });
+		auto runBatch = [&](bool withComponent, size_t count)
+		{
+			TVector<GameObjectPtr> objects;
+			objects.Reserve(count);
+			for (size_t i = 0; i < count; ++i)
+			{
+				auto object = world.Instantiate("Transient");
+				if (withComponent)
+				{
+					auto component = object->AddComponent<LifecycleTestComponent>();
+					Require(component->GetInstanceId().GameObjectId() == object->GetInstanceId(),
+						"generated component IDs must resolve their owner");
+				}
+				objects.Add(object);
+			}
+			for (auto& object : objects)
+			{
+				world.Destroy(object);
+			}
+			world.DestroyPendingGameObjects();
+			Require(world.GetGameObjects().IsEmpty(), "the batch must release all spawned objects");
+		};
+
+		// Warm up names and reflected types before counting permanent entries.
+		runBatch(true, 1);
+		const auto baseline = StringHash::GetTableSizeForTests();
+		for (bool withComponent : { false, true })
+		{
+			for (size_t batch = 0; batch < 100; ++batch)
+			{
+				runBatch(withComponent, 1000);
+				Require(StringHash::GetTableSizeForTests() == baseline,
+					"transient object and component IDs must not be interned");
+			}
+		}
+	}
+
 	void TestPendingDependenciesAreCancelledBeforeEndPlay()
 	{
 		for (uint32_t mode = 0; mode < 3; ++mode)
@@ -1682,6 +1724,7 @@ namespace
 int main()
 {
 	const std::pair<const char*, std::function<void()>> tests[] = {
+		{ "TransientIdsDoNotGrowStringTable", TestTransientIdsDoNotGrowStringTable },
 		{ "ComponentSlotsAreResetAndFreedOnce", TestComponentSlotsAreResetAndFreedOnce },
 		{ "TransformRotationIsCanonicalBeforePublication", TestTransformRotationIsCanonicalBeforePublication },
 		{ "PrefabRotationUsesCanonicalTransformBoundary", TestPrefabRotationUsesCanonicalTransformBoundary },

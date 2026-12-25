@@ -1,14 +1,13 @@
 #include "AssetRegistry/FileId.h"
 
 #if defined(_WIN32)
-#include <corecrt_io.h>
+#include <algorithm>
 #include <combaseapi.h>
 #else
 #include <uuid/uuid.h>
-#include <cstdio>
 #endif
 
-#include <cctype>
+#include "Core/IdHex.h"
 
 using namespace Sailor;
 using namespace nlohmann;
@@ -17,35 +16,52 @@ const FileId FileId::Invalid = FileId();
 
 namespace
 {
-	std::string TryCanonicalizeGuid(std::string_view value)
+	bool ParseGuid(std::string_view value, std::array<uint8_t, 16>& bytes)
 	{
-		const bool bHasBraces = value.size() == 38 &&
-			value.front() == '{' && value.back() == '}';
-		if (!bHasBraces && value.size() != 36)
-			return {};
-
-		const size_t offset = bHasBraces ? 1 : 0;
-		std::string canonical;
-		canonical.reserve(36);
-		for (size_t index = 0; index < 36; index++)
+		if (value.size() == 38 && value.front() == '{' && value.back() == '}')
 		{
-			const char character = value[index + offset];
-			if (index == 8 || index == 13 || index == 18 || index == 23)
-			{
-				if (character != '-')
-					return {};
-				canonical.push_back(character);
-				continue;
-			}
-
-			if (!std::isxdigit(static_cast<unsigned char>(character)))
-				return {};
-
-			canonical.push_back(static_cast<char>(
-				std::toupper(static_cast<unsigned char>(character))));
+			value = value.substr(1, 36);
+		}
+		if (value.size() != 36)
+		{
+			return false;
 		}
 
-		return canonical;
+		size_t offset = 0;
+		for (size_t i = 0; i < bytes.size(); ++i)
+		{
+			if (i == 4 || i == 6 || i == 8 || i == 10)
+			{
+				if (value[offset++] != '-')
+				{
+					return false;
+				}
+			}
+			const int high = IdHex::Decode(value[offset++]);
+			const int low = IdHex::Decode(value[offset++]);
+			if (high < 0 || low < 0)
+			{
+				return false;
+			}
+			bytes[i] = static_cast<uint8_t>((high << 4) | low);
+		}
+		return true;
+	}
+
+	std::array<char, 36> FormatGuid(const std::array<uint8_t, 16>& bytes)
+	{
+		std::array<char, 36> text;
+		size_t offset = 0;
+		for (size_t i = 0; i < bytes.size(); ++i)
+		{
+			if (i == 4 || i == 6 || i == 8 || i == 10)
+			{
+				text[offset++] = '-';
+			}
+			text[offset++] = IdHex::Digits[bytes[i] >> 4];
+			text[offset++] = IdHex::Digits[bytes[i] & 15];
+		}
+		return text;
 	}
 }
 
@@ -70,13 +86,13 @@ FileId FileId::FromReference(const YAML::Node& reference)
 	{
 		return {};
 	}
-	const auto guid = TryCanonicalizeGuid(reference.Scalar());
-	if (guid.empty())
+	Guid guid;
+	if (!reference.IsScalar() || !ParseGuid(reference.Scalar(), guid))
 	{
 		throw YAML::BadConversion(reference.Mark());
 	}
 	FileId id;
-	id.m_fileId = StringHash::Runtime(guid);
+	id.AssignGuid(guid);
 	return id;
 }
 
@@ -104,40 +120,57 @@ void FileId::Deserialize(const YAML::Node& inData)
 
 void FileId::Assign(std::string_view value)
 {
-	const auto guid = TryCanonicalizeGuid(value);
-	m_fileId = StringHash::Runtime(guid.empty() ? value : std::string_view(guid));
+	Guid guid;
+	if (ParseGuid(value, guid))
+	{
+		AssignGuid(guid);
+	}
+	else
+	{
+		m_value = std::string(value);
+		m_hash = HashString(value);
+	}
 }
 
-const std::string& FileId::ToString() const
+void FileId::AssignGuid(const Guid& guid)
 {
-	// Constant-initialized sentinels have a hash but may not have registered text yet.
-	if (m_fileId == FileId::Invalid.m_fileId) return "NullFileId"_h.ToString();
-	return m_fileId.ToString();
+	m_value = guid;
+	const auto text = FormatGuid(guid);
+	m_hash = HashString({ text.data(), text.size() });
+}
+
+std::string FileId::ToString() const
+{
+	if (const auto* guid = std::get_if<Guid>(&m_value))
+	{
+		const auto text = FormatGuid(*guid);
+		return std::string(text.data(), text.size());
+	}
+	return std::get<std::string>(m_value);
 }
 
 bool FileId::operator==(const FileId& rhs) const
 {
-	return m_fileId == rhs.m_fileId;
+	return m_hash == rhs.m_hash && m_value == rhs.m_value;
 }
 
 FileId FileId::CreateNewFileId()
 {
-	FileId newuid;
-	char buffer[128] = {};
-
+	Guid bytes{};
 #if defined(_WIN32)
-	::GUID win32;
-	CoCreateGuid(&win32);
-	sprintf_s(buffer, "{%08lX-%04hX-%04hX-%02hhX%02hhX-%02hhX%02hhX%02hhX%02hhX%02hhX%02hhX}",
-		win32.Data1, win32.Data2, win32.Data3,
-		win32.Data4[0], win32.Data4[1], win32.Data4[2], win32.Data4[3],
-		win32.Data4[4], win32.Data4[5], win32.Data4[6], win32.Data4[7]);
+	GUID guid{};
+	if (FAILED(CoCreateGuid(&guid)))
+	{
+		return Invalid;
+	}
+	// Windows stores the first three fields in native byte order.
+	bytes = { uint8_t(guid.Data1 >> 24), uint8_t(guid.Data1 >> 16), uint8_t(guid.Data1 >> 8), uint8_t(guid.Data1),
+		uint8_t(guid.Data2 >> 8), uint8_t(guid.Data2), uint8_t(guid.Data3 >> 8), uint8_t(guid.Data3) };
+	std::copy_n(guid.Data4, 8, bytes.begin() + 8);
 #else
-	uuid_t id;
-	uuid_generate(id);
-	uuid_unparse_upper(id, buffer);
+	uuid_generate(bytes.data());
 #endif
-
-	newuid.Assign(buffer);
-	return newuid;
+	FileId id;
+	id.AssignGuid(bytes);
+	return id;
 }
