@@ -130,25 +130,22 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install Vulkan SDK on Windows
-        if: runner.os == 'Windows'
-        uses: humbletim/install-vulkan-sdk@v1.2
-        with:
-          version: 1.3.296.0
-          cache: true
       - name: Install macOS native dependencies
         if: runner.os == 'macOS'
-        run: brew install vulkan-headers molten-vk shaderc ninja
+        run: brew install ninja
       - name: Install Linux native dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y clang-18 ninja-build pkg-config autoconf automake libtool \
-            libvulkan-dev libshaderc-dev glslc glslang-tools libssl-dev libasound2-dev \
+            libvulkan1 libssl-dev libasound2-dev \
             libx11-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev \
             libwayland-dev libxkbcommon-dev libgtk-4-dev
           echo "CC=clang-18" >> "$GITHUB_ENV"
           echo "CXX=clang++-18" >> "$GITHUB_ENV"
+      - name: Install Vulkan SDK
+        id: sdk
+        run: python Tools/CI/install_vulkan.py
       - name: Cache vcpkg binaries
         id: vcpkg-cache
         uses: actions/cache/restore@v4
@@ -156,10 +153,7 @@ jobs:
           path: |
             ~/.cache/vcpkg/archives
             ~/AppData/Local/vcpkg/archives
-          key: release-vcpkg-${{ matrix.target }}-${{ hashFiles('.gitmodules', 'update_deps.py', '.github/vcpkg-ports/**') }}
-          restore-keys: |
-            release-vcpkg-${{ matrix.target }}-
-            ${{ runner.os == 'Linux' && 'vcpkg-linux-clang18-' || '' }}
+          key: release-vcpkg-${{ matrix.target }}-${{ steps.sdk.outputs.vcpkg }}-${{ hashFiles('Tools/CI/install_vulkan.py', 'update_deps.py', '.github/vcpkg-ports/**', '.github/vcpkg-triplets/**') }}
       - name: Install engine dependencies
         run: python update_deps.py
       - name: Save installed dependency binaries
