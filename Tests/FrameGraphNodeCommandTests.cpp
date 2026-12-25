@@ -4580,6 +4580,16 @@ frame:
 		return buffer;
 	}
 
+	void SetCullingFixtureCamera(RHISceneViewSnapshot& snapshot, const Math::AABB& bounds)
+	{
+		// Keep all candidates in the CPU broad phase. The changing GPU frame
+		// matrices must independently compact the full candidate list.
+		snapshot.m_camera = TUniquePtr<CameraData>::Make();
+		snapshot.m_camera->SetViewMatrix(glm::mat4(1.0f));
+		snapshot.m_camera->SetProjectionMatrix(glm::ortho(bounds.m_min.x, bounds.m_max.x,
+			bounds.m_min.y, bounds.m_max.y, 0.1f, 100.0f));
+	}
+
 	void TestDepthPrepassCulling(ShaderSetPtr sourceShader, ShaderSetPtr indexReadback,
 		const std::array<ShaderSetPtr, 4>& depthReadback, bool named, bool surface, bool paged)
 	{
@@ -4613,11 +4623,7 @@ frame:
 		RHISceneViewSnapshot snapshot;
 		snapshot.m_sceneVersions = TSharedPtr<const TVector<RHISceneVersionPtr>>::Make(TVector<RHISceneVersionPtr>{ scene->PublishVersion() });
 		snapshot.ForEachSceneProxy(record.m_mobility, [&](const RHIVisibleSceneProxy& proxy) { snapshot.m_proxies.Add(proxy); });
-		snapshot.m_camera = TUniquePtr<CameraData>::Make();
-		// Keep both groups in the CPU broad phase. The changing GPU frame
-		// matrices below must independently compact the full candidate list.
-		snapshot.m_camera->SetViewMatrix(glm::mat4(1.0f));
-		snapshot.m_camera->SetProjectionMatrix(glm::ortho(-2.0f, 1002.0f, -2.0f, 2.0f, 0.1f, 100.0f));
+		SetCullingFixtureCamera(snapshot, record.m_worldBounds);
 		snapshot.m_submissionContext = RHIRenderSubmissionContextPtr::Make();
 		auto depth = driver->CreateRenderTarget(glm::ivec2(Side), 1, EFormat::D32_SFLOAT, ETextureFiltration::Nearest,
 			ETextureClamping::Clamp, ETextureUsageBit::DepthStencilAttachment_Bit | ETextureUsageBit::Sampled_Bit);
@@ -4881,7 +4887,7 @@ frame:
 			RHISceneViewSnapshot snapshot;
 			snapshot.m_sceneVersions = TSharedPtr<const TVector<RHISceneVersionPtr>>::Make(TVector<RHISceneVersionPtr>{ scene->PublishVersion() });
 			snapshot.ForEachSceneProxy(record.m_mobility, [&](const RHIVisibleSceneProxy& proxy) { snapshot.m_proxies.Add(proxy); });
-			snapshot.m_camera = TUniquePtr<CameraData>::Make();
+			SetCullingFixtureCamera(snapshot, record.m_worldBounds);
 			snapshot.m_frameBindings = frameBindings;
 			snapshot.m_rhiLightsData = driver->CreateShaderBindings();
 			snapshot.m_submissionContext = context;
