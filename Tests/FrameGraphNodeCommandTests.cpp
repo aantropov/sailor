@@ -4614,6 +4614,10 @@ frame:
 		snapshot.m_sceneVersions = TSharedPtr<const TVector<RHISceneVersionPtr>>::Make(TVector<RHISceneVersionPtr>{ scene->PublishVersion() });
 		snapshot.ForEachSceneProxy(record.m_mobility, [&](const RHIVisibleSceneProxy& proxy) { snapshot.m_proxies.Add(proxy); });
 		snapshot.m_camera = TUniquePtr<CameraData>::Make();
+		// Keep both groups in the CPU broad phase. The changing GPU frame
+		// matrices below must independently compact the full candidate list.
+		snapshot.m_camera->SetViewMatrix(glm::mat4(1.0f));
+		snapshot.m_camera->SetProjectionMatrix(glm::ortho(-2.0f, 1002.0f, -2.0f, 2.0f, 0.1f, 100.0f));
 		snapshot.m_submissionContext = RHIRenderSubmissionContextPtr::Make();
 		auto depth = driver->CreateRenderTarget(glm::ivec2(Side), 1, EFormat::D32_SFLOAT, ETextureFiltration::Nearest,
 			ETextureClamping::Clamp, ETextureUsageBit::DepthStencilAttachment_Bit | ETextureUsageBit::Sampled_Bit);
