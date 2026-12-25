@@ -21,6 +21,7 @@ namespace Sailor
 		{
 			InstanceId m_instanceId{};
 			Math::AABB m_worldBounds{};
+			TObjectPtr<GameObject> m_object{};
 		};
 
 		SAILOR_API bool BuildWorldRay(

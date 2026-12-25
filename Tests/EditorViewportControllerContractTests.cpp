@@ -77,6 +77,17 @@ namespace
 	public:
 		BoundsTestModel() : Model(FileId()) {}
 
+		void SetTriangle(float x, float z)
+		{
+			PickMesh mesh;
+			mesh.m_positions = { { x - 1, -1, z }, { x + 1, -1, z }, { x, 1, z } };
+			mesh.m_indices = { 0, 1, 2 };
+			mesh.m_bounds = MakeBounds({ -4, -2, -10 }, { 4, 2, -1 });
+			SetReadyBounds(mesh.m_bounds);
+			m_pickMeshes.Clear();
+			m_pickMeshes.Add(std::move(mesh));
+		}
+
 		void SetReadyBounds(const Math::AABB& bounds)
 		{
 			m_boundsAabb = bounds;
@@ -257,6 +268,54 @@ namespace
 			"pointer coordinates beyond the viewport must be rejected");
 		Require(!EditorViewport::BuildWorldRay(50.0f, 50.0f, std::numeric_limits<float>::quiet_NaN(), 100.0f, view, projection, ray),
 			"non-finite viewport dimensions must be rejected");
+	}
+
+	void TestScaledViewportPicking()
+	{
+		const auto view = glm::lookAt(glm::vec3(10000, 2000, 3000), glm::vec3(0), glm::vec3(0, 1, 0));
+		const auto projection = Math::PerspectiveRH(glm::radians(60.0f), 2.0f, 0.1f, 10000000.0f);
+		Math::Ray reference;
+		Require(EditorViewport::BuildWorldRay(0.75f, 0.25f, 1, 1, view, projection, reference),
+			"large reversed-Z scenes must accept off-center picks");
+		for (float scale : { 0.25f, 0.7f, 1.0f, 2.0f })
+		{
+			Math::Ray ray;
+			Require(EditorViewport::BuildWorldRay(1200 * scale, 200 * scale, 1600 * scale, 800 * scale, view, projection, ray) &&
+				AreVectorsNear(ray.GetDirection(), reference.GetDirection()) && AreVectorsNear(ray.GetOrigin(), reference.GetOrigin()),
+				"drawable scale must preserve the normalized drop and click ray");
+		}
+	}
+
+	void TestPickOverlappingMeshes()
+	{
+		BoundsTestWorld world;
+		auto front = world.Instantiate("Front");
+		auto back = world.Instantiate("Back");
+		auto a = TObjectPtr<BoundsTestModel>::Make(world.GetAllocator());
+		auto b = TObjectPtr<BoundsTestModel>::Make(world.GetAllocator());
+		a->SetTriangle(3, -1);
+		b->SetTriangle(0, -5);
+		front->GetTransformComponent().SetScale(glm::vec4(-1, 1, 2, 1));
+		front->AddComponent<MeshRendererComponent>()->SetModel(a);
+		back->AddComponent<MeshRendererComponent>()->SetModel(b);
+		const auto bounds = MakeBounds({ -4, -2, -20 }, { 4, 2, -1 });
+		const TVector<EditorViewport::PickCandidate> candidates = {
+			{ ParseInstanceId("0000000000000010"), MakeBounds({ -1, -1, -20 }, { 1, 1, 1 }) },
+			{ front->GetInstanceId(), bounds, front }, { back->GetInstanceId(), bounds, back }
+		};
+		InstanceId id;
+		float distance = 0;
+		const Math::Ray ray(glm::vec3(0), Math::vec3_Forward);
+		Require(EditorViewport::TryPickNearest(ray, candidates, id, distance) &&
+			id == back->GetInstanceId() && std::abs(distance - 5) < c_tolerance,
+			"empty space in the front bounds must expose the back triangle");
+		a->SetTriangle(0, -1);
+		Require(EditorViewport::TryPickNearest(ray, candidates, id, distance) &&
+			id == front->GetInstanceId() && std::abs(distance - 2) < c_tolerance,
+			"mirrored and nonuniformly scaled triangles must compare in world units");
+		a->SetTriangle(0, -3);
+		Require(EditorViewport::TryPickNearest(ray, candidates, id, distance) && id == back->GetInstanceId(),
+			"the closest surface must win even when its local distance is larger");
 	}
 
 	void TestPickNearestUsesDistance()
@@ -1089,6 +1148,8 @@ int main()
 		{ "BuildWorldRayUsesReversedZAtViewportCenter", TestBuildWorldRayUsesReversedZAtViewportCenter },
 		{ "BuildWorldRayMapsViewportCorners", TestBuildWorldRayMapsViewportCorners },
 		{ "BuildWorldRayRejectsInvalidViewport", TestBuildWorldRayRejectsInvalidViewport },
+		{ "ScaledViewportPicking", TestScaledViewportPicking },
+		{ "PickOverlappingMeshes", TestPickOverlappingMeshes },
 		{ "PickNearestUsesDistance", TestPickNearestUsesDistance },
 		{ "PickNearestTreatsInsideBoundsAsZeroDistance", TestPickNearestTreatsInsideBoundsAsZeroDistance },
 		{ "ResolveRayTargetUsesNearestMeshBounds", TestResolveRayTargetUsesNearestMeshBounds },

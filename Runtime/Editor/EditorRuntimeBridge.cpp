@@ -759,10 +759,15 @@ void Sailor::EditorRuntime::ResetForAppLifecycle()
 	}
 }
 
+glm::ivec2 Sailor::EditorRuntime::GetViewportInputExtent()
+{
+	return GetAppliedEditorRenderArea();
+}
+
 bool Sailor::EditorRuntime::HasAppliedEditorRenderArea()
 {
-	std::lock_guard lock(g_editorViewportMutex);
-	return g_appliedEditorRenderArea.x > 0 && g_appliedEditorRenderArea.y > 0;
+	const auto extent = GetViewportInputExtent();
+	return extent.x > 0 && extent.y > 0;
 }
 
 void Sailor::EditorRuntime::PumpEditorRemoteViewportsOnEngineThread()

@@ -50,6 +50,15 @@ namespace Sailor
 			int32_t m_materialIndex = -1;
 		};
 
+		struct PickMesh
+		{
+			TVector<glm::vec3> m_positions;
+			TVector<uint32_t> m_indices;
+			Math::AABB m_bounds{};
+		};
+
+		const TVector<PickMesh>& GetPickMeshes() const { return m_pickMeshes; }
+
 		struct Node
 		{
 			std::string m_name;
@@ -206,6 +215,7 @@ namespace Sailor
 		TVector<glm::mat4> m_inverseBind;
 		uint64_t m_inverseBindHash = 0;
 		uint64_t m_skeletonRevision = 0;
+		TVector<PickMesh> m_pickMeshes;
 		TVector<MeshCpuData> m_cpuMeshes;
 		TSharedPtr<const BLASGeometry> m_blasGeometry;
 
