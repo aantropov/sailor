@@ -1,10 +1,13 @@
 # Sailor Engine
 
-**An independent C++20 game engine with a Vulkan renderer and a desktop editor.**
+**An independent C++20 game engine with a built-in editor, Vulkan support on macOS, Windows and Linux, and WebGPU support in the browser.**
 
-[Download](https://github.com/aantropov/sailor/releases) · [Watch the showcase](https://youtu.be/WgifakC2LU0) · [Documentation](https://github.com/aantropov/sailor/wiki) · [Build from source](BUILDING.md)
+[Download](https://github.com/aantropov/sailor/releases) · [Watch the Belgrade demo](https://youtu.be/m1fCA8rnSTc) · [Documentation](https://github.com/aantropov/sailor/wiki) · [Build from source](BUILDING.md)
 
-[![Sailor Engine — terrain, vegetation, water and atmospheric lighting in ForestRiver](.github/media/forest-river-05.png)](.github/media/forest-river-05.png)
+[![Watch Zombie runners in Belgrade on YouTube — crowds in Dorćol by day and night, a street corner and an aerial view of Kalemegdan](.github/media/belgrade-cover.jpg)](https://youtu.be/m1fCA8rnSTc)
+
+*5,000 animated characters share one narrow street in Belgrade. The 20-second demo
+shows the scene editor, the crowd from above and a time-lapse over Kalemegdan.*
 
 Sailor brings together real-time rendering, component-based worlds and tools for
 building games, visual effects and interactive scenes. The native runtime is
@@ -20,7 +23,7 @@ macOS Apple Silicon and Linux x64. Linux editor support is experimental.
 
 ## Inside the engine
 
-- **Rendering:** Bindless Vulkan 1.3, a data-driven frame graph, Forward+ lighting,
+- **Rendering:** Bindless Vulkan, [WebGPU](Tools/SailorBuild/WebGPU/README.md), a data-driven frame graph, Forward+ lighting,
   physically based materials, GPU frustum/occlusion culling and mesh LODs.
 - **Lighting:** Baked and runtime GI probes, local reflections, cascaded shadows,
   atmospheric sky, volumetric clouds and fog.
@@ -50,8 +53,7 @@ a separate scene that streams static geometry as the camera moves.
 | --- | --- |
 | [![Light Pavilion — physically based materials, reflections and GI](.github/media/light-pavilion.jpg)](.github/media/light-pavilion.jpg) | [![SwarmAlien — a raymarched humanoid form](.github/media/swarm-alien.jpg)](.github/media/swarm-alien.jpg) |
 
-The [showcase video](https://youtu.be/WgifakC2LU0) brings these scenes together.
-Click any screenshot to view the full-resolution capture.
+[View the Belgrade cover at full resolution](.github/media/belgrade-cover.jpg)
 
 ## Get started
 
@@ -80,12 +82,17 @@ Development, CI and release instructions are in [CONTRIBUTING.md](CONTRIBUTING.m
 <details>
 <summary>Screenshot notes and asset credits</summary>
 
-Captured with the Ultra preset and resolution factor 1.0. MSAA 8x applies to the
+The Belgrade demo uses map data from [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)
+and modified Copernicus DEM GLO-30 elevation data (European Union and ESA).
+The crowd and time-lapse sequences were exported frame by frame at 60 fps.
+
+Light Pavilion and SwarmAlien were captured with the Ultra preset
+and resolution factor 1.0. MSAA 8x applies to the
 relevant raster passes; SwarmAlien uses its own raymarching pass. Its audience
 input is synthetic in this capture. The editor screenshot shows the complete
 application window.
 
-ForestRiver includes [Poly Haven](https://polyhaven.com) assets (CC0). The pavilion
+Belgrade includes [Poly Haven](https://polyhaven.com) assets (CC0). The pavilion
 includes [RobotExpressive](https://github.com/mrdoob/three.js/tree/dev/examples/models/gltf/RobotExpressive)
 by Tomas Laulhe / Quaternius, with modifications by Don McCurdy (CC0).
 
