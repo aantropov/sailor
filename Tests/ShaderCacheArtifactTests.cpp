@@ -2402,6 +2402,10 @@ void main() { result.value = params.value; }
 			RequireSpirvStorageImageBinding(*variant, 0u, 3u);
 		}
 		const ReflectedShader lightCulling(compileRuntimeCompute("Shaders/ComputeLightCulling.shader"));
+		const ReflectedShader frustumCulling(compileRuntimeCompute("Shaders/ComputeLightCulling.shader", { "FRUSTUM_ONLY" }));
+		RequireSpirvStorageBufferArrayStride(frustumCulling, 0u, 0u, sizeof(RHI::RHILightShaderData));
+		RequireSpirvCombinedImageSamplerBinding(lightCulling, 1u, 2u);
+		RequireSpirvDescriptorBindingAbsent(frustumCulling, 1u, 2u);
 		RequireSpirvStorageBufferArrayStride(
 			lightCulling,
 			0u,

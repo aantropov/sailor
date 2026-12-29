@@ -8574,7 +8574,7 @@ frame:
 			": resolved 1x fog, preserved MSAA samples and explicit geometry reseeding passed\n";
 	}
 
-	enum class LightCullingInput { Default, Bound, Named, NamedWithoutDefault };
+	enum class LightCullingInput { Default, Bound, Named, NamedWithoutDefault, FrustumOnly };
 
 	class LightCullingProbe : public LightCullingNode
 	{
@@ -8593,6 +8593,11 @@ frame:
 		auto graph = TRefPtr<TestGraph>::Make();
 		auto node = TRefPtr<LightCullingProbe>::Make();
 		graph->GetGraph().Add(node);
+		const bool frustumOnly = inputMode == LightCullingInput::FrustumOnly;
+		if (frustumOnly)
+		{
+			node->SetString("UseDepth"_h, "false");
+		}
 		if (inputMode == LightCullingInput::Named || inputMode == LightCullingInput::NamedWithoutDefault)
 			node->SetRHIResource_Unresolved("linearDepth"_h, "SelectedDepth"_h);
 		World cameraWorld("LightCullingTestCamera", 0);
@@ -8698,8 +8703,11 @@ frame:
 				}
 				graph->SetRenderTarget("Main"_h, recording.depth);
 				const auto depthName = inputMode == LightCullingInput::Default ? "LinearDepth"_h : "SelectedDepth"_h;
-				graph->SetRenderTarget(depthName, surfaceInput ? RHIRenderTargetPtr{} : recording.depth);
-				graph->SetSurface(depthName, recording.input.DynamicCast<RHISurface>());
+				if (!frustumOnly)
+				{
+					graph->SetRenderTarget(depthName, surfaceInput ? RHIRenderTargetPtr{} : recording.depth);
+					graph->SetSurface(depthName, recording.input.DynamicCast<RHISurface>());
+				}
 				if (inputMode == LightCullingInput::Bound) node->SetRHIResource("linearDepth"_h, recording.input);
 				if (inputMode == LightCullingInput::Bound || inputMode == LightCullingInput::Named)
 				{
@@ -8751,7 +8759,7 @@ frame:
 				for (uint32_t tile = 0; tile < tileCount; ++tile)
 				{
 					const uint32_t expectedOffset = uniformLights ? 0u : tile * 128u;
-					const uint32_t expectedCount = round == 6 ? 0u : (uniformLights ? 2u : 3u);
+					const uint32_t expectedCount = round == 6 ? 0u : (uniformLights ? 2u : frustumOnly ? 4u : 3u);
 					if (gpuGrid[tile] != glm::uvec2(expectedOffset, expectedCount))
 						throw std::runtime_error("LightCulling GPU grid mismatch: input=" + std::to_string(static_cast<uint32_t>(inputMode)) +
 							", surface=" + std::to_string(surfaceInput) + ", sameFlight=" + std::to_string(sameFlight) +
@@ -8764,12 +8772,23 @@ frame:
 							"every directional-only tile must share the current light membership after edits and local-light fallback");
 						continue;
 					}
+					if (frustumOnly)
+					{
+						const auto* first = gpuIndices + tile * 128;
+						std::array<uint32_t, 4> actual{};
+						std::copy_n(first, actual.size(), actual.begin());
+						std::sort(actual.begin(), actual.end());
+						Require(actual == std::array<uint32_t, 4>{ 0, 1, 2 + tile * 2, 3 + tile * 2 },
+							"frustum-only tiles must keep both depths and reject lights from adjacent tiles");
+						continue;
+					}
 					std::array actual{ gpuIndices[tile * 128], gpuIndices[tile * 128 + 1], gpuIndices[tile * 128 + 2] };
 					std::sort(actual.begin(), actual.end());
 					Require(actual == std::array<uint32_t, 3>{ 0, 1, 2 + tile * 2 + i }, "GPU tile must contain only the directional, enclosing and matching-depth light");
 				}
-				Require(bindings->GetOrAddShaderBinding("linearDepth"_h)->GetTextureBinding() == recording.depth,
-					"light-culling sampler must use the selected resolved input");
+				Require(frustumOnly ? !bindings->HasBinding("linearDepth"_h) :
+					bindings->GetOrAddShaderBinding("linearDepth"_h)->GetTextureBinding() == recording.depth,
+					"the depth sampler is required only when using depth bounds");
 				Require(*scene.m_rhiLightsData->GetOrAddShaderBinding("culledLights"_h)->m_vulkan.m_valueBinding->Get() == indices &&
 					*scene.m_rhiLightsData->GetOrAddShaderBinding("lightsGrid"_h)->m_vulkan.m_valueBinding->Get() == grid,
 					"downstream lighting must consume exactly the culling output allocations");
@@ -9464,6 +9483,9 @@ namespace Sailor::Tests
 		const auto lightCullingInfo = App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr("Shaders/ComputeLightCulling.shader");
 		Require(lightCullingInfo && App::GetSubmodule<ShaderCompiler>()->LoadShader_Immediate(lightCullingInfo->GetFileId(), lightCullingShader) && lightCullingShader->IsReady(),
 			"the production light-culling shader must compile before recording");
+		ShaderSetPtr frustumCullingShader;
+		Require(App::GetSubmodule<ShaderCompiler>()->LoadShader_Immediate(lightCullingInfo->GetFileId(), frustumCullingShader,
+			{ "FRUSTUM_ONLY" }) && frustumCullingShader->IsReady(), "the frustum-only light shader must compile before recording");
 		App::GetSubmodule<Tasks::Scheduler>()->WaitIdle({ EThreadType::Worker, EThreadType::RHI, EThreadType::Render });
 		TestDelayedImGuiProducer();
 		auto task = Tasks::CreateTaskWithResult<std::string>("Post-process attachment and parameter contracts"_h, [&]() -> std::string
@@ -9655,6 +9677,11 @@ namespace Sailor::Tests
 						for (bool surfaceInput : { false, true })
 							for (bool sameFlight : { false, true }) TestLightCulling(inputMode, surfaceInput, sameFlight);
 					for (bool sameFlight : { false, true }) TestLightCulling(LightCullingInput::Default, false, sameFlight, true);
+					for (bool sameFlight : { false, true })
+					{
+						TestLightCulling(LightCullingInput::FrustumOnly, false, sameFlight);
+						TestLightCulling(LightCullingInput::FrustumOnly, false, sameFlight, true);
+					}
 					for (auto format : { EFormat::D32_SFLOAT, EFormat::D32_SFLOAT_S8_UINT }) TestDepthSurfaceFactory(depthReadback, format);
 					for (bool namedInput : { false, true })
 						for (bool namedOutput : { false, true })

@@ -167,6 +167,8 @@ namespace
 			resources->m_shadowIndexCapacity = GrowSubmissionCapacity(resources->m_shadowIndexCapacity, numShadowIndices);
 			resources->m_shadowAtlasTileCapacity = GrowSubmissionCapacity(resources->m_shadowAtlasTileCapacity, numShadowAtlasTiles);
 			resources->m_lightsBindings = driver->CreateShaderBindings();
+			driver->AddBufferToShaderBindings(resources->m_lightsBindings, "sceneLights"_h,
+				sizeof(glm::uvec4), 18u, EShaderBindingType::UniformBuffer);
 			driver->AddBufferToShaderBindings(resources->m_lightsBindings, "localReflection"_h,
 				sizeof(LocalReflectionParameters), 20u, EShaderBindingType::UniformBuffer);
 			driver->AddSsboToShaderBindings(resources->m_lightsBindings, "reflectionProbes"_h,
@@ -264,6 +266,13 @@ namespace
 				reflectionProbes.data(), sizeof(reflectionProbes), 0u);
 			resources->m_reflectionsHash = reflectionsHash;
 		}
+
+		// Transparent volumes need the scene's light range, independent of tile
+		// depth bounds and the spare capacity of the shared light buffer.
+		const glm::uvec4 sceneLights(snapshot.m_totalNumLights, 0u, 0u, 0u);
+		commands->UpdateShaderBinding(transferCommandList,
+			resources->m_lightsBindings->GetOrAddShaderBinding("sceneLights"_h),
+			&sceneLights, sizeof(sceneLights), 0u);
 
 		// Shader defaults apply even when the graph omits the producing node.
 		const LocalReflectionParameters localParameters{};
