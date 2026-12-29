@@ -194,6 +194,14 @@ Use `--team TEAM_ID --bundle-id com.example.game` with `--xcode` to preserve
 these values across project regeneration. Add `--export /path/to/new-directory`
 to build and export an unsigned app from the generated project.
 
+For a local Xcode archive, select the **SailorPlayer** scheme, choose a
+generic iOS device destination and use **Product → Archive**. The Release
+archive contains the signed player in `Products/Applications` and its
+matching `dSYMs/SailorPlayer.app.dSYM`. Keep the archive for each build
+you distribute so Xcode can [symbolicate crash reports](https://developer.apple.com/documentation/xcode/building-your-app-to-include-debugging-information)
+from both the engine and the workspace. Distribution signing and upload
+are separate steps.
+
 ### Workspace iPhone profile
 
 An optional dictionary in `Platforms/iOS/Player.plist` supplies defaults. Set

@@ -54,6 +54,13 @@ set_source_files_properties(Runtime/Physics/JoltJobSystem.cpp PROPERTIES COMPILE
 # miniaudio's iOS backend configures an AVAudioSession.
 set_source_files_properties(Runtime/Audio/AudioSystem.cpp PROPERTIES LANGUAGE OBJCXX)
 
+if(XCODE AND supported_os STREQUAL "iphoneos")
+    # The player dSYM needs debug information from both static libraries too.
+    add_compile_options("$<$<CONFIG:Release>:-g>")
+    # Retain CMake's product layout for Run. Xcode overrides BUILD_DIR for Archive.
+    set(CMAKE_XCODE_ATTRIBUTE_SYMROOT "${PROJECT_BINARY_DIR}")
+endif()
+
 # Xcode disambiguates duplicate source basenames in its archive file lists.
 # Direct object expansion would request a non-existent Material.o.
 add_library(SailorLib STATIC ${runtime_sources})
@@ -158,6 +165,19 @@ if(SAILOR_BUILD_EXECUTABLE)
         XCODE_ATTRIBUTE_MARKETING_VERSION "${SAILOR_IOS_MARKETING_VERSION}"
         XCODE_ATTRIBUTE_CURRENT_PROJECT_VERSION "${SAILOR_IOS_BUILD_NUMBER}"
         XCODE_ATTRIBUTE_SUPPORTS_MACCATALYST NO)
+    if(XCODE AND supported_os STREQUAL "iphoneos")
+        # Archive otherwise strips the engine and game before dsymutil sees them.
+        set_target_properties(SailorLib PROPERTIES XCODE_ATTRIBUTE_STRIP_INSTALLED_PRODUCT NO)
+        if(TARGET SailorIOSLogic)
+            set_target_properties(SailorIOSLogic PROPERTIES XCODE_ATTRIBUTE_STRIP_INSTALLED_PRODUCT NO)
+        endif()
+        # Xcode recognises an app archive when the player is the sole installed product.
+        set_target_properties(SailorPlayer PROPERTIES
+            XCODE_ATTRIBUTE_SKIP_INSTALL NO
+            XCODE_ATTRIBUTE_INSTALL_PATH "$(LOCAL_APPS_DIR)"
+            # Keep Archive symlinks out of the Run directory and collect the matching dSYM.
+            XCODE_ATTRIBUTE_CONFIGURATION_BUILD_DIR "$(BUILD_DIR)/$(CONFIGURATION)$(EFFECTIVE_PLATFORM_NAME)")
+    endif()
     if(SAILOR_IOS_TEAM)
         set_target_properties(SailorPlayer PROPERTIES XCODE_ATTRIBUTE_DEVELOPMENT_TEAM "${SAILOR_IOS_TEAM}")
     endif()
