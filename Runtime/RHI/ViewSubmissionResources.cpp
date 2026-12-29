@@ -1,6 +1,7 @@
 #include "ViewSubmissionResources.h"
 #include "RHI/SceneView.h"
 #include "RHI/Renderer.h"
+#include "ECS/AnimationECS.h"
 #include "Containers/Hash.h"
 #include "Settings/GraphicsSettings.h"
 #include "Core/LogMacros.h"
@@ -396,6 +397,12 @@ RHIGlobalIlluminationRenderStats Sailor::RHI::UploadGlobalIllumination(RHIComman
 	return stats;
 }
 
+size_t Sailor::RHI::GrowBoneSubmissionCapacity(size_t currentCapacity, size_t requiredCapacity)
+{
+	// The final doubling would reserve more matrices than the scene can publish.
+	return (std::min)(GrowSubmissionCapacity(currentCapacity, requiredCapacity), size_t{ AnimationECS::BonesMaxNum });
+}
+
 void Sailor::RHI::UploadSharedBones(RHICommandListPtr commandList,
 	const RHISceneViewSnapshot& snapshot, RHISharedViewSubmissionResources& resources)
 {
@@ -410,7 +417,7 @@ void Sailor::RHI::UploadSharedBones(RHICommandListPtr commandList,
 		resources.m_boneCapacity < requiredBoneCapacity;
 	if (bRecreateBones)
 	{
-		resources.m_boneCapacity = GrowSubmissionCapacity(
+		resources.m_boneCapacity = GrowBoneSubmissionCapacity(
 			resources.m_boneCapacity,
 			requiredBoneCapacity);
 		resources.m_boneBindings = driver->CreateShaderBindings();

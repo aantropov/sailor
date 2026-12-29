@@ -8,6 +8,9 @@
 #include "Engine/GameObject.h"
 #include "Engine/World.h"
 #include "Core/LogMacros.h"
+#if defined(SAILOR_IOS)
+#include "Platform/iOS/PlayerProfile.h"
+#endif
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -53,6 +56,7 @@ namespace Sailor::WorldStreaming
 		};
 		TVector<Transition> m_order;
 		TVector<glm::vec3> m_viewCorners;
+		glm::dvec2 m_observerCell{};
 		glm::vec3 m_lastPosition{ std::numeric_limits<float>::infinity() };
 		Statistics m_totals;
 		std::string m_diagnostic;
@@ -486,9 +490,28 @@ namespace Sailor::WorldStreaming
 		{
 			return;
 		}
-		// Rotating the camera or changing its projection can expose distant chunks in place.
-		const bool viewChanged = view ? state.m_viewCorners != view->GetCorners() : !state.m_viewCorners.IsEmpty();
-		if (state.m_lastPosition != observer || viewChanged)
+#if defined(SAILOR_IOS)
+		namespace Profile = IOS::PlayerProfile;
+		const auto start = Profile::Enabled() ? Profile::Clock::now() : Profile::Clock::time_point{};
+		const auto unloads = state.m_totals.m_unloads;
+#endif
+		const bool grid = state.m_manifest.m_gridCellSize > 0.0f;
+		bool changed;
+		if (grid)
+		{
+			const bool first = !std::isfinite(state.m_lastPosition.x);
+			const auto cell = ObserverCell(state.m_manifest, observer, first ? nullptr : &state.m_observerCell);
+			changed = first || cell != state.m_observerCell;
+			state.m_observerCell = cell;
+			view = nullptr;
+		}
+		else
+		{
+			// A distance-based manifest also streams distant geometry exposed by camera rotation.
+			const bool viewChanged = view ? state.m_viewCorners != view->GetCorners() : !state.m_viewCorners.IsEmpty();
+			changed = state.m_lastPosition != observer || viewChanged;
+		}
+		if (changed)
 		{
 			state.m_lastPosition = observer;
 			if (view)
@@ -505,8 +528,8 @@ namespace Sailor::WorldStreaming
 			{
 				const auto& instance = state.m_instances[i];
 				const auto& chunk = state.m_manifest.m_chunks[i];
-				const float distance = DistanceToChunk(chunk, observer);
-				auto wanted = SelectDetail(state.m_manifest, distance, instance.m_resident);
+				auto wanted = grid ? SelectGridDetail(state.m_manifest, chunk, state.m_observerCell) :
+					SelectDetail(state.m_manifest, chunk, observer, instance.m_resident);
 				if (view && wanted == EChunkDetail::Unloaded)
 				{
 					Math::AABB bounds;
@@ -519,7 +542,7 @@ namespace Sailor::WorldStreaming
 				}
 				if (instance.m_requests || wanted != instance.m_resident)
 				{
-					state.m_order.Add({ distance, i, wanted });
+					state.m_order.Add({ DistanceToChunk(chunk, observer), i, wanted });
 				}
 			}
 			// Serve nearby gameplay first, then replace expensive residents before filling distant gaps.
@@ -585,6 +608,25 @@ namespace Sailor::WorldStreaming
 				state.Start(i, wanted);
 			}
 		}
+#if defined(SAILOR_IOS)
+		if (Profile::Enabled())
+		{
+			auto& sample = Profile::current;
+			sample.chunks.Record(start);
+			sample.changes += changed;
+			sample.published += published;
+			sample.unloaded += static_cast<uint32_t>(state.m_totals.m_unloads - unloads);
+			sample.queued = std::max(sample.queued, static_cast<uint32_t>(state.m_order.Num()));
+			if (grid && state.m_order.IsEmpty() && (changed || published || state.m_totals.m_unloads != unloads))
+			{
+				// A cell can contain several independent layers, including meshes spanning multiple cells.
+				const auto layers = GetStatistics();
+				SAILOR_LOG("[Grid] x=%.0f z=%.0f full=%u near=%u far=%u roots=%u",
+					state.m_observerCell.x, state.m_observerCell.y, layers.m_fullChunks,
+					layers.m_proxyChunks - layers.m_farProxyChunks, layers.m_farProxyChunks, layers.m_liveRoots);
+			}
+		}
+#endif
 	}
 
 	Statistics WorldChunkStreamer::GetStatistics() const

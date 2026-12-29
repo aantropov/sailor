@@ -8,12 +8,12 @@ using namespace Sailor;
 using namespace Sailor::RHI;
 using namespace Sailor::Framegraph;
 
-bool ReflectionFilter::Prepare(bool bImmediate)
+bool ReflectionFilter::Prepare(bool bImmediate, bool includeSheen)
 {
 	for (const auto& [path, shader] : { std::pair("Shaders/ComputeEnvMap_IBL.shader", &m_specular),
 		std::pair("Shaders/ComputeSheenEnvMap.shader", &m_sheen) })
 	{
-		if (*shader)
+		if (*shader || (!includeSheen && shader == &m_sheen))
 		{
 			continue;
 		}
@@ -30,7 +30,7 @@ bool ReflectionFilter::Prepare(bool bImmediate)
 			}
 		}
 	}
-	return m_specular && m_sheen && m_specular->IsReady() && m_sheen->IsReady();
+	return m_specular && m_specular->IsReady() && (!includeSheen || (m_sheen && m_sheen->IsReady()));
 }
 
 bool ReflectionFilter::Record(const RHICommandListPtr& command, const RHICubemapPtr& source,
@@ -81,9 +81,9 @@ bool ReflectionFilter::Record(const RHICommandListPtr& command, const RHICubemap
 	commands->BeginDebugRegion(command, "Compute pre-filtered specular environment map"_h, DebugContext::Color_CmdCompute);
 	const bool specularReady = filter(specular, m_specular->GetComputeShaderRHI(), 1u);
 	commands->EndDebugRegion(command);
-	if (!specularReady)
+	if (!specularReady || !sheen)
 	{
-		return false;
+		return specularReady;
 	}
 	commands->BeginDebugRegion(command, "Compute Charlie pre-filtered sheen environment map"_h, DebugContext::Color_CmdCompute);
 	const bool sheenReady = filter(sheen, m_sheen->GetComputeShaderRHI(), 0u);

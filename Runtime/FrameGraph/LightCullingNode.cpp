@@ -22,31 +22,41 @@ void LightCullingNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListP
 		return;
 	}
 
+	const bool useDepth = IsOptionEnabled("UseDepth"_h);
 	if (!m_pComputeShader)
 	{
 		auto computeShaderInfo = App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr("Shaders/ComputeLightCulling.shader");
-		App::GetSubmodule<ShaderCompiler>()->LoadShader(computeShaderInfo->GetFileId(), m_pComputeShader);
+		TVector<std::string> defines;
+		if (!useDepth)
+		{
+			defines.Add("FRUSTUM_ONLY");
+		}
+		App::GetSubmodule<ShaderCompiler>()->LoadShader(computeShaderInfo->GetFileId(), m_pComputeShader, defines);
 	}
 	if (!m_pComputeShader || !m_pComputeShader->IsReady())
 	{
 		return;
 	}
 
-	auto linearDepthAttachment = GetResolvedAttachment("linearDepth"_h, frameGraph.GetRawPtr());
-	if (!linearDepthAttachment)
+	RHITexturePtr linearDepthAttachment;
+	if (useDepth)
 	{
-		const auto surface = frameGraph->GetSurface("LinearDepth"_h);
-		linearDepthAttachment = surface ? surface->GetResolved() : frameGraph->GetRenderTarget("LinearDepth"_h);
-	}
-	if (!linearDepthAttachment)
-	{
-		return;
+		linearDepthAttachment = GetResolvedAttachment("linearDepth"_h, frameGraph.GetRawPtr());
+		if (!linearDepthAttachment)
+		{
+			const auto surface = frameGraph->GetSurface("LinearDepth"_h);
+			linearDepthAttachment = surface ? surface->GetResolved() : frameGraph->GetRenderTarget("LinearDepth"_h);
+		}
+		if (!linearDepthAttachment)
+		{
+			return;
+		}
 	}
 
 	auto resources = sceneView.m_submissionContext->GetOrAddFrameGraphResources<SubmissionResources>(
 		this, sceneView.m_cameraIndex, 0u);
 	auto& driver = Renderer::GetDriver();
-	const auto extent = linearDepthAttachment->GetExtent();
+	const glm::ivec2 extent = useDepth ? glm::ivec2(linearDepthAttachment->GetExtent()) : frameGraph->GetSceneRenderExtent();
 	const size_t numTiles = static_cast<size_t>((extent.x - 1) / TileSize + 1) *
 		((extent.y - 1) / TileSize + 1);
 	if (resources->m_tileCapacity < numTiles)
@@ -71,7 +81,7 @@ void LightCullingNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListP
 		driver->AddShaderBinding(lightsBindings,
 			bindings->GetOrAddShaderBinding("lightsGrid"_h), "lightsGrid"_h, 2u);
 	}
-	if (bindings->GetOrAddShaderBinding("linearDepth"_h)->GetTextureBinding() != linearDepthAttachment)
+	if (useDepth && bindings->GetOrAddShaderBinding("linearDepth"_h)->GetTextureBinding() != linearDepthAttachment)
 	{
 		driver->AddSamplerToShaderBindings(bindings, "linearDepth"_h, linearDepthAttachment, 2u);
 	}
@@ -132,20 +142,18 @@ void LightCullingNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListP
 	resources->m_uniformTileCount = 0u;
 	commands->BeginDebugRegion(commandList, GetName(), DebugContext::Color_CmdCompute);
 
-#ifdef _DEBUG
 	if (RHIShaderPtr computeShader = m_pComputeShader->GetComputeShaderRHI())
-#else
-	if (RHIShaderPtr computeShader = m_pComputeShader->GetComputeShaderRHI())
-#endif
 	{
 		PushConstants pushConstants{};
 
 		pushConstants.m_invViewProjection = sceneView.m_camera->GetInvViewProjection();
 		pushConstants.m_lightsNum = sceneView.m_totalNumLights;
-		pushConstants.m_viewportSize = linearDepthAttachment->GetExtent();
-		pushConstants.m_numTiles.x = (linearDepthAttachment->GetExtent().x - 1) / (int32_t)TileSize + 1;
-		pushConstants.m_numTiles.y = (linearDepthAttachment->GetExtent().y - 1) / (int32_t)TileSize + 1;
-		commands->ImageMemoryBarrierForComputeSampling(commandList, linearDepthAttachment);
+		pushConstants.m_viewportSize = extent;
+		pushConstants.m_numTiles = (extent - 1) / static_cast<int32_t>(TileSize) + 1;
+		if (useDepth)
+		{
+			commands->ImageMemoryBarrierForComputeSampling(commandList, linearDepthAttachment);
+		}
 		const uint32_t beforeDispatch = commandList->GetNumRecordedCommands();
 		commands->Dispatch(commandList, computeShader,
 			pushConstants.m_numTiles.x, pushConstants.m_numTiles.y, 1,

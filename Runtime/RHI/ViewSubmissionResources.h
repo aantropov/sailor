@@ -91,6 +91,8 @@ namespace Sailor::RHI
 		return result;
 	}
 
+	size_t GrowBoneSubmissionCapacity(size_t currentCapacity, size_t requiredCapacity);
+
 	void UploadSharedLighting(RHICommandListPtr commandList,
 		const RHISceneViewSnapshot& snapshot, RHISharedViewSubmissionResources& resources);
 	RHIGlobalIlluminationRenderStats UploadGlobalIllumination(RHICommandListPtr commandList,

@@ -65,6 +65,7 @@ namespace Sailor::RHI
 		uint32_t m_instanceIndex = 0u;
 		uint64_t m_stableSortKey = 0ull;
 		size_t m_batchSortHash = 0u;
+		MeshIndexRange m_indices{};
 	};
 
 	SAILOR_API void SortPackedDrawItems(TVector<PackedDrawItem>& items, TVector<uint32_t>& indices);
@@ -75,6 +76,7 @@ namespace Sailor::RHI
 		RHIMeshPtr m_mesh{};
 		uint32_t m_firstInstance = 0u;
 		uint32_t m_numInstances = 0u;
+		MeshIndexRange m_indices{};
 	};
 
 	SAILOR_API uint32_t GetPackedDrawRunEnd(const TVector<PackedDrawGroup>& groups, uint32_t runBegin);
@@ -851,7 +853,8 @@ namespace Sailor::RHI
 			RHIMeshPtr mesh,
 			uint64_t rangeKey,
 			uint64_t stableKey,
-			EMobilityType mobility = EMobilityType::Static)
+			EMobilityType mobility = EMobilityType::Static,
+			const Math::Frustum* frustum = nullptr)
 		{
 			auto& segment = m_segments[ToSegmentIndex(mobility)];
 			const auto& payload = GetPayload(mobility);
@@ -870,6 +873,21 @@ namespace Sailor::RHI
 				batch.m_materialVersion = std::move(materialVersion);
 			}
 
+			if constexpr (requires(const TPerInstanceData& instance) { instance.model; })
+			{
+				if (frustum && mesh && !mesh->m_indexBounds.IsEmpty())
+				{
+					// Several visible runs can refer to the same immutable instance.
+					constexpr uint32_t pageSize = TPackedDrawArenaPage<TPerInstanceData>::NumInstances;
+					const auto& page = payload.m_arenaPages[instanceIndex / pageSize];
+					mesh->ForEachVisibleRange(*frustum, page->m_instances[instanceIndex % pageSize].model,
+						[&](MeshIndexRange indices)
+						{
+							segment.m_items.Emplace(PackedDrawItem{ batch, mesh, instanceIndex, stableKey, 0u, indices });
+						});
+					return true;
+				}
+			}
 			segment.m_items.Emplace(
 				PackedDrawItem{
 				std::move(batch),
@@ -935,12 +953,14 @@ namespace Sailor::RHI
 						!groups.IsEmpty() &&
 						groups.Last()->m_numInstances < RHIBatch::MaxInstancesPerDraw &&
 						groups.Last()->m_mesh == item.m_mesh &&
+						groups.Last()->m_indices == item.m_indices &&
 						previousItem->m_batch == item.m_batch;
 					if (!bAppendToGroup)
 					{
 						PackedDrawGroup group;
 						group.m_batch = item.m_batch;
 						group.m_mesh = item.m_mesh;
+						group.m_indices = item.m_indices;
 						group.m_firstInstance = itemIndex;
 						groups.Emplace(std::move(group));
 					}

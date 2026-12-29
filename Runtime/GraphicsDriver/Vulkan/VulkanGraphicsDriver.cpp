@@ -1660,6 +1660,11 @@ RHI::RHITexturePtr VulkanGraphicsDriver::CreateTexture(
 			(VkImageLayout)layout,
 			flags,
 			arrayLayers);
+		if (!outTexture->m_vulkan.m_image)
+		{
+			RHI::Renderer::GetDriverCommands()->EndCommandList(cmdList);
+			return {};
+		}
 	}
 	else
 	{

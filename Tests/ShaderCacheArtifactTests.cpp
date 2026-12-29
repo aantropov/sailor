@@ -2322,6 +2322,12 @@ void main() { result.value = params.value; }
 		const ReflectedShader hbao(compileRuntimeFragment(ao, {}));
 		RequireSpirvCombinedImageSamplerBinding(hbao, 1u, 1u);
 		RequireSpirvCombinedImageSamplerBinding(hbao, 1u, 2u);
+		for (const auto& flags : { std::initializer_list<const char*>{ "MOBILE_LOW" }, { "MOBILE_LOW", "UPSAMPLE" } })
+		{
+			const ReflectedShader mobileAO(compileRuntimeFragment(ao, flags));
+			RequireSpirvCombinedImageSamplerBinding(mobileAO, 1u, 1u);
+			RequireSpirvCombinedImageSamplerBinding(mobileAO, 1u, 2u);
+		}
 		compileRuntimeFragment(ao, { "HIGH" });
 		compileRuntimeFragment(ao, { "BLUR_HORIZONTAL" });
 		compileRuntimeFragment(ao, { "BLUR_VERTICAL" });
@@ -2330,6 +2336,18 @@ void main() { result.value = params.value; }
 		const ReflectedShader contactMask(compileRuntimeFragment("Shaders/ContactShadows.shader", {}));
 		RequireSpirvCombinedImageSamplerBinding(contactMask, 1u, 1u);
 		RequireSpirvStorageBufferArrayStride(contactMask, 2u, 0u, sizeof(RHI::RHILightShaderData));
+		const ReflectedShader mobileSurface(compileRuntimeFragment("Shaders/Standard_glTF.shader",
+			{ "SAILOR_IOS", "SAILOR_ENVIRONMENT_ONLY", "DISABLE_SCREEN_SPACE_AO" }));
+		const ReflectedShader mobileVertex(compileRuntimeVertex("Shaders/Standard_glTF.shader", { "SAILOR_IOS", "SKINNING" }));
+		RequireSpirvStorageBufferBinding(mobileVertex, 5u, 0u);
+		for (uint32_t binding : { 3u, 4u, 5u })
+		{
+			RequireSpirvCombinedImageSamplerBinding(mobileSurface, 1u, binding);
+		}
+		for (uint32_t binding : { 8u, 12u, 14u, 15u, 16u, 17u, 20u, 21u, 23u, 24u })
+		{
+			RequireSpirvDescriptorBindingAbsent(mobileSurface, 1u, binding);
+		}
 		compileRuntimeFragment("Shaders/Standard_glTF.shader", { "MOTIONS", "SSLR_SURFACE" });
 		const ReflectedShader debugAo(compileRuntimeFragment(
 			"Shaders/Debug.shader",
@@ -2349,6 +2367,8 @@ void main() { result.value = params.value; }
 		RequireSkyUniformLayout(ReflectedShader(compileRuntimeFragment("Shaders/SunShafts.shader", {})));
 		compileRuntimeFragment("Shaders/Tonemapping.shader",
 			{ "FILM", "PHOTOGRAPHIC", "FILM_NEAR_DOF", "FILM_LENS_DIRT" });
+		compileRuntimeFragment("Shaders/Tonemapping.shader",
+			{ "FILM", "PHOTOGRAPHIC", "FILM_LENS_DIRT", "COMPOSITE_BLOOM" });
 		compileRuntimeFragment("Shaders/Tonemapping.shader", { "AGX" });
 		compileRuntimeFragment("Shaders/Tonemapping.shader", { "AGX", "ENVIRONMENT_EXPOSURE" });
 		compileRuntimeFragment("Shaders/Tonemapping.shader", { "ACES" });
@@ -2402,6 +2422,10 @@ void main() { result.value = params.value; }
 			RequireSpirvStorageImageBinding(*variant, 0u, 3u);
 		}
 		const ReflectedShader lightCulling(compileRuntimeCompute("Shaders/ComputeLightCulling.shader"));
+		const ReflectedShader frustumCulling(compileRuntimeCompute("Shaders/ComputeLightCulling.shader", { "FRUSTUM_ONLY" }));
+		RequireSpirvStorageBufferArrayStride(frustumCulling, 0u, 0u, sizeof(RHI::RHILightShaderData));
+		RequireSpirvCombinedImageSamplerBinding(lightCulling, 1u, 2u);
+		RequireSpirvDescriptorBindingAbsent(frustumCulling, 1u, 2u);
 		RequireSpirvStorageBufferArrayStride(
 			lightCulling,
 			0u,

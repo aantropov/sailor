@@ -359,6 +359,11 @@ namespace Sailor::Packaging
 		{
 			AddSource(Id(key), "Prefab", "prefab");
 		}
+		// A startup clip can supply a rig even when its source model is never drawn.
+		for (const auto& key : request["clips"])
+		{
+			AddClip(Id(key));
+		}
 		for (const auto& path : request["files"])
 		{
 			files[path.Scalar()] = { { "text", Read(Resolve(project, path.Scalar())) } };

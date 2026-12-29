@@ -148,7 +148,7 @@ file(GLOB_RECURSE SAILOR_RUNTIME_SOURCES
   "${SAILOR_RUNTIME_DIR}/*.mm"
   "${SAILOR_RUNTIME_DIR}/*.hpp"
   "${SAILOR_RUNTIME_DIR}/*.natvis")
-list(FILTER SAILOR_RUNTIME_SOURCES EXCLUDE REGEX "/(Platform/Web|GraphicsDriver/WebGPU|AssetRegistry/Packaging)/")
+list(FILTER SAILOR_RUNTIME_SOURCES EXCLUDE REGEX "/(Platform/(Web|iOS)|GraphicsDriver/WebGPU|AssetRegistry/Packaging)/")
 
 if(NOT SAILOR_BUILD_WITH_VULKAN)
   list(FILTER SAILOR_RUNTIME_SOURCES EXCLUDE REGEX "/GraphicsDriver/Vulkan/")
@@ -395,6 +395,8 @@ if(APPLE)
 	# Xcode enables this implicitly; SDK consumers using other generators must match.
 	target_compile_definitions(SailorLib PUBLIC
 		$<$<CONFIG:Debug>:_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_DEBUG>)
+	# Workspace modules query the user's preferred language via Localization.
+	target_link_libraries(SailorLib PUBLIC "-framework CoreFoundation")
 	find_library(SAILOR_COREAUDIO_FRAMEWORK CoreAudio REQUIRED)
 	find_library(SAILOR_AUDIOTOOLBOX_FRAMEWORK AudioToolbox REQUIRED)
 	find_library(SAILOR_COCOA_FRAMEWORK Cocoa REQUIRED)

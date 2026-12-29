@@ -4,6 +4,7 @@
 #include "FrameGraph/BlitNode.h"
 #include "Support/TempDirectory.h"
 #include "Workspace/WorkspaceContext.h"
+#include "Workspace/WorkspacePathEncoding.h"
 
 #include <filesystem>
 #include <fstream>
@@ -327,6 +328,82 @@ vec4:
 			"an empty description must not inherit values or nodes from previous builds");
 	}
 
+	void TestCameraProfiles()
+	{
+		using Quality = Settings::EGraphicsQuality;
+		const auto content = Workspace::PathFromUtf8(SAILOR_TEST_SOURCE_DIR) / "Content";
+		const auto checkAsset = [&](const std::string& path)
+		{
+			const auto file = content / Workspace::PathFromUtf8(path);
+			const auto sidecar = content / Workspace::PathFromUtf8(path + ".asset");
+			if (!std::filesystem::is_regular_file(file) || !std::filesystem::is_regular_file(sidecar))
+			{
+				throw std::runtime_error("Missing camera profile resource or sidecar: " + path);
+			}
+		};
+		FrameGraphAsset graph;
+		for (const bool mobile : { false, true })
+		{
+			const std::string renderer = mobile ? "Mobile.renderer" : "BodyCam.renderer";
+			checkAsset(renderer);
+			std::ifstream stream(content / renderer);
+			const auto description = YAML::Load(stream);
+			for (const auto quality : { Quality::Ultra, Quality::High, Quality::Medium, Quality::Low, Quality::VeryLow })
+			{
+				graph.Deserialize(description, { 1920, 1080 }, 0.5f, quality);
+				for (const auto& sampler : graph.m_samplers)
+				{
+					checkAsset(sampler.m_second->m_path);
+				}
+				const auto plate = mobile ? "FilmPlate" : "BodyCamPlate";
+				Require(graph.m_renderTargets.ContainsKey(plate), "camera profile is missing the film output");
+				const auto& target = graph.m_renderTargets[plate];
+				Require(!target.m_bIsSurface && target.m_width == 960 && target.m_height == 540,
+					"lens input must be resolved and follow the scene scale");
+				bool film = false;
+				bool lens = false;
+				bool hud = false;
+				bool ao = false;
+				for (const auto& pass : graph.m_nodes)
+				{
+					for (const auto& param : pass.m_values)
+					{
+						if (param.m_first == "shader" || param.m_first.starts_with("EnvironmentMap"))
+						{
+							checkAsset(param.m_second->GetString());
+						}
+					}
+					if (pass.m_tag == (mobile ? "Tonemapping" : "Film"))
+					{
+						Require(!film && pass.m_renderTargets["color"] == plate, "film must write its plate once");
+						film = true;
+					}
+					if (pass.m_tag == "BodyCamLens")
+					{
+						Require(film && !lens && pass.m_renderTargets["colorSampler"] == plate &&
+							pass.m_renderTargets["color"] != plate, "exactly one lens must read the completed plate");
+						lens = true;
+					}
+					if (pass.m_name == "RenderImGui")
+					{
+						Require(lens && graph.m_renderTargets[pass.m_renderTargets["depthStencil"]].m_width == 1920,
+							"HUD must follow the lens and use the full output resolution");
+						hud = true;
+					}
+					ao |= pass.m_tag == "HBAO";
+				}
+				Require(hud, "camera profiles must composite the HUD");
+				if (mobile)
+				{
+					const bool detailed = quality == Quality::High || quality == Quality::Ultra;
+					Require(ao == detailed && graph.m_renderTargets.ContainsKey("MobileAO") == detailed &&
+						graph.m_samplers.ContainsKey("g_noiseSampler") == detailed,
+						"only detailed mobile presets should allocate AO resources and render the AO pass");
+				}
+			}
+		}
+	}
+
 	void TestCameraDimensions()
 	{
 		const std::string yamlContent =
@@ -493,6 +570,8 @@ vec4:
 		auto typedPresent = presentNode.DynamicCast<Framegraph::PresentNode>();
 		Require(typedPresent != nullptr && typedPresent->GetDebugName() == "Present", "Present debug name mismatch");
 		Require(presentNode->IsPresentationIntent(), "Present intent should be true");
+		presentNode->Process({}, {}, {}, {});
+		Require(presentNode->IsPresentationIntent(), "direct presentation needs no blit commands or graphics device");
 
 		Require(blitNode != nullptr, "Blit node creation failed");
 		Require(!blitNode->IsPresentationIntent(), "Blit intent should be false");
@@ -581,6 +660,7 @@ int main()
 		TestAttachmentDimensions();
 		TestNodeResourceBindings();
 		TestGlobalValues(importer);
+		TestCameraProfiles();
 		TestCameraDimensions();
 		TestCameraSnapshotSelection();
 		TestPresentationIntent();

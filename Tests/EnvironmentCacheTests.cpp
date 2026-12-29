@@ -62,6 +62,16 @@ namespace
 
 		uint32_t NumCachedEnvironments() const { return m_numCachedEnvironments; }
 
+		void CheckSelection(float elevation, int32_t minute, StringHash expected, bool changed)
+		{
+			SkyParameters sky;
+			sky.m_lightDirection.y = -elevation;
+			m_bIsDirty = false;
+			SelectEnvironmentMap(sky, minute);
+			Require(m_mapParameter == expected, "unexpected authored environment for the sun position");
+			Require(m_bIsDirty == changed, "only a different environment should trigger filtering");
+		}
+
 		void SeedLocalReflection(RHICubemapPtr raw)
 		{
 			LocalReflectionCubemap capture;
@@ -145,6 +155,25 @@ namespace
 			Require(cube && cube->m_state == state && cube->m_channel == channel,
 				"a cache hit must publish one complete GGX/irradiance/sheen bundle");
 		}
+	}
+
+	void TestAuthoredEnvironmentSelection()
+	{
+		EnvironmentNodeProbe node;
+		node.SetString("EnvironmentMap"_h, "day.hdr");
+		node.SetString("EnvironmentMapMorning"_h, "morning.hdr");
+		node.SetString("EnvironmentMapNight"_h, "night.hdr");
+		node.CheckSelection(-0.3f, -1, "EnvironmentMap"_h, false);
+		node.CheckSelection(-0.3f, 180, "EnvironmentMapNight"_h, true);
+		node.CheckSelection(-0.1f, 225, "EnvironmentMapNight"_h, false);
+		node.CheckSelection(0.0f, 360, "EnvironmentMapMorning"_h, true);
+		node.CheckSelection(0.25f, 440, "EnvironmentMapMorning"_h, false);
+		node.CheckSelection(0.80f, 720, "EnvironmentMap"_h, true);
+		node.CheckSelection(0.2f, 1010, "EnvironmentMap"_h, false);
+		node.SetString("EnvironmentMapEvening"_h, "evening.hdr");
+		node.CheckSelection(0.2f, 1010, "EnvironmentMapEvening"_h, true);
+		node.CheckSelection(-0.1f, 1280, "EnvironmentMapNight"_h, true);
+		node.CheckSelection(-0.1f, -1, "EnvironmentMap"_h, true);
 	}
 
 	void TestCacheRemainsBoundedAcrossLightingStates()
@@ -394,6 +423,7 @@ int main()
 {
 	try
 	{
+		TestAuthoredEnvironmentSelection();
 		TestCacheRemainsBoundedAcrossLightingStates();
 		TestCacheHitsRefreshLruAndRawSource();
 		TestConsumersRetainEvictedMaps();

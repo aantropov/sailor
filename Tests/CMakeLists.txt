@@ -25,6 +25,11 @@ if(TARGET SailorExec)
     add_test(NAME ArchiveCommandLineTests
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/ArchiveCommandLineTests.py $<TARGET_FILE:SailorExec>)
     set_tests_properties(ArchiveCommandLineTests PROPERTIES TIMEOUT 90)
+    if(APPLE)
+        add_test(NAME IOSBuildTests
+            COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/IOSBuildTests.py $<TARGET_FILE:SailorExec>)
+        set_tests_properties(IOSBuildTests PROPERTIES TIMEOUT 90)
+    endif()
 endif()
 
 add_executable(SpinLockTests SpinLockTests.cpp)
@@ -41,6 +46,9 @@ target_link_libraries(ImGuiDrawDataSnapshotTests PRIVATE Sailor::Runtime imgui::
 add_test(NAME ImGuiDrawDataSnapshotTests COMMAND ImGuiDrawDataSnapshotTests)
 
 add_executable(InputContractTests InputContractTests.cpp)
+if(APPLE)
+    target_sources(InputContractTests PRIVATE "${SAILOR_RUNTIME_DIR}/Platform/iOS/Window.cpp")
+endif()
 target_compile_features(InputContractTests PRIVATE cxx_std_20)
 target_include_directories(InputContractTests PRIVATE ${SAILOR_RUNTIME_DIR})
 target_link_libraries(InputContractTests PRIVATE Sailor::Runtime)
@@ -277,6 +285,7 @@ endif()
 
 add_executable(FrameGraphAssetTests FrameGraphAssetTests.cpp)
 target_compile_features(FrameGraphAssetTests PRIVATE cxx_std_20)
+target_compile_definitions(FrameGraphAssetTests PRIVATE SAILOR_TEST_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 target_include_directories(FrameGraphAssetTests PRIVATE ${SAILOR_RUNTIME_DIR})
 target_link_libraries(FrameGraphAssetTests PRIVATE Sailor::Runtime)
 add_test(NAME FrameGraphAssetTests COMMAND FrameGraphAssetTests)

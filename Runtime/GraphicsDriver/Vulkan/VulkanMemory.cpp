@@ -55,8 +55,7 @@ VulkanMemoryPtr GlobalVulkanMemoryAllocator::Allocate(size_t size)
 
 	if (m_memoryProperties & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
 	{
-		const size_t totalUsed = m_totalDeviceMemoryAllocated.fetch_add(size, std::memory_order_relaxed) + size;
-		SAILOR_LOG("Allocate GPU device memory: %.2fmb, total used: %.2fmb", (double)size / (1024.0 * 1024.0), (double)totalUsed / (1024.0 * 1024.0));
+		m_totalDeviceMemoryAllocated.fetch_add(size, std::memory_order_relaxed);
 	}
 	else
 	{
@@ -70,9 +69,7 @@ void GlobalVulkanMemoryAllocator::Free(VulkanMemoryPtr pData, size_t size)
 {
 	if (m_memoryProperties & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
 	{
-		const size_t allocationSize = pData.m_size;
-		const size_t totalUsed = SaturatingSubtract(m_totalDeviceMemoryAllocated, allocationSize);
-		SAILOR_LOG("Free GPU device memory: %.2fmb, total used: %.2fmb", (double)allocationSize / (1024.0 * 1024.0), (double)totalUsed / (1024.0 * 1024.0));
+		SaturatingSubtract(m_totalDeviceMemoryAllocated, pData.m_size);
 	}
 	else
 	{

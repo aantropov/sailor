@@ -20,6 +20,9 @@
 #include "RHI/Texture.h"
 #include "RHI/Renderer.h"
 #include "RHI/Shader.h"
+#if defined(SAILOR_IOS)
+#include "Platform/iOS/PlayerProfile.h"
+#endif
 
 using namespace Sailor;
 
@@ -117,6 +120,22 @@ namespace
 		RHI::ETextureFormat format, uint32_t mip, auto decode, uint32_t previewSize = TextureStreaming::PreviewSize)
 	{
 		auto image = TSharedPtr<TextureStreaming::Image>::Make();
+		if (RHI::IsAstc4x4(format))
+		{
+			if (!TextureStreaming::ReadAstc4x4(Workspace::PathFromUtf8(source.m_filepath),
+				RHI::IsSrgbFormat(format), mip, previewSize, *image))
+			{
+				return {};
+			}
+#if defined(SAILOR_IOS)
+			if (IOS::PlayerProfile::Enabled())
+			{
+				IOS::PlayerProfile::astcReads.fetch_add(1, std::memory_order_relaxed);
+				IOS::PlayerProfile::astcBytes.fetch_add(image->m_pixels.Num(), std::memory_order_relaxed);
+			}
+#endif
+			return image;
+		}
 		TextureStreaming::MipCache cache;
 		if (mip != 0u)
 		{
@@ -133,25 +152,33 @@ namespace
 			cache.m_srgb = format == RHI::ETextureFormat::R8G8B8A8_SRGB;
 			if (source.IsCurrent() && cache.Read(mip, *image))
 			{
+				image->m_format = format;
 				return image;
 			}
 		}
+#if defined(SAILOR_IOS)
+		if (IOS::PlayerProfile::Enabled())
+		{
+			IOS::PlayerProfile::sourceDecodes.fetch_add(1, std::memory_order_relaxed);
+		}
+#endif
 		if (!decode(source, image->m_pixels, image->m_width, image->m_height, image->m_mipLevels) ||
 			(mip != 0u && !cache.Prepare(mip, *image)))
 		{
 			return {};
 		}
+		image->m_format = format;
 		return image;
 	}
 
 	RHI::RHITexturePtr UploadTextureLevel(const TextureStreaming::Image& data,
-		RHI::ETextureFormat format, RHI::ETextureFiltration filtration, RHI::ETextureClamping clamping,
+		RHI::ETextureFiltration filtration, RHI::ETextureClamping clamping,
 		RHI::ETextureUsageFlags usage, RHI::ESamplerReductionMode reduction)
 	{
 		const auto extent = glm::ivec3((std::max)(1, data.m_width >> data.m_mip),
 			(std::max)(1, data.m_height >> data.m_mip), 1);
 		return RHI::Renderer::GetDriver()->CreateTexture(data.m_pixels.GetData(), data.m_pixels.Num(),
-			extent, data.m_mipLevels - data.m_mip, RHI::ETextureType::Texture2D, format, filtration, clamping, usage, reduction);
+			extent, data.m_mipLevels - data.m_mip, RHI::ETextureType::Texture2D, data.m_format, filtration, clamping, usage, reduction);
 	}
 }
 
@@ -180,7 +207,8 @@ Tasks::TaskPtr<TexturePtr> TextureImporter::CreateTextureTask(
 
 	const bool stream = m_streaming && bMaterial && !bKeepCpu && !bCpuOnly && source.m_bGenerateMips &&
 		!assetInfo.ShouldSupportStorageBinding() && reduction == RHI::ESamplerReductionMode::Average &&
-		(format == RHI::ETextureFormat::R8G8B8A8_SRGB || format == RHI::ETextureFormat::R8G8B8A8_UNORM);
+		(format == RHI::ETextureFormat::R8G8B8A8_SRGB || format == RHI::ETextureFormat::R8G8B8A8_UNORM ||
+			RHI::IsAstc4x4(format));
 	using Data = TextureStreaming::Image;
 	auto decode = Tasks::CreateTask<TSharedPtr<Data>>("Decode texture"_h,
 		[source, format, stream, decodeTexture = m_source->m_decodeTexture,
@@ -203,7 +231,7 @@ Tasks::TaskPtr<TexturePtr> TextureImporter::CreateTextureTask(
 		ready->Join(previous);
 	}
 	auto publish = ready->Then<TexturePtr>(
-		[this, texture, source, format, filtration, clamping, reduction, usage,
+		[this, texture, source, filtration, clamping, reduction, usage,
 			bCpuOnly, bKeepCpu, bHotReload, stream](TSharedPtr<Data> data) mutable
 		{
 			if (!data)
@@ -229,7 +257,7 @@ Tasks::TaskPtr<TexturePtr> TextureImporter::CreateTextureTask(
 			}
 
 			auto& driver = RHI::Renderer::GetDriver();
-			auto rhi = UploadTextureLevel(*data, format, filtration, clamping, usage, reduction);
+			auto rhi = UploadTextureLevel(*data, filtration, clamping, usage, reduction);
 			if (!rhi)
 			{
 				return TexturePtr{};
@@ -262,7 +290,7 @@ Tasks::TaskPtr<TexturePtr> TextureImporter::CreateTextureTask(
 			{
 				auto resident = TSharedPtr<TextureStreaming::Resident>::Make();
 				resident->m_source = source;
-				resident->m_format = format;
+				resident->m_format = data->m_format;
 				resident->m_filtration = filtration;
 				resident->m_clamping = clamping;
 				resident->m_reduction = reduction;
@@ -620,7 +648,16 @@ void TextureImporter::ProcessStreaming()
 				t.m_upload.Clear();
 			}
 		}
-		if (t.m_targetMip == NoMip)
+		if (t.m_targetMip == NoMip && c.m_bKeepUnderBudget)
+		{
+			// Drop only within this pressure sample. A queued request could
+			// otherwise outlive the shortage or the next visit to this street.
+			if (TryUnloadAsset(t.m_source.m_fileId, false))
+			{
+				continue;
+			}
+		}
+		else if (t.m_targetMip == NoMip)
 		{
 			UnloadAsset(t.m_source.m_fileId);
 		}
@@ -683,14 +720,14 @@ void TextureImporter::ProcessStreaming()
 				return image && source.IsCurrent() ? image : TSharedPtr<Image>{};
 			}, EThreadType::Worker);
 		auto upload = decode->Then<RHI::RHITexturePtr>(
-			[format = t.m_format, filtration = t.m_filtration, clamping = t.m_clamping,
+			[filtration = t.m_filtration, clamping = t.m_clamping,
 				reduction = t.m_reduction, name = source.m_filepath](TSharedPtr<Image> image)
 			{
 				if (!image)
 				{
 					return RHI::RHITexturePtr{};
 				}
-				auto result = UploadTextureLevel(*image, format, filtration, clamping, DefaultTextureUsage, reduction);
+				auto result = UploadTextureLevel(*image, filtration, clamping, DefaultTextureUsage, reduction);
 				if (result)
 				{
 					RHI::Renderer::GetDriver()->SetDebugName(result, name);

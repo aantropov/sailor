@@ -99,6 +99,7 @@ namespace Sailor::GraphicsDriver::Vulkan
 		SAILOR_API bool IsMultiDrawIndirectSupported() const { return m_bSupportsMultiDrawIndirect; };
 		SAILOR_API bool IsDescriptorUpdateAfterBindSupported() const { return m_bSupportsDescriptorUpdateAfterBind; }
 		SAILOR_API bool IsHostQueryResetSupported() const { return m_bSupportsHostQueryReset; }
+		bool SupportsAstcLdr() const { return m_bSupportsAstcLdr; }
 		SAILOR_API bool IsSamplerFilterMinmaxSupported() const { return m_bSupportsSamplerFilterMinmax; }
 		SAILOR_API bool IsMetalObjectsSupported() const { return m_bSupportsMetalObjects; }
 		SAILOR_API float GetMaxAllowedAnisotropy() const { return m_physicalDeviceProperties.limits.maxSamplerAnisotropy; };
@@ -208,6 +209,7 @@ namespace Sailor::GraphicsDriver::Vulkan
 		VkSampleCountFlagBits m_maxAllowedMsaaSamples = VK_SAMPLE_COUNT_1_BIT;
 		VkSampleCountFlagBits m_currentMsaaSamples = VK_SAMPLE_COUNT_1_BIT;
 		bool m_bSupportsMultiDrawIndirect = false;
+		bool m_bSupportsAstcLdr = false;
 		bool m_bSupportsDescriptorUpdateAfterBind = false;
 		bool m_bSupportsHostQueryReset = false;
 		bool m_bSupportsSamplerFilterMinmax = false;

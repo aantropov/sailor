@@ -5,7 +5,7 @@ using System.Text.Json.Serialization;
 
 namespace SailorEditor.Workspace;
 
-public enum GameBuildPlatform { Windows, Linux, MacOS, WebGPU }
+public enum GameBuildPlatform { Windows, Linux, MacOS, WebGPU, iOS }
 public enum GameAssetPackaging { Folders, Zip }
 public enum GameArchiveCompression { Stored, Fastest, Balanced, Smallest }
 
@@ -72,8 +72,9 @@ public static class GameBuildSettingsStore
         ValidateUniqueKeys(document.RootElement);
         var settings = document.RootElement.Deserialize<GameBuildSettings>(Options)
             ?? throw new InvalidDataException("Build settings are empty.");
-        // Existing version 1 projects only have desktop targets.
+        // Optional export targets use the version 1 defaults until configured.
         settings.Platforms?.TryAdd(GameBuildPlatform.WebGPU, new());
+        settings.Platforms?.TryAdd(GameBuildPlatform.iOS, new());
         settings.Validate();
         return settings;
     }

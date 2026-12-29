@@ -167,6 +167,8 @@ namespace
 			resources->m_shadowIndexCapacity = GrowSubmissionCapacity(resources->m_shadowIndexCapacity, numShadowIndices);
 			resources->m_shadowAtlasTileCapacity = GrowSubmissionCapacity(resources->m_shadowAtlasTileCapacity, numShadowAtlasTiles);
 			resources->m_lightsBindings = driver->CreateShaderBindings();
+			driver->AddBufferToShaderBindings(resources->m_lightsBindings, "sceneLights"_h,
+				sizeof(glm::uvec4), 18u, EShaderBindingType::UniformBuffer);
 			driver->AddBufferToShaderBindings(resources->m_lightsBindings, "localReflection"_h,
 				sizeof(LocalReflectionParameters), 20u, EShaderBindingType::UniformBuffer);
 			driver->AddSsboToShaderBindings(resources->m_lightsBindings, "reflectionProbes"_h,
@@ -264,6 +266,13 @@ namespace
 				reflectionProbes.data(), sizeof(reflectionProbes), 0u);
 			resources->m_reflectionsHash = reflectionsHash;
 		}
+
+		// Transparent volumes need the scene's light range, independent of tile
+		// depth bounds and the spare capacity of the shared light buffer.
+		const glm::uvec4 sceneLights(snapshot.m_totalNumLights, 0u, 0u, 0u);
+		commands->UpdateShaderBinding(transferCommandList,
+			resources->m_lightsBindings->GetOrAddShaderBinding("sceneLights"_h),
+			&sceneLights, sizeof(sceneLights), 0u);
 
 		// Shader defaults apply even when the graph omits the producing node.
 		const LocalReflectionParameters localParameters{};
@@ -494,6 +503,10 @@ bool RHIFrameGraph::Build(const FrameGraphAsset& asset)
 		{
 			m_bLocalShadowsEnabled = pNewNode->IsOptionEnabled("LocalShadows"_h);
 		}
+		else if (name == "Environment"_h)
+		{
+			m_bReflectionProbesEnabled = pNewNode->IsOptionEnabled("ReflectionProbes"_h);
+		}
 
 		for (const auto& param : node.m_renderTargets)
 		{
@@ -538,6 +551,7 @@ void RHIFrameGraph::Clear()
 	m_renderTargets.Clear();
 	m_bUsesCameraOutput = false;
 	m_bLocalShadowsEnabled = true;
+	m_bReflectionProbesEnabled = true;
 	m_surfaces.Clear();
 	m_msaaSources.Clear();
 	m_msaaSurfaces.Clear();
@@ -989,14 +1003,17 @@ bool RHIFrameGraph::Process(RHI::RHISceneViewPtr rhiSceneView,
 
 			driverCommands->BeginDebugRegion(cmdList, "FrameGraph:Decrease barriers count"_h, glm::vec4(1.0f, 0.75f, 0.75f, 0.1f));
 
+			const auto cameraOutput = GetRenderTarget("BackBuffer"_h);
 			for (const auto& stat : m_lastFrameGpuStats.m_barriers)
 			{
 				RHITexturePtr texture = stat.m_first;
 
-				// We don't pay attention to depth stencil targets 
-				// since they must be in the DepthStencilAttachmentStencil in the end of frame
-				if (RHI::IsDepthFormat(texture->GetFormat()))
+				// The output's final layout belongs to the presenter or the target's
+				// external consumer, even when several passes draw directly into it.
+				if (texture == cameraOutput || RHI::IsDepthFormat(texture->GetFormat()))
+				{
 					continue;
+				}
 
 				EImageLayout bestLayout = stat.m_first->GetDefaultLayout();
 

@@ -47,7 +47,7 @@ void Sailor::RHI::UploadMotionData(RHICommandListPtr commandList,
 	auto& capacity = resources->m_boneCapacity;
 	if (capacity < (std::max)(size_t{ 1u }, count))
 	{
-		capacity = GrowSubmissionCapacity(capacity, count);
+		capacity = GrowBoneSubmissionCapacity(capacity, count);
 		driver->AddSsboToShaderBindings(bindings, "previousBones"_h, sizeof(glm::mat4), capacity, 2u, true);
 	}
 	const glm::mat4 identity(1.0f);

@@ -155,6 +155,148 @@ and third-party license notices. Manifest workspaces also include the selected c
 of their logic module and engine content. Build that module before packaging. A Vulkan-capable driver and the system libraries used
 by the build are required on the destination machine.
 
+## iPhone game builds
+
+Build on an Apple Silicon Mac with Xcode and an iPhoneOS SDK, CMake 3.24 or
+newer, Ninja and Python 3.9 or newer. Initialize the repository submodules
+first. The first build installs the iOS vcpkg ports and checks the downloaded
+[MoltenVK 1.4.2](https://github.com/KhronosGroup/MoltenVK/releases/tag/v1.4.2)
+archive against a pinned SHA-256 digest. The iOS 17+ player links the engine,
+workspace C++ sources and MoltenVK statically. It renders to a UIKit Metal layer.
+
+In **Build → Build Game…**, select **iOS**, a scene with a camera, the Sailor
+source checkout under **Advanced**, and a new output directory. Select **Build**
+to export an unsigned `SailorPlayer.app` or **Build & Open Xcode** to also open
+the project. The project stays under the workspace's `Cache/GameBuild/iOS`
+directory. The same exporter is available through `SailorBuild --platform iOS`.
+
+From the repository root you can also build directly with Python. The scene
+path is relative to the workspace content directory.
+
+```sh
+python3 build_ios.py --workspace /path/to/Game.sailor --world Levels/Start.world
+python3 build_ios.py --workspace /path/to/Game.sailor --world Levels/Start.world --xcode
+open build/ios-device-xcode/Sailor.xcodeproj
+```
+
+The first command builds an unsigned arm64 app in `build/ios-device`. The second
+generates the Xcode project. Select **SailorPlayer** as the scheme and target.
+In **Signing & Capabilities**, select your team and use a unique bundle ID,
+then select your iPhone and run. See [Apple's device setup instructions](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices).
+
+On the first device run, enable [Developer Mode](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)
+when prompted. If the app installs but iOS reports an untrusted developer,
+open **Settings → General → VPN & Device Management** on the iPhone. Verify
+that the developer matches the account you selected in Xcode, trust that
+developer and run the app again.
+
+Use `--team TEAM_ID --bundle-id com.example.game` with `--xcode` to preserve
+these values across project regeneration. Add `--export /path/to/new-directory`
+to build and export an unsigned app from the generated project.
+
+For a local Xcode archive, select the **SailorPlayer** scheme, choose a
+generic iOS device destination and use **Product → Archive**. The Release
+archive contains the signed player in `Products/Applications` and its
+matching `dSYMs/SailorPlayer.app.dSYM`. Keep the archive for each build
+you distribute so Xcode can [symbolicate crash reports](https://developer.apple.com/documentation/xcode/building-your-app-to-include-debugging-information)
+from both the engine and the workspace. Distribution signing and upload
+are separate steps.
+
+### Workspace iPhone profile
+
+An optional dictionary in `Platforms/iOS/Player.plist` supplies defaults. Set
+`Version` to the integer `1`. Rerun the build script after editing this file.
+
+| Key | Value |
+| --- | --- |
+| `DisplayName`, `BundleIdentifier` | App name and reverse DNS bundle ID |
+| `MarketingVersion` | Three-part app version string, such as `1.0.0`. Defaults to the engine version. |
+| `BuildNumber` | Build string with one to three numeric components. Defaults to `1`. Xcode can override both app values via `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION`. |
+| `World` | Content-relative startup scene, overridden by `--world` |
+| `Assets` | `folders` by default, or `archive` for compressed game and engine bundles |
+| `TextureConversion` | `none` by default. Set `astc4x4` for an archive with a separate texture bundle. Override with `--texture-conversion`. |
+| `PackVertexColors` | Optional boolean. Enable to compact eligible binary glTF colour streams during archive preparation. |
+| `Controls` | `pointer` for touch as a mouse or `fps` for a left stick, view drag and action buttons while the game captures the mouse |
+| `Shortcuts` | Optional ordered array for `fps`. Hold the swap button to choose an action. Each dictionary has a unique single-character `Key` (A–Z or 0–9) and a `Label`. Supply translations of the labels and accessibility text in `Platforms/iOS/<locale>.lproj/Controls.strings`. |
+| `MaxDimension` | Maximum drawable long edge in pixels, or `0` for native size |
+| `ResolutionFactor` | Optional scene scale for all packaged presets, from 0.25 to 2.0. Use 1.0 for the full drawable resolution. |
+| `ShadowCascadeResolutions` | Optional array of 1–5 sun shadow map sizes, near to far. Use powers of two from 32 to 8192. The array length sets the cascade count. |
+| `ShadowDistance` | Optional shadow coverage in meters, from 1 to 10000. Either shadow override disables the separate distant cascade range in all packaged presets. |
+| `DefaultQuality`, `TextureBudgetMiB`, `FPSCap` | Preset name and integer overrides for the bundled copy of the project's graphics settings |
+| `Environment` | Dictionary of string launch defaults for game logic |
+
+The iOS player uses `Mobile.renderer` for cameras with no explicit renderer.
+For a camera with a custom renderer, assign the mobile graph in the game's
+iOS startup path. The `Environment` node reads a prepared HDR panorama from
+`EnvironmentMap`. Optional `EnvironmentMapMorning`, `EnvironmentMapEvening`
+and `EnvironmentMapNight` select a panorama by solar elevation and time.
+When a variant is missing, the node uses the base map. The same cubemap lights
+the scene and draws the background. The mobile profile sets `CubemapSize` to
+128, disables `ReflectionProbes` and `SheenFilter`, and omits volumetric
+clouds, HBAO, motion blur and antialiasing. Eye adaptation meters the HDR
+scene before bloom. The photographic tone mapper uses the bloom pyramid
+for local exposure, then the mobile lens processes the image before the
+HUD is drawn. Set `SAILOR_IOS_STATS=1` in the launch
+environment to log frame rates, Vulkan memory use and available app memory.
+For a diagnostic run, set `SAILOR_IOS_PROFILE=1` in the launch environment.
+This enables the same statistics plus periodic `[Profile]`, `[Textures]`, `[Geometry]` and `[GPU]` records
+without a HUD overlay. CPU peaks include time spent waiting. Chunk timings
+measure the streamer's update call only. Texture promotion, demotion and
+eviction counts are cumulative. ASTC reads, bytes and source decodes are
+reported per interval. Geometry fields ending in `M` count millions of candidate
+triangles during that interval, before GPU culling. Divide by `views` for the
+average per opaque view. Shadow packets distinguish full base draws, incremental
+additions and dynamic overlays. The `reuse` counter tracks planned cascade cache
+hits. Batch and instance counts describe the most recent frame. GPU pass times are rolling averages in
+milliseconds when timestamp queries are available. Omit the variable during
+normal play.
+
+Archive mode needs a macOS `SailorEngine-Release` from the workspace SDK,
+the checkout's `Binaries`, or `--asset-tool`. Preparation runs on a temporary
+copy. Device and simulator builds reuse each workspace's packaged assets
+until the inputs or conversion settings change. Game saves belong in
+the app data container. The signed app bundle is read-only.
+
+The player adds required reasons for reading metadata in the app container
+and measuring elapsed time. The build merges these into a copy of the optional
+workspace `Platforms/iOS/PrivacyInfo.xcprivacy` and places one manifest at the
+app root. Declare the game's own APIs, collection and tracking in the workspace
+manifest. Regenerate the project after editing it and check the resulting
+[privacy report](https://developer.apple.com/documentation/bundleresources/privacy-manifest-files)
+before distribution.
+
+With `TextureConversion` set to `astc4x4`, the packer uses Xcode's
+`textureconverter` to generate ASTC 4×4 mip chains for eligible material
+textures. `Game/TextureMips.bundle` holds seekable KTX2 entries with the
+original asset IDs. Identical payloads share storage. Linear and sRGB
+textures retain their respective formats. The packer removes converted
+images from the other archives, including embedded GLB images. Assets used
+for CPU access or requiring the original file keep their source data.
+The device must support ASTC. For a size experiment, `--strip-top-mip`
+drops the highest resolution level of multi-level chains in the package
+copy only. The host cache retains full resolution.
+
+`PackVertexColors` independently converts standalone floating-point
+`COLOR_0` attributes in the unit interval to normalized RGBA8. Opaque
+white streams use the importer's default colour. HDR, sparse and interleaved
+streams keep their original representation. Both options require archive
+mode and edit only the temporary workspace.
+
+On iPhone, releasing a material leaves its streamed textures in the cache.
+When resident memory exceeds the budget, the oldest unreferenced images are
+eligible for eviction first. An iOS memory warning reduces capacity relative
+to the current working set, down to half the configured budget. After 20
+seconds of game time without warnings, capacity recovers by 1/32 of the
+configured budget every five seconds. The budget includes pinned textures.
+In-flight uploads and images still used by the GPU can temporarily add to
+the allocation.
+
+For the arm64 simulator pass `--platform simulator`. On a [limited simulator
+GPU](https://developer.apple.com/documentation/metal/developing-metal-apps-that-run-in-simulator)
+without indirect drawing support, an archive build checks the asset catalogs,
+linked workspace types and startup world instead of starting the renderer.
+Use a physical iPhone to test rendering, audio, touch response and memory use.
+
 ## WebGPU game builds
 
 In **Build → Build Game…**, choose **WebGPU**, pick a startup scene with a game

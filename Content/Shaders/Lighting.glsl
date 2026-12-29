@@ -123,12 +123,21 @@ vec3 NormalizeOrFallback(vec3 value, vec3 fallback)
     fallback;
 }
 
+// Interpolate one tangent and its UV orientation on the mobile path. Rebuild
+// the bitangent after interpolation, including the two-sided normal flip.
+#if defined(SAILOR_IOS) && defined(SAILOR_MOBILE_TANGENTS)
+  #define FORWARD_TANGENT_FRAME vec4
+  #define PACKED_FORWARD_TANGENTS
+#else
+  #define FORWARD_TANGENT_FRAME mat3
+#endif
+
 #ifdef FRAGMENT
 void ResolveFragmentSurfaceGeometry(
   vec3 worldPosition,
   vec3 surfaceToCamera,
   vec3 interpolatedNormal,
-  mat3 interpolatedTangentBasis,
+  FORWARD_TANGENT_FRAME interpolatedTangentBasis,
   out vec3 geometricNormal,
   out vec3 vertexNormal,
   out mat3 tangentBasis)
@@ -152,15 +161,26 @@ void ResolveFragmentSurfaceGeometry(
   vertexNormal = NormalizeOrFallback(
     interpolatedNormal,
     geometricNormal);
+#ifdef PACKED_FORWARD_TANGENTS
+  vec3 tangent = interpolatedTangentBasis.xyz;
+  const float handedness = interpolatedTangentBasis.w < 0.0 ? -1.0 : 1.0;
+#else
   tangentBasis = interpolatedTangentBasis;
+#endif
   if(dot(vertexNormal, geometricNormal) < 0.0)
   {
     vertexNormal *= -1.0;
+#ifndef PACKED_FORWARD_TANGENTS
     tangentBasis[1] *= -1.0;
+#endif
   }
 
+#ifdef PACKED_FORWARD_TANGENTS
+  tangent -= vertexNormal * dot(vertexNormal, tangent);
+#else
   vec3 tangent = tangentBasis[0] -
     vertexNormal * dot(vertexNormal, tangentBasis[0]);
+#endif
   const float tangentLengthSquared = dot(tangent, tangent);
   if(tangentLengthSquared <= 1e-12)
   {
@@ -171,9 +191,11 @@ void ResolveFragmentSurfaceGeometry(
   }
   tangent = normalize(tangent);
   const vec3 canonicalBitangent = normalize(cross(vertexNormal, tangent));
+#ifndef PACKED_FORWARD_TANGENTS
   const float handedness = dot(
     canonicalBitangent,
     tangentBasis[1]) < 0.0 ? -1.0 : 1.0;
+#endif
   tangentBasis = mat3(
     tangent,
     canonicalBitangent * handedness,
@@ -583,6 +605,15 @@ float ManualPCF(
      return SampleDirectionalShadowDepth(shadowMap, projCoords.xy, projCoords.xy,
        currentDepth, receiverDepthGradient, mapSize, texelSize);
    }
+#if defined(SAILOR_IOS)
+   // Four rotated bilinear footprints keep the sun penumbra smooth at mobile fill rates.
+   const int samples = 4;
+   const float radius = 1.0;
+   const vec2 poissonDisk[4] = vec2[](
+       vec2(-0.875, -0.375), vec2(0.375, -0.875),
+       vec2(0.875, 0.375), vec2(-0.375, 0.875)
+   );
+#else
    int samples = 16; // Number of samples
    float radius = 2.0; // Radius of the kernel
 
@@ -597,6 +628,7 @@ float ManualPCF(
        vec2(-0.24188840, 0.99706507), vec2(-0.81409955, 0.91437590), 
        vec2(0.19984126, 0.78641367), vec2(0.14383161, -0.14100790)
    );
+#endif
 
 #ifndef SAILOR_WEBGPU
    // All sixteen bilinear footprints fit inside the same six-texel box.

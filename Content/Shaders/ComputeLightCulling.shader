@@ -3,12 +3,18 @@ includes:
 - Shaders/Math.glsl
 - Shaders/Lighting.glsl
 
-defines: []
+defines:
+- FRUSTUM_ONLY
 glslCommon: |
   #version 460
   #extension GL_ARB_separate_shader_objects : enable
 glslCompute: |
+  #ifdef FRUSTUM_ONLY
+  // No per-pixel reduction. One workgroup still covers a full screen tile.
+  layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+  #else
   layout(local_size_x = LIGHTS_CULLING_TILE_SIZE, local_size_y = LIGHTS_CULLING_TILE_SIZE, local_size_z = 1) in;
+  #endif
   layout(push_constant) uniform Constants
   {
     mat4 invViewProjection;
@@ -32,7 +38,11 @@ glslCompute: |
       LightsGrid instance[];
   } lightsGrid;
 
+  #ifndef FRUSTUM_ONLY
   layout(set = 1, binding = 2) uniform sampler2D linearDepth;
+  shared uint minDepthInt;
+  shared uint maxDepthInt;
+  #endif
 
   layout(set = 2, binding = 0) uniform FrameData
   {
@@ -48,9 +58,6 @@ glslCompute: |
 
   shared ViewFrustum tileFrustum;
   shared int lightCountForTile;
-  shared uint minDepthInt;
-  shared uint maxDepthInt;
-
   ViewFrustum CreateTileFrustum(ivec2 tileId)
   {
       const vec2 viewportSize = vec2(PushConstants.viewportSize);
@@ -153,22 +160,26 @@ glslCompute: |
 
   void main()
   {
-      ivec2 location = ivec2(gl_GlobalInvocationID.xy);
       ivec2 tileId = ivec2(gl_WorkGroupID.xy);
       ivec2 tileNumber = ivec2(gl_NumWorkGroups.xy);
       uint tileIndex = tileId.y * tileNumber.x + tileId.x;
 
       if (gl_LocalInvocationIndex == 0)
       {
+          lightCountForTile = 0;
+          tileFrustum = CreateTileFrustum(tileId);
+          #ifndef FRUSTUM_ONLY
           maxDepthInt = 0;
           minDepthInt = 0xFFFFFFFF;
-          lightCountForTile = 0;
+          #endif
       }
 
       barrier();
 
+      #ifndef FRUSTUM_ONLY
       // Read the depth-prepass pixel that belongs to this framebuffer tile from
       // the R32F target produced by the graphics linearization pass.
+      ivec2 location = ivec2(gl_GlobalInvocationID.xy);
       const bool isInsideViewport = all(lessThan(location, PushConstants.viewportSize));
       if (isInsideViewport)
       {
@@ -181,18 +192,9 @@ glslCompute: |
       }
 
       barrier();
+      #endif
 
-      if(gl_LocalInvocationIndex == 0)
-      {
-          tileFrustum = CreateTileFrustum(tileId);
-      }
-
-      barrier();
-
-      // Step 3: Cull lights.
-      // Parallelize the threads against the lights now.
-      // Can handle 256 simultaniously. Anymore lights than that and additional passes are performed
-      uint threadCount = LIGHTS_CULLING_TILE_SIZE * LIGHTS_CULLING_TILE_SIZE;
+      const uint threadCount = gl_WorkGroupSize.x * gl_WorkGroupSize.y;
       uint passCount = (PushConstants.lightsNum + threadCount - 1) / threadCount;
 
       for (uint i = 0; i < passCount; i++)
@@ -229,11 +231,14 @@ glslCompute: |
           // Reverse Z
           lightPosViewSpace.z *= -1;
 
+          #ifdef FRUSTUM_ONLY
+          // The surface shader evaluates exact range and attenuation.
+          const float zNear = 0.0;
+          const float zFar = 3.402823e38;
+          #else
           const float zNear = uintBitsToFloat(minDepthInt);
           const float zFar = uintBitsToFloat(maxDepthInt);
-
-          // Cull against the tile's view frustum and the exact depth interval
-          // occupied by this tile.
+          #endif
           if (!SphereTileOverlaps(lightPosViewSpace.xyz, radius, tileFrustum, zNear, zFar))
           {
               continue;

@@ -55,6 +55,11 @@ void Sailor::RHI::SortPackedDrawItems(TVector<PackedDrawItem>& items, TVector<ui
 		{
 			return lhsMesh < rhsMesh;
 		}
+		if (lhs.m_indices != rhs.m_indices)
+		{
+			return lhs.m_indices.m_first != rhs.m_indices.m_first ?
+				lhs.m_indices.m_first < rhs.m_indices.m_first : lhs.m_indices.m_count < rhs.m_indices.m_count;
+		}
 		const auto lhsTextures = reinterpret_cast<uintptr_t>(
 			lhs.m_batch.m_textureBindings.GetRawPtr());
 		const auto rhsTextures = reinterpret_cast<uintptr_t>(

@@ -33,6 +33,7 @@ namespace Sailor::Framegraph
 		SAILOR_API virtual void Clear() override;
 
 		SAILOR_API void MarkDirty() { m_bIsDirty = true; };
+		SAILOR_API void SelectEnvironmentMap(const SkyParameters& sky, int32_t solarMinute);
 		// Render-thread lighting source paired with the prepared diffuse fallback. Authored HDR
 		// maps may already contain a sun, so they do not add the analytic Sky sun.
 		SAILOR_API bool GetEnvironmentSkyParams(SkyParameters& parameters) const
@@ -101,6 +102,7 @@ namespace Sailor::Framegraph
 		RHI::RHITexturePtr m_brdfSampler{};
 
 		TexturePtr m_envMapTexture;
+		StringHash m_mapParameter = "EnvironmentMap"_h;
 		RHI::RHITexturePtr m_authoredSource;
 		RHI::RHICubemapPtr m_staticRawCubemap;
 		SkyParameters m_environmentSkyParams{};

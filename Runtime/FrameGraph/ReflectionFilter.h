@@ -7,7 +7,7 @@ namespace Sailor::Framegraph
 {
 	struct ReflectionFilter
 	{
-		bool Prepare(bool bImmediate = false);
+		bool Prepare(bool bImmediate = false, bool includeSheen = true);
 		bool Record(const RHI::RHICommandListPtr& command, const RHI::RHICubemapPtr& source,
 			const RHI::RHICubemapPtr& specular, const RHI::RHICubemapPtr& sheen) const;
 

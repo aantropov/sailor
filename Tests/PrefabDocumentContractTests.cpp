@@ -646,6 +646,9 @@ namespace
 		TVector<FileId> overrides{ firstMaterial, FileId::Invalid, secondMaterial };
 
 		meshRenderer->SetOverrideMaterials(overrides);
+		Require(meshRenderer->GetCastShadows() && meshRenderer->GetData().ShouldCastShadow(),
+			"mesh renderers must cast shadows by default");
+		meshRenderer->SetCastShadows(false);
 		meshRenderer->SetMinLod(1u);
 		meshRenderer->SetMaxLod(2u);
 		meshRenderer->SetScreenCoverageThresholds(
@@ -688,6 +691,8 @@ namespace
 		Require(restoredRenderer && areOverridesEquivalent(
 			restoredRenderer->GetOverrideMaterials(), overrides),
 			"prefab instantiation must restore component-owned material overrides");
+		Require(!restoredRenderer->GetCastShadows() && !restoredRenderer->GetData().ShouldCastShadow(),
+			"a prefab must restore disabled shadow casting on the live renderer");
 		const TVector<float> expectedCoverageThresholds{ 0.25f, 0.05f };
 		Require(restoredRenderer->GetMinLod() == 1u &&
 			restoredRenderer->GetMaxLod() == 2u &&

@@ -718,6 +718,24 @@ namespace
 		data.SetLodSettings(0u, 2u, TVector<float>{ 0.05f, 0.25f });
 		Require(!data.IsDirty(),
 			"an equivalent ordering of the default thresholds must not dirty new renderer data");
+		StaticMeshRendererData vehicle;
+		vehicle.SetFixedLodDistances({ 36.f, 15.f });
+		const auto& distanceLods = vehicle.GetLodPolicy();
+		Require(vehicle.IsDirty() && distanceLods.RelativeLodBias(2) == 0 &&
+			distanceLods.Resolve(.001f, 14.99f, 3u) == 0u &&
+			distanceLods.Resolve(.001f, 15.f, 3u) == 1u &&
+			distanceLods.Resolve(1.f, 36.f, 3u) == 2u &&
+			distanceLods.Resolve(1.f, 37.f, 2u) == 1u,
+			"fixed world distances must select authored meshes independently of projected size and respect available LODs");
+		vehicle.SetFixedLodDistances({ 15.f, 36.f }, 2);
+		Require(distanceLods.RelativeLodBias(2) == 0 && distanceLods.RelativeLodBias(3) == 1 &&
+			Settings::ApplyLodBias(0, 3, 0, 2, distanceLods.RelativeLodBias(3)) == 1 &&
+			Settings::ApplyLodBias(2, 3, 0, 2, distanceLods.RelativeLodBias(3)) == 2,
+			"distance LODs with a reference must follow only the preset delta and clamp at the last mesh");
+		vehicle.SetFixedLodDistances({});
+		Require(distanceLods.RelativeLodBias(2) == 2 && distanceLods.m_cameraDistanceThresholds.IsEmpty() &&
+			distanceLods.Resolve(.3f, 80.f, 3u) == 0u && distanceLods.Resolve(.01f, 2.f, 3u) == 2u,
+			"clearing fixed distances must restore the original coverage thresholds and quality bias");
 		data.SetLodSettings(4u, 1u, authoring.GetScreenCoverageThresholds());
 		Require(data.IsDirty() && data.ResolveLod(1.0f, 8u) == 4u && data.ResolveLod(0.0f, 8u) == 4u,
 			"changed LOD settings must dirty renderer data and clamp the maximum to the minimum");
@@ -725,7 +743,7 @@ namespace
 
 	void TestMeshLodChangesPublishWithoutTransformEdits()
 	{
-		for (const auto mobility : { EMobilityType::Static, EMobilityType::Stationary })
+		for (const auto mobility : { EMobilityType::Static, EMobilityType::Stationary, EMobilityType::Dynamic })
 		{
 			PrefabTestWorld world;
 			auto object = world.Instantiate("Unmoving LOD mesh");
@@ -733,7 +751,7 @@ namespace
 			auto renderer = object->AddComponent<MeshRendererComponent>();
 			auto model = TObjectPtr<PublishedMeshTestModel>::Make(world.GetAllocator());
 			model->m_ready = true;
-			auto material = TObjectPtr<PublishedMeshTestMaterial>::Make(world.GetAllocator());
+			auto material = TObjectPtr<PublishedMeshTestMaterial>::Make(world.GetAllocator(), true);
 			renderer->SetModel(model);
 			renderer->GetMaterials().Add(material);
 			const auto transformFrame = object->GetTransformComponent().GetFrameLastChange();
@@ -751,8 +769,8 @@ namespace
 					return meshes->GetRHIScene()->GetCurrentVersion();
 				};
 			const auto initial = tick();
-			const auto& handles = mobility == EMobilityType::Static ?
-				initial->m_staticHandles : initial->m_stationaryHandles;
+			const auto& handles = mobility == EMobilityType::Static ? initial->m_staticHandles :
+				(mobility == EMobilityType::Stationary ? initial->m_stationaryHandles : initial->m_dynamicHandles);
 			Require(handles && handles->Num() == 1u,
 				"the ready mesh component must publish exactly one instance");
 			const auto handle = (*handles)[0];
@@ -818,6 +836,24 @@ namespace
 			renderer->SetScreenCoverageThresholds({});
 			Require(!renderer->GetData().IsDirty() && tick() == thresholdsCleared,
 				"repeating an empty threshold list must not create another scene version");
+			auto casts = [&](const RHI::RHISceneVersionPtr& version)
+				{
+					const RHI::RHISceneInstanceRecord* record = nullptr;
+					Require(version->Resolve(handle, record) && record && record->m_topology,
+						"disabling shadow casting must retain the drawable instance");
+					const auto* resource = dynamic_cast<const RHI::RHISceneProxyResource*>(record->m_topology.GetRawPtr());
+					Require(resource && !resource->m_proxy.m_meshes.IsEmpty() &&
+						record->CastsShadow() == resource->m_proxy.m_shadowCaster.IsValid(),
+						"the shadow payload must match the casting flag independently of the visible mesh");
+					return record->CastsShadow();
+				};
+			renderer->SetCastShadows(false);
+			const auto noShadow = tick();
+			Require(!casts(noShadow) && casts(thresholdsCleared), "disabling shadows must preserve the old snapshot");
+			renderer->SetCastShadows(false);
+			Require(tick() == noShadow, "repeating a shadow policy must not invalidate the cache");
+			renderer->SetCastShadows(true);
+			Require(casts(tick()) && !casts(noShadow), "restoring shadows must republish the caster");
 			world.Clear();
 		}
 	}

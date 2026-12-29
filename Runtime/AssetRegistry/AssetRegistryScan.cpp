@@ -2,6 +2,8 @@
 #include "AssetRegistry/AssetRegistryInternal.h"
 #include "AssetRegistry/AssetScanSourceRevisionCache.h"
 #include "AssetRegistry/AssetInfo.h"
+#include "AssetRegistry/Texture/TextureAssetInfo.h"
+#include "AssetRegistry/Texture/TextureMipCache.h"
 #include "Containers/Map.h"
 #include "Tasks/Scheduler.h"
 
@@ -22,12 +24,27 @@ bool AssetRegistry::ValidateContentForPackaging(std::string& diagnostic) const
 		// the catalogs and leaves streamed content untouched.
 		for (const auto& entry : m_loadedAssetInfo)
 		{
-			const auto path = (*entry.m_second)->GetAssetFilepath();
+			const auto* asset = *entry.m_second;
+			const auto path = asset->GetAssetFilepath();
+			const auto physical = PathFromUtf8(path);
 			std::error_code error;
-			if (!std::filesystem::is_regular_file(FileSystem::Status(PathFromUtf8(path), error)) || error)
+			if (!std::filesystem::is_regular_file(FileSystem::Status(physical, error)) || error)
 			{
 				diagnostic = "Missing package asset " + entry.m_first.ToString() + " at " + path;
 				return false;
+			}
+			const auto* texture = dynamic_cast<const TextureAssetInfo*>(asset);
+			if (texture && (RHI::IsAstc4x4(texture->GetFormat()) || physical.extension() == ".ktx2"))
+			{
+				TextureStreaming::Image preview;
+				if (!RHI::IsAstc4x4(texture->GetFormat()) || texture->StoredInGlb() ||
+					texture->ShouldKeepCpuBuffers() || texture->ShouldSupportStorageBinding() ||
+					!TextureStreaming::ReadAstc4x4(physical, RHI::IsSrgbFormat(texture->GetFormat()),
+						TextureStreaming::NoMip, 1u, preview))
+				{
+					diagnostic = "Invalid packaged texture " + entry.m_first.ToString() + " at " + path;
+					return false;
+				}
 			}
 		}
 		return true;

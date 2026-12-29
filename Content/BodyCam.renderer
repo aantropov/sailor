@@ -1,0 +1,621 @@
+---
+samplers:
+- name: g_defaultSampler
+  fileId: ''
+  path: Textures/VulkanLogo.png
+
+- name: g_lensDirtSampler
+  fileId: ''
+  path: Textures/Bokeh__Lens_Dirt_9.jpg
+
+- name: g_ditherPatternSampler
+  fileId: ''
+  path: Textures/DitherPattern.png
+
+- name: g_noiseSampler
+  fileId: ''
+  path: Textures/Noise.png
+
+float:
+- PI: 3.1415926
+
+############################
+renderTargets:
+- name: DepthBuffer
+  format: D32_SFLOAT_S8_UINT
+  width: RenderWidth
+  height: RenderHeight
+
+- name: OverlayDepthBuffer
+  format: D32_SFLOAT_S8_UINT
+  width: ViewportWidth
+  height: ViewportHeight
+
+- name: Main
+  format: R16G16B16A16_SFLOAT
+  width: RenderWidth
+  height: RenderHeight
+  bIsSurface: true
+  bIsCompatibleWithComputeShaders: true
+  bGenerateMips: true
+  maxMipLevel: 8
+
+- name: BodyCamPlate
+  format: R16G16B16A16_SFLOAT
+  filtration: Linear
+  clamping: Clamp
+  width: RenderWidth
+  height: RenderHeight
+  bIsSurface: false
+
+- name: Secondary
+  format: R16G16B16A16_SFLOAT
+  width: RenderWidth
+  height: RenderHeight
+  bIsSurface: false
+  bGenerateMips: true
+
+- name: MotionVectors
+  format: R16G16B16A16_SFLOAT
+  filtration: Nearest
+  clamping: Clamp
+  width: RenderWidth
+  height: RenderHeight
+  bIsSurface: true
+
+- name: AverageLuminance
+  format: R32_SFLOAT
+  filtration: Nearest
+  clamping: Clamp
+  width: 1
+  height: 1
+  bIsCompatibleWithComputeShaders: true
+
+- name: EditorOutput
+  format: B8G8R8A8_SRGB
+  width: ViewportWidth
+  height: ViewportHeight
+  bIsSurface: false
+
+- name: Sky
+  format: R16G16B16A16_SFLOAT
+  width: RenderWidth/2
+  height: RenderHeight/2
+  clamping: Clamp
+  bIsSurface: false
+
+- name: GlobalIlluminationProbeCellIndices
+  format: R32G32B32A32_SFLOAT
+  filtration: Nearest
+  clamping: Clamp
+  width: RenderWidth/2
+  height: RenderHeight/2
+  bIsCompatibleWithComputeShaders: true
+
+- name: DepthHighZ
+  format: R32_SFLOAT
+  width: RenderWidth/2
+  height: RenderHeight/2
+  bIsCompatibleWithComputeShaders: true
+  bGenerateMips: true
+
+- name: AO
+  format: R16G16_SFLOAT
+  width: RenderWidth/2
+  height: RenderHeight/2
+
+- name: AOBlur
+  format: R16G16_SFLOAT
+  width: RenderWidth/2
+  height: RenderHeight/2
+
+- name: g_AO
+  format: R8_UNORM
+  width: RenderWidth
+  height: RenderHeight
+
+- name: QuarterMain1
+  format: R16G16B16A16_SFLOAT
+  width: 512
+  height: 512
+
+- name: QuarterMain2
+  format: R16G16B16A16_SFLOAT
+  width: 512
+  height: 512
+  bIsSurface: false
+
+- name: ContactShadowMask
+  format: R16G16_SFLOAT
+  width: RenderWidth/2
+  height: RenderHeight/2
+  clamping: Clamp
+  filtration: Linear
+
+- name: SSLRSurface
+  format: R8G8B8A8_UNORM
+  width: RenderWidth
+  height: RenderHeight
+  bIsSurface: true
+  filtration: Nearest
+  clamping: Clamp
+
+- name: SSLRFallback
+  format: R16G16B16A16_SFLOAT
+  width: RenderWidth
+  height: RenderHeight
+  bIsSurface: true
+  filtration: Nearest
+  clamping: Clamp
+
+- name: SSLRResult
+  format: R16G16B16A16_SFLOAT
+  width: RenderWidth/2
+  height: RenderHeight/2
+  filtration: Linear
+  clamping: Clamp
+
+- name: SSLRResolved
+  format: R16G16B16A16_SFLOAT
+  width: RenderWidth/2
+  height: RenderHeight/2
+  filtration: Nearest
+  clamping: Clamp
+
+- name: LinearDepth
+  format: R32_SFLOAT
+  filtration: Nearest
+  width: RenderWidth
+  height: RenderHeight
+  bIsSurface: false
+
+############################
+frame:
+############################
+
+- name: Clear
+  vec4:
+  - clearColor: [0, 0, 0, 0]
+  renderTargets:
+  - target: MotionVectors
+
+- name: Clear
+  float:
+  - clearDepth: 0
+  - clearStencil: 0
+  renderTargets:
+  - target: DepthBuffer
+
+- name: Clear
+  vec4:
+  - clearColor: [0, 0, 0, 0]
+  renderTargets:
+  - target: SSLRSurface
+
+- name: Clear
+  vec4:
+  - clearColor: [0, 0, 0, 0]
+  renderTargets:
+  - target: SSLRFallback
+
+# Draw standard and custom depth batches before building the current-frame Hi-Z.
+- name: DepthPrepass
+  string:
+  - Tag: OpaqueAndMasked
+  - ClearDepth: true
+  - GPUCulling: false
+  - VirtualizeInstancePayloads: true
+  renderTargets:
+  - depthStencil: DepthBuffer
+
+- name: LinearizeDepth
+  renderTargets:
+  - depthStencil: DepthBuffer
+  - target: LinearDepth
+
+############################
+- name: ContactShadows
+  string:
+  - shader: Shaders/ContactShadows.shader
+  renderTargets:
+  - color: ContactShadowMask
+  - linearDepthSampler: LinearDepth
+
+- name: LightCulling
+############################
+  renderTargets:
+  - linearDepth: LinearDepth
+
+############################
+- name: Clear
+############################
+  vec4:
+  - clearColor: [1.502, 2.08, 2.61, 2.5]
+  renderTargets:
+  - target: Main
+
+############################
+- name: ShadowPrepass
+############################
+  string:
+  - VirtualizeInstancePayloads: true
+
+############################
+- name: Sky
+############################
+  renderTargets:
+  - color: Sky
+  - linearDepth: LinearDepth
+
+############################
+- name: Environment
+#  string:
+#  - EnvironmentMap: Textures/Environment.hdr
+############################
+
+#############################
+#- name: PostProcess
+############################
+#  string:
+#  - shader: Shaders/Blur.shader
+#  - defines: RADIAL
+#  vec4:
+#  - data.blurRadius: [20, 0, 0, 0]
+#  - data.blurSampleCount: [10, 0, 0, 0]
+#  - data.blurCenter: [0.5, 0.5, 0, 0]
+#  renderTargets:
+#  - colorSampler: Sky
+#  - color: Main
+
+#############################
+#- name: PostProcess
+############################
+#  string:
+#  - shader: Shaders/Blur.shader
+#  - defines: HORIZONTAL
+#  vec4:
+#  - data.blurRadius: [4, 2, 0, 0]
+#  renderTargets:
+#  - colorSampler: Secondary
+#  - color: Main
+
+#############################
+#- name: PostProcess
+#############################
+#  string:
+#  - shader: Shaders/Sky.shader
+#  - defines: FILL
+#  vec4:
+#  - data.param: [0.0225, 0.00345, 0.00455, 0.0]
+#  renderTargets:
+#  - color: Sky
+
+############################
+- name: Blit
+############################
+  renderTargets:
+  - src: Sky
+  - dst: Main
+
+############################
+# DepthHighZ
+############################
+- name: DepthHighZ
+############################
+  renderTargets:
+  - src: DepthBuffer
+  - dst: DepthHighZ
+
+############################
+- name: GlobalIlluminationResolve
+############################
+  renderTargets:
+  - depthSampler: DepthBuffer
+  - probeCellIndices: GlobalIlluminationProbeCellIndices
+
+############################
+- name: PostProcess
+  tag: HBAO
+  string:
+  - shader: Shaders/HBAO.shader
+  float:
+  - data.occlusionRadius: 0.8
+  - data.occlusionPower: 2.1333333
+  - data.occlusionAttenuation: 1
+  - data.occlusionBias: 0.055
+  - data.normalBias: 0.025
+  renderTargets:
+  - color: AO
+  - depthSampler: LinearDepth
+  - noiseSampler: g_noiseSampler
+
+- name: PostProcess
+  tag: HBAOBlurHorizontal
+  string:
+  - shader: Shaders/HBAO.shader
+  - defines: BLUR_HORIZONTAL
+  renderTargets:
+  - color: AOBlur
+  - aoSampler: AO
+
+- name: PostProcess
+  tag: HBAOBlurVertical
+  string:
+  - shader: Shaders/HBAO.shader
+  - defines: BLUR_VERTICAL
+  renderTargets:
+  - color: AO
+  - aoSampler: AOBlur
+
+- name: PostProcess
+  tag: HBAOUpsample
+  string:
+  - shader: Shaders/HBAO.shader
+  - defines: UPSAMPLE
+  renderTargets:
+  - color: g_AO
+  - aoSampler: AO
+  - depthSampler: LinearDepth
+
+############################
+- name: RenderScene
+############################
+  string:
+  # Both queues use the same color and MSAA attachments after the depth prepass.
+  - Tag: OpaqueAndMasked
+  - GPUCulling: true
+  - OcclusionCulling: true
+  - VirtualizeInstancePayloads: true
+  renderTargets:
+  - color: Main
+  - motionVectors: MotionVectors
+  - reflectionSurface: SSLRSurface
+  - reflectionFallback: SSLRFallback
+  - contactShadowMask: ContactShadowMask
+  - depthStencil: DepthBuffer
+  - depthHighZ: DepthHighZ
+  - globalIlluminationProbeCellIndicesSampler: GlobalIlluminationProbeCellIndices
+
+############################
+- name: Blit
+############################
+  string:
+  - GenerateMips: true
+  renderTargets:
+  - src: Main
+  - dst: Secondary
+
+- name: Clear
+  vec4:
+  - clearColor: [0, 0, 0, 0]
+  renderTargets:
+  - target: SSLRResult
+
+- name: PostProcess
+  tag: SSLR
+  string:
+  - shader: Shaders/SSLR.shader
+  vec4:
+  - data.trace: [85, 0.42, 0.055, 0.67]
+  - data.quality: [24, 0.93, 140, 0]
+  renderTargets:
+  - color: SSLRResult
+  - sceneDepthSampler: LinearDepth
+  - colorSampler: Secondary
+  - surfaceSampler: SSLRSurface
+
+- name: Clear
+  vec4:
+  - clearColor: [0, 0, 0, 0]
+  renderTargets:
+  - target: SSLRResolved
+
+- name: PostProcess
+  tag: SSLRReconstruct
+  string:
+  - shader: Shaders/SSLR.shader
+  - defines: RECONSTRUCT
+  vec4:
+  - data.roughness: [0.40, 0.67, 0, 0]
+  renderTargets:
+  - color: SSLRResolved
+  - reflectionSampler: SSLRResult
+  - sceneDepthSampler: LinearDepth
+  - surfaceSampler: SSLRSurface
+
+- name: PostProcess
+  tag: SSLRComposite
+  string:
+  - shader: Shaders/SSLR.shader
+  - defines: COMPOSITE
+  vec4:
+  - data.roughness: [0.40, 0.67, 0, 0]
+  renderTargets:
+  - color: Main
+  - colorSampler: Secondary
+  - reflectionSampler: SSLRResolved
+  - fallbackSampler: SSLRFallback
+  - sceneDepthSampler: LinearDepth
+  - surfaceSampler: SSLRSurface
+
+# Copy the resolved postprocessed color back before MSAA transparency.
+- name: Blit
+  renderTargets:
+  - src: Main
+  - dst: Main
+
+############################
+- name: RenderScene
+############################
+  string:
+  - Tag: Transparent
+  - Sorting: BackToFront
+  - GPUCulling: false
+  - VirtualizeInstancePayloads: true
+  renderTargets:
+  - color: Main
+  - motionVectors: MotionVectors
+  - depthStencil: DepthBuffer
+  - depthHighZ: DepthHighZ
+  - sceneDepth: LinearDepth
+  - transmissionFramebuffer: Secondary
+
+############################
+- name: AtmosphericFog
+  vec4:
+  - fog: [0.000105, 0.0016, 22, 90]
+  - scattering: [0.42, 0.27, 0.96, 0.30]
+  - sceneSunScattering: [0.045, 0.045, 0.045, 0]
+  renderTargets:
+  - color: Main
+  - depthSampler: DepthBuffer
+
+- name: TAA
+  string:
+  - shader: Shaders/TAA.shader
+  float:
+  - data.historyWeight: 0.9
+  - data.varianceGamma: 1.25
+  renderTargets:
+  - color: TAAResult
+  - colorSampler: Main
+  - depthSampler: LinearDepth
+  - motionSampler: MotionVectors
+  - historySampler: TAAHistory
+  - historyDepthSampler: TAAHistoryDepth
+
+- name: MotionBlur
+  string:
+  - shader: Shaders/MotionBlur.shader
+  float:
+  - data.intensity: 0.31
+  - data.samples: 6
+  - data.maxSpeed: 6
+  renderTargets:
+  - color: Secondary
+  - depthSampler: DepthBuffer
+  - motionSampler: MotionVectors
+  - colorSampler: TAAResult
+
+- name: Blit
+  renderTargets:
+  - src: Secondary
+  - dst: Main
+
+- name: EyeAdaptation
+#############################
+  vec4:
+  - metering: [2.0, 0.25, 0.97, 1.5]
+  - adaptation: [-4.2, 16.0, 4.1, 2.0]
+  renderTargets:
+  - hdrColor: Main
+  - averageLuminance: AverageLuminance
+
+##############################
+- name: Bloom
+##############################
+  vec4:
+  - bloomIntensity: [0.27, 0, 0, 0]
+  - scatter: [0.35, 0, 0, 0]
+  - dirtIntensity: [0, 0, 0, 0]
+  - threshold: [3.0, 0, 0, 0]
+  - knee: [0.2, 0, 0, 0]
+  renderTargets:
+  - bloom: Main
+  - averageLuminanceSampler: AverageLuminance
+
+#############################
+- name: PostProcess
+  tag: Film
+#############################
+  string:
+  - shader: Shaders/Tonemapping.shader
+  - defines: FILM PHOTOGRAPHIC FILM_LENS_DIRT
+  vec4:
+  - data.exposureCompensation: [1.82, 0, 0, 0]
+  - data.filmGrade: [0.32, 0.88, 0.055, 0.01]
+  - data.filmGrain: [0, 0, 0, 0]
+  - data.filmLensDirt: [4, 0, 0, 0]
+  - data.whitePoint: [2.84, 2.84, 2.84, 0.84]
+  - data.localExposure: [0.275, 0.26, 0.80, 0.33]
+  - data.farLens: [48, 270, 0, 0.22]
+  renderTargets:
+  - color: BodyCamPlate
+  - colorSampler: Main
+  - averageLuminanceSampler: AverageLuminance
+  - depthSampler: LinearDepth
+  - lensDirtSampler: g_lensDirtSampler
+
+# Lens and sensor are downstream of temporal accumulation and metering.
+# Keep HUD and readback on the same paths as the standard renderer.
+- name: PostProcess
+  tag: BodyCamLens
+  string:
+  - shader: Shaders/BodyCamLens.shader
+  vec4:
+  - data.projection: [0.755, 0.171, 0.082, 0.00235]
+  - data.optics: [0.0072, 0.45, 0.929, 0.052]
+  - data.sensor: [0.016, 0.004, 0.00065, 0.79]
+  renderTargets:
+  - color: Secondary
+  - colorSampler: BodyCamPlate
+
+############################
+- name: Blit
+#############################
+  string:
+  - DebugDrawCondition: Absent
+  renderTargets:
+  - src: Secondary
+  - dst: EditorOutput
+
+#############################
+- name: Blit
+#############################
+  string:
+  - DebugDrawCondition: Present
+  renderTargets:
+  - src: Secondary
+  - dst: Main
+
+#############################
+- name: DebugDraw
+#############################
+  renderTargets:
+  - color: Main
+  - depthStencil: DepthBuffer
+
+#############################
+- name: Blit
+#############################
+  string:
+  - DebugDrawCondition: Present
+  renderTargets:
+  - src: Main
+  - dst: EditorOutput
+
+#############################
+- name: RenderImGui
+#############################
+  renderTargets:
+  - color: EditorOutput
+  - depthStencil: OverlayDepthBuffer
+
+#############################
+- name: EditorReadback
+#############################
+  renderTargets:
+  - src: EditorOutput
+
+#############################
+- name: Present
+#############################
+  renderTargets:
+  - src: EditorOutput
+  - dst: BackBuffer
+
+#############################
+- name: CopyTextureToRam
+#############################
+  renderTargets:
+  - src: Secondary

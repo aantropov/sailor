@@ -21,7 +21,7 @@ namespace Sailor
 		Tasks::TaskPtr<LoadedManifest> m_task;
 		TUniquePtr<WorldStreaming::WorldChunkStreamer> m_streamer;
 		Math::Frustum m_view;
-		float m_reportTime = 0;
+		bool m_useFrustum = true;
 	};
 
 	WorldStreamingComponent::WorldStreamingComponent() = default;
@@ -84,6 +84,7 @@ namespace Sailor
 			if (loaded.m_valid)
 			{
 				m_streaming->m_streamer = TUniquePtr<WorldStreaming::WorldChunkStreamer>::Make(GetWorld());
+				m_streaming->m_useFrustum = loaded.m_manifest.m_gridCellSize == 0.0f;
 				m_streaming->m_streamer->SetManifest(loaded.m_manifest);
 			}
 			else
@@ -95,7 +96,7 @@ namespace Sailor
 		return bool(m_streaming->m_streamer);
 	}
 
-	void WorldStreamingComponent::Tick(float deltaTime)
+	void WorldStreamingComponent::Tick(float)
 	{
 		if (!PrepareManifest())
 		{
@@ -108,23 +109,15 @@ namespace Sailor
 		{
 			return;
 		}
-		if (hasCamera)
+		const bool useView = hasCamera && m_streaming->m_useFrustum;
+		if (useView)
 		{
 			m_streaming->m_view.ExtractFrustumPlanes(transform.Matrix(), camera.GetAspect(), camera.GetFov(),
 				camera.GetZNear(), camera.GetZFar());
 		}
 		const auto observer = m_observer ? glm::vec3(m_observer->GetTransformComponent().GetWorldPosition()) :
 			glm::vec3(transform.m_position);
-		m_streaming->m_streamer->Update(observer, hasCamera ? &m_streaming->m_view : nullptr);
-		m_streaming->m_reportTime += deltaTime;
-		if (m_streaming->m_reportTime >= 5.0f)
-		{
-			m_streaming->m_reportTime = 0;
-			const auto stats = GetStatistics();
-			SAILOR_LOG("[WorldChunks] full=%u proxy=%u proxyFar=%u pending=%u roots=%u publications=%llu unloads=%llu",
-				stats.m_fullChunks, stats.m_proxyChunks, stats.m_farProxyChunks, stats.m_pendingChunks, stats.m_liveRoots,
-				static_cast<unsigned long long>(stats.m_publications), static_cast<unsigned long long>(stats.m_unloads));
-		}
+		m_streaming->m_streamer->Update(observer, useView ? &m_streaming->m_view : nullptr);
 	}
 
 	void WorldStreamingComponent::EndPlay()

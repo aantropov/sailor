@@ -1,0 +1,8 @@
+assetInfoType: Sailor::TextureAssetInfo
+fileId: "{090965B8-D3F5-44BB-A253-35D58F6D73F7}"
+filename: Day.hdr
+bShouldSupportStorageBinding: false
+bShouldGenerateMips: false
+clamping: Repeat
+filtration: Linear
+format: R32G32B32A32_SFLOAT

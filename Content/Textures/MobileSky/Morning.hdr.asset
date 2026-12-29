@@ -1,0 +1,8 @@
+assetInfoType: Sailor::TextureAssetInfo
+fileId: "{FBB02525-1A6B-4083-A206-DB2562510CC1}"
+filename: Morning.hdr
+bShouldSupportStorageBinding: false
+bShouldGenerateMips: false
+clamping: Repeat
+filtration: Linear
+format: R32G32B32A32_SFLOAT

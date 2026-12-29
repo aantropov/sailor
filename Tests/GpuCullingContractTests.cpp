@@ -2,6 +2,7 @@
 #include "GraphicsDriver/Vulkan/VulkanImageView.h"
 #include "GraphicsDriver/Vulkan/VulkanCommandBuffer.h"
 #include "AssetRegistry/Material/MaterialImporter.h"
+#include "AssetRegistry/FrameGraph/FrameGraphParser.h"
 #include "AssetRegistry/Texture/TextureImporter.h"
 #include "FrameGraph/DepthPrepassNode.h"
 #include "RHI/RenderQueue.h"
@@ -246,7 +247,8 @@ renderTargets:
 
 	void TestDepthAttachmentFrameGraphContract()
 	{
-		for (const char* rendererPath : { "DefaultRenderer.renderer", "EditorCamera.renderer", "ExperimentalRenderer.renderer" })
+		for (const char* rendererPath : { "DefaultRenderer.renderer", "EditorCamera.renderer", "ExperimentalRenderer.renderer",
+			"BodyCam.renderer", "Mobile.renderer" })
 		{
 			const auto renderer = YAML::LoadFile(
 				(std::filesystem::path(SAILOR_TEST_SOURCE_DIR) / "Content" / rendererPath).string());
@@ -415,6 +417,228 @@ renderTargets:
 			frame[2]["name"].as<std::string>() == "Present" && GetFrameGraphAttachment(frame[2], "src") == "Main" &&
 			GetFrameGraphAttachment(frame[2], "dst") == "BackBuffer",
 			"standalone path tracing must clear, trace and present a single color target");
+	}
+
+	void TestMobileEnvironmentGraph()
+	{
+		const auto content = std::filesystem::path(SAILOR_TEST_SOURCE_DIR) / "Content";
+		const auto renderer = YAML::Load(ReadText(content / "Mobile.renderer"));
+		using Quality = Settings::EGraphicsQuality;
+		FrameGraphAsset graph;
+		for (const auto tier : { Quality::High, Quality::Medium, Quality::Low, Quality::High })
+		{
+			const bool fullLens = tier == Quality::High;
+			const bool scaled = tier == Quality::Low;
+			graph.Deserialize(renderer, { 1920, 885 }, scaled ? 0.8f : 1.f, tier);
+			Require(graph.m_samplers.ContainsKey("g_noiseSampler") == fullLens &&
+				graph.m_renderTargets.ContainsKey("MobileAO") == fullLens,
+				"only the full mobile graph may allocate the contact texture and load the noise sampler");
+			for (const auto* name : { "DepthBuffer", "Main", "LinearDepth", "FilmPlate" })
+			{
+				const auto& target = graph.m_renderTargets[name];
+				Require(target.m_width == (scaled ? 1536u : 1920u) && target.m_height == (scaled ? 708u : 885u),
+					"all mobile scene passes must use the preset resolution");
+			}
+			const auto& overlay = graph.m_renderTargets["OverlayDepthBuffer"];
+			Require(overlay.m_width == 1920u && overlay.m_height == 885u,
+				"mobile HUD must keep the display resolution while the scene scales");
+			int traces = 0, composites = 0, lenses = 0;
+			for (const auto& node : graph.m_nodes)
+			{
+				traces += node.m_tag == "HBAO";
+				composites += node.m_tag == "HBAOComposite";
+				if (node.m_tag == "BodyCamLens")
+				{
+					++lenses;
+					const auto flags = node.m_values.Find("defines");
+					const bool simple = flags != node.m_values.end() && flags->m_second->GetString() == "SIMPLE_LENS";
+					const auto optics = node.m_values.Find("data.optics");
+					Require(simple != fullLens && optics != node.m_values.end() &&
+						(optics->m_second->GetVec4().x > 0.f) == fullLens,
+						"the active mobile lens must match the optical parameters of the preset");
+				}
+			}
+			Require(traces == int(fullLens) && composites == int(fullLens) && lenses == 1,
+				"switching mobile presets must select one lens and either both contact passes or neither");
+		}
+		bool hasEnvironment = false;
+		bool hasSunShadow = false;
+		bool hasLightGrid = false;
+		bool hasTransparency = false;
+		bool aoApplied = false;
+		bool halfSizeAO = false;
+		std::string tracedAO;
+		std::string clearedDepth;
+		std::string opaqueDepth;
+		std::string linearDepth;
+		std::string sceneColor;
+		std::string meter;
+		std::string bloom;
+		std::string plate;
+		std::string display;
+		for (const auto& pass : renderer["frame"])
+		{
+			const auto name = pass["name"].as<std::string>();
+			const auto shader = GetFrameGraphSetting(pass, "shader");
+			Require(name != "DepthPrepass" && name != "Sky" && name != "TAA" &&
+				shader != "Shaders/FXAA.shader",
+				"mobile lighting uses a baked sky without clouds, a depth prepass or post-process antialiasing");
+			if (name == "LightCulling")
+			{
+				Require(!hasLightGrid && GetFrameGraphSetting(pass, "UseDepth") == "false" &&
+					GetFrameGraphAttachment(pass, "linearDepth").empty(),
+					"mobile must bin lights without reading uninitialized or previous-frame depth");
+				hasLightGrid = true;
+			}
+			if (name == "Clear" && pass["float"])
+			{
+				clearedDepth = GetFrameGraphAttachment(pass, "target");
+			}
+			if (name == "LinearizeDepth")
+			{
+				Require(!opaqueDepth.empty() && GetFrameGraphAttachment(pass, "depthStencil") == opaqueDepth,
+					"mobile linear depth must be generated from the opaque pass");
+				linearDepth = GetFrameGraphAttachment(pass, "target");
+			}
+			if (name == "ShadowPrepass")
+			{
+				Require(!hasSunShadow && GetFrameGraphSetting(pass, "LocalShadows") == "false",
+					"mobile should only draw a single directional shadow pass");
+				hasSunShadow = true;
+			}
+			if (name == "Environment")
+			{
+				for (const auto* key : { "EnvironmentMap", "EnvironmentMapMorning", "EnvironmentMapEvening", "EnvironmentMapNight" })
+				{
+					const auto map = content / GetFrameGraphSetting(pass, key);
+					Require(map.extension() == ".hdr" && std::filesystem::is_regular_file(map) &&
+						std::filesystem::is_regular_file(map.string() + ".asset"),
+						"each mobile time of day needs a registered HDR panorama");
+				}
+				Require(GetFrameGraphSetting(pass, "ReflectionProbes") == "false" &&
+					GetFrameGraphSetting(pass, "SheenFilter") == "false",
+					"mobile environment must avoid probe captures and separate sheen filtering");
+				hasEnvironment = true;
+			}
+			else if (shader == "Shaders/HBAO.shader")
+			{
+				const auto flags = GetFrameGraphSetting(pass, "defines");
+				Require(!linearDepth.empty() && GetFrameGraphAttachment(pass, "depthSampler") == linearDepth &&
+					flags.find("MOBILE_LOW") != std::string::npos && !hasTransparency && !aoApplied,
+					"mobile AO must use current opaque depth before translucent layers");
+				if (flags.find("UPSAMPLE") == std::string::npos)
+				{
+					Require(tracedAO.empty() && !GetFrameGraphAttachment(pass, "noiseSampler").empty(),
+						"mobile AO must trace once with rotated rays");
+					tracedAO = GetFrameGraphAttachment(pass, "color");
+				}
+				else
+				{
+					Require(!tracedAO.empty() && tracedAO != sceneColor &&
+						GetFrameGraphAttachment(pass, "aoSampler") == tracedAO &&
+						GetFrameGraphAttachment(pass, "color") == sceneColor &&
+						GetFrameGraphSetting(pass, "BlendMode") == "Multiply",
+						"mobile AO must reconstruct and multiply onto opaque colour without a full-size mask");
+					aoApplied = true;
+				}
+			}
+			else if (GetFrameGraphAttachment(pass, "environmentSampler") == "g_rawEnvCubemap")
+			{
+				Require(hasEnvironment, "mobile sky background must follow the environment source");
+				sceneColor = GetFrameGraphAttachment(pass, "color");
+			}
+			else if (name == "RenderScene")
+			{
+				Require(hasLightGrid && !sceneColor.empty() && meter.empty() && GetFrameGraphAttachment(pass, "color") == sceneColor,
+					"mobile geometry must draw over the prepared sky before exposure metering");
+				if (GetFrameGraphSetting(pass, "Tag") == "OpaqueAndMasked")
+				{
+					opaqueDepth = GetFrameGraphAttachment(pass, "depthStencil");
+					Require(!opaqueDepth.empty() && clearedDepth == opaqueDepth && linearDepth.empty(),
+						"mobile opaque geometry must start with clear depth");
+					Require(GetFrameGraphSetting(pass, "GPUCulling") == "false" &&
+						GetFrameGraphSetting(pass, "CullSubmeshes") == "true",
+						"mobile opaque batches should trim rigid parts before submission without a second GPU cull");
+				}
+				else if (GetFrameGraphSetting(pass, "Tag") == "Transparent")
+				{
+					Require(!linearDepth.empty() && GetFrameGraphAttachment(pass, "depthStencil") == opaqueDepth &&
+						GetFrameGraphAttachment(pass, "sceneDepth") == linearDepth,
+						"smoke must read linearized opaque depth while testing against the original depth buffer");
+					hasTransparency = true;
+				}
+			}
+			else if (name == "EyeAdaptation")
+			{
+				Require(!sceneColor.empty() && GetFrameGraphAttachment(pass, "hdrColor") == sceneColor,
+					"mobile exposure must meter the composited HDR scene");
+				meter = GetFrameGraphAttachment(pass, "averageLuminance");
+			}
+			else if (name == "Bloom")
+			{
+				bloom = GetFrameGraphAttachment(pass, "bloom");
+				Require(!meter.empty() && bloom == sceneColor && GetFrameGraphSetting(pass, "Composite") == "false" &&
+					GetFrameGraphAttachment(pass, "averageLuminanceSampler") == meter,
+					"mobile bloom must build the local exposure pyramid using the frame meter");
+			}
+			else if (shader == "Shaders/Tonemapping.shader")
+			{
+				Require(!bloom.empty() && GetFrameGraphAttachment(pass, "colorSampler") == bloom &&
+					GetFrameGraphAttachment(pass, "averageLuminanceSampler") == meter &&
+					GetFrameGraphSetting(pass, "defines").find("PHOTOGRAPHIC") != std::string::npos &&
+					GetFrameGraphSetting(pass, "defines").find("COMPOSITE_BLOOM") != std::string::npos,
+					"mobile film needs the same average luminance and local exposure pyramid as bloom");
+				plate = GetFrameGraphAttachment(pass, "color");
+			}
+			else if (GetFrameGraphSetting(pass, "CameraLens") == "true")
+			{
+				Require(!plate.empty() && plate != sceneColor && GetFrameGraphAttachment(pass, "colorSampler") == plate &&
+					std::filesystem::is_regular_file(content / shader),
+					"the mobile lens must read the exposed film plate");
+				display = GetFrameGraphAttachment(pass, "color");
+			}
+			else if (name == "RenderImGui")
+			{
+				Require(!display.empty() && GetFrameGraphAttachment(pass, "color") == display,
+					"mobile HUD must remain outside the exposure meter and camera lens");
+			}
+		}
+		Require(hasSunShadow && hasTransparency, "mobile must retain sunlight shadows and transparent geometry");
+		for (const auto& target : renderer["renderTargets"])
+		{
+			const auto name = target["name"].as<std::string>();
+			if (name == sceneColor)
+			{
+				Require(target["bIsCompatibleWithComputeShaders"].as<bool>(false) &&
+					target["bGenerateMips"].as<bool>(false) && target["maxMipLevel"].as<int>(0) >= 7 &&
+					target["filtration"].as<std::string>() == "Linear",
+					"mobile film requires a filterable bloom pyramid with a local meter at mip six");
+			}
+			else if (name == tracedAO)
+			{
+				halfSizeAO = target["format"].as<std::string>() == "R16G16_SFLOAT" &&
+					target["width"].as<std::string>() == "RenderWidth/2" &&
+					target["height"].as<std::string>() == "RenderHeight/2";
+			}
+			else if (name == meter)
+			{
+				Require(target["format"].as<std::string>() == "R32_SFLOAT" &&
+					target["width"].as<int>() == 1 && target["height"].as<int>() == 1 &&
+					target["bIsCompatibleWithComputeShaders"].as<bool>(false),
+					"mobile eye adaptation must write a persistent single luminance value");
+			}
+			else if (name == plate)
+			{
+				Require(target["format"].as<std::string>() == "A2B10G10R10_UNORM_PACK32" &&
+					target["filtration"].as<std::string>() == "Linear" && target["clamping"].as<std::string>() == "Clamp",
+					"the mobile lens must interpolate fractional samples without wrapping across the frame");
+			}
+		}
+		const auto frame = renderer["frame"];
+		const auto present = frame[frame.size() - 1];
+		Require(aoApplied && halfSizeAO, "mobile contact shading must reconstruct a half-resolution visibility/depth texture");
+		Require(display == "BackBuffer" && present["name"].as<std::string>() == "Present" && !present["renderTargets"],
+			"the mobile lens and HUD must write the presented camera output without a copy");
 	}
 
 	void TestHbaoFrameGraphContract()
@@ -2983,6 +3207,7 @@ int main(int argc, char** argv)
 		{ "GpuCullingDispatchOrdering", TestGpuCullingDispatchOrdering },
 		{ "QueueShaderStagesUseCapabilities", TestQueueShaderStagesUseCapabilities },
 		{ "CpuPathTracerGraph", TestCpuPathTracerGraph },
+		{ "MobileEnvironmentGraph", TestMobileEnvironmentGraph },
 		{ "HbaoFrameGraphContract", TestHbaoFrameGraphContract },
 		{ "MotionMrtFrameGraphContract", TestMotionMrtFrameGraphContract },
 		{ "PcfRasterShadowBiasContract", TestPcfRasterShadowBiasContract },

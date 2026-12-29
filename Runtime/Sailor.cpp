@@ -31,6 +31,7 @@
 #include <cctype>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <filesystem>
 #include <cstring>
 #include <mutex>
@@ -51,6 +52,11 @@
 
 #if defined(_WIN32)
 #include <timeapi.h>
+#elif defined(SAILOR_IOS)
+#include <os/proc.h>
+#include "Platform/iOS/PlayerProfile.h"
+#include "AssetRegistry/Texture/TextureImporter.h"
+#include "RHI/GraphicsDriver.h"
 #endif
 
 using namespace Sailor;
@@ -464,7 +470,9 @@ EAppInitializationResult App::Initialize(const char** commandLineArgs, int32_t n
 		return s_pInstance->m_initializationResult;
 	}
 
+#if !defined(SAILOR_IOS)
 	EditorRuntime::ResetForAppLifecycle();
+#endif
 	Win32::GlobalInput::ProcessPendingEvents(false);
 	Win32::GlobalInput::Reset();
 	g_graphicsSettingsState = Settings::GraphicsSettingsState{};
@@ -676,14 +684,19 @@ EAppInitializationResult App::Initialize(const char** commandLineArgs, int32_t n
 
 	// The editor renders continuously into an embedded viewport. Keep its hidden
 	// swapchain synchronized so an idle Scene View does not spin at uncapped FPS.
-	s_pInstance->m_pMainWindow->Create(
+	if (!s_pInstance->m_pMainWindow->Create(
 		className.c_str(),
 		className.c_str(),
 		1024,
 		768,
 		false,
 		params.m_bIsEditor,
-		params.m_editorHwnd);
+		params.m_editorHwnd))
+	{
+		SAILOR_LOG_ERROR("Could not create the game window.");
+		SetExitCode(1);
+		return EAppInitializationResult::Failed;
+	}
 
 #if defined(_WIN32)
 	if (params.m_bIsEditor)
@@ -692,10 +705,12 @@ EAppInitializationResult App::Initialize(const char** commandLineArgs, int32_t n
 	}
 #endif
 
+#if !defined(SAILOR_IOS)
 	if (params.m_bIsEditor)
 	{
 		s_pInstance->AddSubmodule(TSubmodule<Editor>::Make(s_pInstance->m_pMainWindow.GetRawPtr()));
 	}
+#endif
 
 	auto scheduler = s_pInstance->AddSubmodule(TSubmodule<Tasks::Scheduler>::Make());
 	scheduler->Initialize();
@@ -750,7 +765,7 @@ EAppInitializationResult App::Initialize(const char** commandLineArgs, int32_t n
 	auto engineLoop = s_pInstance->AddSubmodule(TSubmodule<EngineLoop>::Make(
 		GetActiveGraphicsSettings().m_fpsCap));
 
-#ifdef SAILOR_EDITOR
+#if defined(SAILOR_EDITOR) && !defined(SAILOR_IOS)
 	AssetRegistry::WriteTextFile(AssetRegistry::GetCacheFolder() + "EngineTypes.yaml", Reflection::ExportEngineTypes());
 #endif
 
@@ -783,10 +798,12 @@ EAppInitializationResult App::Initialize(const char** commandLineArgs, int32_t n
 			worldParams);
 	}
 
+#if !defined(SAILOR_IOS)
 	if (auto editor = App::GetSubmodule<Editor>())
 	{
 		editor->SetWorld(pWorld.Lock().GetRawPtr());
 	}
+#endif
 
 #if defined(__APPLE__)
 	if (!App::HasEditor())
@@ -880,6 +897,13 @@ void App::Start()
 
 	FrameInputState systemInputState = (Sailor::FrameInputState)Win32::GlobalInput::GetInputState();
 
+#if defined(SAILOR_IOS)
+	namespace Profile = IOS::PlayerProfile;
+	const bool profile = Profile::Enabled();
+	const bool logPlayerStats = profile || std::getenv("SAILOR_IOS_STATS") != nullptr;
+	Profile::current = {};
+	const auto profileStart = Profile::Clock::now();
+#endif
 	while (pMainWindow->IsRunning())
 	{
 		bool bFrameSubmitted = false;
@@ -910,19 +934,39 @@ void App::Start()
 		{
 			pMainWindow->ProcessSystemMessages();
 		}
+#if defined(SAILOR_IOS)
+		if (pMainWindow->IsIconic())
+		{
+			Win32::GlobalInput::ProcessPendingEvents(true);
+			scheduler->ProcessTasksOnMainThread();
+			bFirstFrame = true;
+			std::this_thread::sleep_for(std::chrono::milliseconds(20));
+			continue;
+		}
+#endif
 		Win32::GlobalInput::ProcessPendingEvents(!bRunsInsideEditor);
 		if (!bRunsInsideEditor)
 		{
 			renderer->FixLostDevice();
 		}
 
+#if defined(SAILOR_IOS)
+		const auto taskStart = profile ? Profile::Clock::now() : Profile::Clock::time_point{};
+#endif
 		scheduler->ProcessTasksOnMainThread();
+#if defined(SAILOR_IOS)
+		if (profile)
+		{
+			Profile::current.tasks.Record(taskStart);
+		}
+#else
 		if (bRunsInsideEditor)
 		{
 			EditorRuntime::ApplyPendingEditorViewportOnEngineThread();
 			EditorRuntime::DrainEditorRemoteViewportInputOnEngineThread();
 			EditorRuntime::UpdateRuntimeGIWorkAllowanceOnEngineThread();
 		}
+#endif
 
 		if (!pEngineLoop->GetWorlds().IsEmpty() &&
 			currentFrame.GetWorld() != pEngineLoop->GetWorld().GetRawPtr())
@@ -955,7 +999,7 @@ void App::Start()
 #endif
 
 		const bool bEditorRenderAreaReady =
-#if defined(__APPLE__)
+#if defined(__APPLE__) && !defined(SAILOR_IOS)
 			!bRunsInsideEditor || EditorRuntime::HasAppliedEditorRenderArea();
 #else
 			true;
@@ -963,6 +1007,9 @@ void App::Start()
 
 		if (bCanCreateNewFrame && bEditorRenderAreaReady && renderer->CanPrepareFrame())
 		{
+#if defined(SAILOR_IOS)
+			IOS::BeginInputFrame();
+#endif
 			FrameInputState inputState = (Sailor::FrameInputState)Win32::GlobalInput::GetInputState();
 			currentFrame = FrameState(pEngineLoop->GetWorld().GetRawPtr(),
 				Utils::GetCurrentTimeMs(),
@@ -970,7 +1017,16 @@ void App::Start()
 				pMainWindow->GetCenterPointClient(),
 				bFirstFrame ? nullptr : &lastFrame);
 
+#if defined(SAILOR_IOS)
+			const auto cpuStart = profile ? Profile::Clock::now() : Profile::Clock::time_point{};
+#endif
 			pEngineLoop->ProcessCpuFrame(currentFrame);
+#if defined(SAILOR_IOS)
+			if (profile)
+			{
+				Profile::current.cpu.Record(cpuStart);
+			}
+#endif
 			bCanCreateNewFrame = false;
 			bFirstFrame = false;
 		}
@@ -983,10 +1039,12 @@ void App::Start()
 
 			//Frame successfully pushed
 			SAILOR_PROFILE_END_FRAME();
+#if !defined(SAILOR_IOS)
 			if (bRunsInsideEditor)
 			{
 				EditorRuntime::PumpEditorRemoteViewportsOnEngineThread();
 			}
+#endif
 		}
 
 		pEngineLoop->ProcessPendingWorldExits();
@@ -1035,6 +1093,58 @@ void App::Start()
 				stats.m_numSubmittedCommandBuffers
 			);
 
+#if defined(SAILOR_IOS)
+			if (logPlayerStats)
+			{
+				SAILOR_LOG("%s, Available memory: %zu MiB", Buff, os_proc_available_memory() / (1024 * 1024));
+			}
+			if (profile)
+			{
+				auto& window = Profile::current;
+				const auto now = Profile::Clock::now();
+				const auto elapsed = std::chrono::duration<double>(now - profileStart).count();
+				const auto* importer = GetSubmodule<TextureImporter>();
+				const auto textures = importer ? importer->GetStreamingStats() : TextureStreaming::Stats{};
+				SAILOR_LOG("[Profile] t=%.3f frames=%u cpuMs=%.2f peakMs=%.2f tasksMs=%.2f taskPeakMs=%.2f "
+					"chunkMs=%.2f chunkPeakMs=%.2f changes=%u published=%u unloaded=%u queued=%u "
+					"textures=%u pending=%u promotions=%u demotions=%u evictions=%u",
+					elapsed, window.cpu.count, window.cpu.total, window.cpu.peak, window.tasks.total, window.tasks.peak,
+					window.chunks.total, window.chunks.peak, window.changes, window.published, window.unloaded, window.queued,
+					textures.m_resident, textures.m_pending, textures.m_promotions, textures.m_demotions, textures.m_evictions);
+				constexpr double MiB = 1024.0 * 1024.0;
+				SAILOR_LOG("[Textures] t=%.3f budgetMiB=%.2f residentMiB=%.2f pinnedMiB=%.2f pendingMiB=%.2f "
+					"retiringMiB=%.2f astcReads=%u astcMiB=%.2f sourceDecodes=%u failures=%u warnings=%u",
+					elapsed, textures.m_effectiveBudgetBytes / MiB, textures.m_residentBytes / MiB, textures.m_pinnedBytes / MiB,
+					textures.m_pendingBytes / MiB, textures.m_retiringBytes / MiB,
+					Profile::astcReads.exchange(0, std::memory_order_relaxed),
+					Profile::astcBytes.exchange(0, std::memory_order_relaxed) / MiB,
+					Profile::sourceDecodes.exchange(0, std::memory_order_relaxed), textures.m_failures, textures.m_memoryWarnings);
+				SAILOR_LOG("[Geometry] t=%.3f views=%u batches=%u instances=%u opaqueM=%.3f depthM=%.3f "
+					"baseM=%.3f appendM=%.3f overlayM=%.3f base=%u append=%u overlay=%u reuse=%u",
+					elapsed, Profile::opaque.packets.exchange(0, std::memory_order_relaxed),
+					stats.m_numBatches.load(std::memory_order_relaxed), stats.m_numInstances.load(std::memory_order_relaxed),
+					Profile::opaque.TakeMillions(), Profile::depth.TakeMillions(), Profile::shadowBase.TakeMillions(),
+					Profile::shadowAppend.TakeMillions(), Profile::shadowOverlay.TakeMillions(),
+					Profile::shadowBase.packets.exchange(0, std::memory_order_relaxed),
+					Profile::shadowAppend.packets.exchange(0, std::memory_order_relaxed),
+					Profile::shadowOverlay.packets.exchange(0, std::memory_order_relaxed),
+					Profile::shadowReuse.exchange(0, std::memory_order_relaxed));
+				window = {};
+
+				const auto gpu = renderer->GetGpuTimings();
+				std::string passes;
+				for (const auto& timing : gpu.m_timings)
+				{
+					char entry[112];
+					std::snprintf(entry, sizeof(entry), " %.80s=%.2f", timing.m_name.ToString().c_str(),
+						timing.m_durationMilliseconds);
+					passes += entry;
+				}
+				SAILOR_LOG("[GPU] t=%.3f supported=%d valid=%d workMs=%.2f ageMs=%.0f%s", elapsed,
+					renderer->GetDriver()->SupportsGpuFrameTimeQueries(), gpu.m_bValid,
+					gpu.m_gpuWorkMilliseconds, gpu.GetAgeMilliseconds(now), passes.c_str());
+			}
+#endif
 			if (!bRunsInsideEditor && g_updateWindowTitle)
 			{
 				// The embedded renderer's hidden window belongs to the editor UI
@@ -1053,10 +1163,17 @@ void App::Start()
 
 		// The host may still be loading the world before it can supply a drawable.
 		// Keep pumping engine commands without spinning a core during that wait.
+#if defined(SAILOR_IOS)
+		if (!bFrameSubmitted)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+#else
 		if (!bEditorRenderAreaReady)
 		{
 			std::this_thread::sleep_for(std::chrono::milliseconds(2));
 		}
+#endif
 	}
 
 	pMainWindow->SetActive(false);
@@ -1293,28 +1410,33 @@ bool App::Shutdown()
 	{
 		scheduler->AttachCurrentThreadAsMainThread();
 		ProcessPendingEngineMainThreadTasks(scheduler);
+#if !defined(SAILOR_IOS)
 		// Cancel preparation before draining Background; an atomic save finishes normally.
 		if (auto* editor = GetSubmodule<Editor>())
 		{
 			std::string diagnostic;
 			editor->CancelGIProbesBake(diagnostic);
 		}
+#endif
 		scheduler->WaitIdle({ EThreadType::Main, EThreadType::Worker, EThreadType::RHI, EThreadType::Render,
 			EThreadType::Editor, EThreadType::Background, EThreadType::Physics, EThreadType::Audio, EThreadType::GI, EThreadType::Present });
 	}
 
+#if !defined(SAILOR_IOS)
 	EditorRuntime::ResetForAppLifecycle();
-
+#endif
 	if (renderer && !renderer->BeginConditionalDestroy())
 	{
 		SAILOR_LOG_ERROR("Engine shutdown could not drain GPU work; resources are retained for another shutdown attempt.");
 		return false;
 	}
 
+#if !defined(SAILOR_IOS)
 	if (auto* editor = GetSubmodule<Editor>())
 	{
 		editor->SetWorld(nullptr);
 	}
+#endif
 
 	if (scheduler)
 	{

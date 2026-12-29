@@ -31,6 +31,62 @@ public sealed class GameBuildServiceTests : IDisposable
     GameBuildRequest Request(GamePlatformBuildSettings? settings = null) => new(Workspace, Engine, Output,
         "Release", GameBuildSettings.HostPlatform, settings ?? new());
 
+    async Task<GameBuildRequest> IPhoneRequest()
+    {
+        Directory.CreateDirectory(Path.Combine(Engine, "CMake"));
+        File.WriteAllText(Path.Combine(Engine, "build_ios.py"), string.Empty);
+        File.WriteAllText(Path.Combine(Engine, "CMake", "SailorIOS.cmake"), string.Empty);
+        await new WorkspaceManifestSerializer().SaveAsync(Path.Combine(Workspace, "Dorćol.sailor"),
+            WorkspaceManifest.CreateDefault("Dorćol", Engine, engineReferenceKind: WorkspaceEngineReferenceKinds.Installed));
+        Directory.CreateDirectory(Path.Combine(Workspace, "Content", "Levels"));
+        File.WriteAllText(Path.Combine(Workspace, "Content", "Levels", "Start Я.world"), "scene");
+        return Request() with { Platform = GameBuildPlatform.iOS, StartupScene = "Levels/Start Я.world" };
+    }
+
+    [Fact]
+    public async Task IPhoneExportPublishesOnlyTheAppAndKeepsTheXcodeProjectInTheBuildTree()
+    {
+        var request = await IPhoneRequest();
+        var build = Path.Combine(Workspace, "Cache", "GameBuild", "iOS", "Release");
+        var project = await GameBuildService.ExportIOSAsync(request, Engine, Workspace, Output, invocation =>
+        {
+            var arguments = invocation.Arguments.ToList();
+            string Value(string option) => arguments[arguments.IndexOf(option) + 1];
+            Assert.Equal(request.StartupScene, Value("--world"));
+            Assert.Equal(WorkspacePathPolicy.ResolveOwnedPath(Workspace, "Dorćol.sailor", "manifest"), Value("--workspace"));
+            var xcode = Directory.CreateDirectory(Path.Combine(Value("--build-dir"), "Sailor.xcodeproj"));
+            var player = Directory.CreateDirectory(Path.Combine(Value("--export"), "SailorPlayer.app", "Game"));
+            File.WriteAllText(Path.Combine(xcode.FullName, "project.pbxproj"), "project");
+            File.WriteAllText(Path.Combine(player.FullName, "Player.plist"), "settings");
+            return Task.FromResult(string.Empty);
+        }, CancellationToken.None);
+        Assert.Equal(Path.Combine(build, "Sailor.xcodeproj"), project);
+        Assert.Equal(Path.Combine(Output, "SailorPlayer.app"), Assert.Single(Directory.GetFileSystemEntries(Output)));
+        Assert.True(File.Exists(Path.Combine(project, "project.pbxproj")));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("../outside.world")]
+    [InlineData("Levels/missing.world")]
+    public async Task IPhoneExportRejectsAnInvalidSceneBeforeBuilding(string scene)
+    {
+        var request = await IPhoneRequest();
+        File.WriteAllText(Path.Combine(Workspace, "outside.world"), "scene");
+        await Assert.ThrowsAsync<InvalidDataException>(() => GameBuildService.ExportIOSAsync(
+            request with { StartupScene = scene }, Engine, Workspace, Output,
+            _ => throw new InvalidOperationException("An invalid scene reached the build runner."), CancellationToken.None));
+        Assert.False(Directory.Exists(Output));
+    }
+
+    [Fact]
+    public async Task IPhoneExportRequiresBothTheProjectAndPackagedPlayer()
+    {
+        var request = await IPhoneRequest();
+        await Assert.ThrowsAsync<InvalidDataException>(() => GameBuildService.ExportIOSAsync(
+            request, Engine, Workspace, Output, _ => Task.FromResult(string.Empty), CancellationToken.None));
+    }
+
     [Fact]
     public async Task LooseBuildContainsIndependentManifestModuleRuntimeAndBothAssetRoots()
     {

@@ -86,6 +86,12 @@ void BlitNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr trans
 	SAILOR_PROFILE_FUNCTION();
 	ResetDrawCallStats();
 
+	// A graph that already wrote to BackBuffer only needs presentation intent.
+	if (IsPresentationIntent() && m_resourceParams.IsEmpty() && m_unresolvedResourceParams.IsEmpty())
+	{
+		return;
+	}
+
 	std::string debugDrawCondition;
 	if (TryGetString("DebugDrawCondition"_h, debugDrawCondition))
 	{

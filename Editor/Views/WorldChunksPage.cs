@@ -35,6 +35,7 @@ internal sealed class WorldChunksPage : ContentPage
     readonly Entry _error;
     readonly Entry _farRatio;
     readonly Entry _farError;
+    readonly CheckBox _gridStreaming;
     readonly Entry _fullDistance;
     readonly Entry _switchDistance;
     readonly Entry _proxyDistance;
@@ -81,7 +82,14 @@ internal sealed class WorldChunksPage : ContentPage
         _hysteresis = Number("Distance hysteresis", defaults.Hysteresis);
         _concurrent = Number("Concurrent chunk loads", defaults.MaxConcurrentLoads);
         _publications = Number("Publications per frame", defaults.MaxPublicationsPerFrame);
+        _gridStreaming = Checkbox("Grid streaming");
+        _gridStreaming.CheckedChanged += (_, e) =>
+        {
+            _fullDistance.IsEnabled = _switchDistance.IsEnabled = _proxyDistance.IsEnabled = !e.Value;
+        };
+        _gridStreaming.IsChecked = defaults.UseGridStreaming;
         var streaming = Section("Streaming",
+            Toggle("3×3 full, 5×5 with far HLOD", _gridStreaming),
             Setting("Full detail (m)", _fullDistance), Setting("Far HLOD from (m)", _switchDistance),
             Setting("Unload after (m)", _proxyDistance), Setting("Hysteresis (m)", _hysteresis),
             Setting("Concurrent loads", _concurrent), Setting("Publications per frame", _publications));
@@ -272,13 +280,20 @@ internal sealed class WorldChunksPage : ContentPage
                 World = _world.Text ?? "", Output = _output.Text ?? "", ReuseFrom = _reuse.Text,
                 CellSize = Float(_cell), Ratio = Float(_ratio) / 100, Error = Float(_error) / 100,
                 FarRatio = Float(_farRatio) / 100, FarError = Float(_farError) / 100,
-                FullDistance = Float(_fullDistance), ProxySwitchDistance = Float(_switchDistance),
-                ProxyDistance = Float(_proxyDistance), Hysteresis = Float(_hysteresis),
+                UseGridStreaming = _gridStreaming.IsChecked, Hysteresis = Float(_hysteresis),
                 MaxConcurrentLoads = Integer(_concurrent), MaxPublicationsPerFrame = Integer(_publications),
                 PathTracing = _rayTracing.IsChecked, PreserveInstancingMinCount = Integer(_instances),
                 ResidentNamePrefixes = (_prefixes.Text ?? "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries),
                 PreserveRenderQueues = _queues.Where(pair => pair.Value.IsChecked).Select(pair => pair.Key).ToArray(),
             };
+            if (!options.UseGridStreaming)
+            {
+                options = options with
+                {
+                    FullDistance = Float(_fullDistance), ProxySwitchDistance = Float(_switchDistance),
+                    ProxyDistance = Float(_proxyDistance),
+                };
+            }
         }
         catch (FormatException error)
         {

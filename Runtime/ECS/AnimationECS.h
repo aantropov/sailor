@@ -75,7 +75,11 @@ namespace Sailor
 	{
 	public:
 
-		static constexpr uint32_t BonesMaxNum = 512u * 1024u; // Scene-wide budget, 32 MiB at full capacity.
+#if defined(SAILOR_IOS)
+		static constexpr uint32_t BonesMaxNum = 100'000u;
+#else
+		static constexpr uint32_t BonesMaxNum = 512u * 1024u;
+#endif
 
 		virtual void BeginPlay() override;
 		virtual void EndPlay() override;

@@ -19,6 +19,7 @@
 #include "Raytracing/PathTracer.h"
 
 #include <limits>
+#include <optional>
 
 namespace Sailor::RHI
 {
@@ -53,6 +54,9 @@ namespace Sailor::RHI
 	struct RHILodPolicy
 	{
 		bool m_bEnabled = false;
+		// Distance thresholds may be authored for a particular quality bias.
+		// No reference means absolute distances, independent of the preset.
+		std::optional<int32_t> m_lodBiasReference{ 0 };
 		uint32_t m_minLod = 0u;
 		uint32_t m_maxLod = 2u;
 		TVector<float> m_screenCoverageThresholds{ 0.25f, 0.05f };
@@ -60,6 +64,10 @@ namespace Sailor::RHI
 		float m_maxCameraDistance = (std::numeric_limits<float>::infinity)();
 
 		bool operator==(const RHILodPolicy&) const = default;
+		int32_t RelativeLodBias(int32_t qualityBias) const
+		{
+			return m_lodBiasReference ? qualityBias - *m_lodBiasReference : 0;
+		}
 		void SetDistanceLods(const TVector<float>& distances, uint32_t levels)
 		{
 			m_bEnabled = levels > 1;

@@ -14,7 +14,11 @@ glslCompute: |
   
   const float Epsilon = 0.001; // This program needs larger eps.
   
+  #if defined(SAILOR_IOS)
+  const uint NumSamples = 256;
+  #else
   const uint NumSamples = 1024;
+  #endif
   const float InvNumSamples = 1.0 / float(NumSamples);
 
   layout(set=0, binding=0, rgba16f) restrict writeonly uniform image2D dst;

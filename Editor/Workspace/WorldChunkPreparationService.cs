@@ -23,6 +23,7 @@ public sealed record WorldChunkOptions
     public float Error { get; init; } = .002f;
     public float FarRatio { get; init; } = .1f;
     public float FarError { get; init; } = .008f;
+    public bool UseGridStreaming { get; init; }
     public float FullDistance { get; init; } = 256;
     public float ProxySwitchDistance { get; init; } = 768;
     public float ProxyDistance { get; init; } = 1600;
@@ -319,7 +320,11 @@ internal sealed class WorldChunkPreparationService(
             world.Children["name"] = Read(world, "name", "World") + " streamed";
             world.Children["prefabs"] = new YamlSequenceNode(resident);
             WriteWorld(staging, "Streamed.world", world, prefix + "/streamed-world");
-            WriteData(Path.Combine(staging, "chunks.yaml"), new
+            WriteData(Path.Combine(staging, "chunks.yaml"), options.UseGridStreaming ? new
+            {
+                version = 1, gridCellSize = options.CellSize, hysteresis = options.Hysteresis,
+                maxConcurrentLoads = options.MaxConcurrentLoads, maxPublicationsPerFrame = options.MaxPublicationsPerFrame, chunks,
+            } : new
             {
                 version = 1, fullDistance = options.FullDistance, proxySwitchDistance = options.ProxySwitchDistance,
                 proxyDistance = options.ProxyDistance, hysteresis = options.Hysteresis, maxConcurrentLoads = options.MaxConcurrentLoads,
@@ -440,7 +445,14 @@ internal sealed class WorldChunkPreparationService(
         {
             throw new InvalidOperationException("Cell size and HLOD reduction parameters are invalid.");
         }
-        if (!float.IsFinite(o.ProxyDistance) || !(o.Hysteresis >= 0 && o.FullDistance > o.Hysteresis &&
+        if (o.UseGridStreaming)
+        {
+            if (!(o.Hysteresis >= 0 && o.Hysteresis < o.CellSize / 2))
+            {
+                throw new InvalidOperationException("Grid hysteresis must be nonnegative and less than half the cell size.");
+            }
+        }
+        else if (!float.IsFinite(o.ProxyDistance) || !(o.Hysteresis >= 0 && o.FullDistance > o.Hysteresis &&
             o.ProxySwitchDistance > o.FullDistance + o.Hysteresis && o.ProxyDistance > o.ProxySwitchDistance + o.Hysteresis))
         {
             throw new InvalidOperationException("Streaming distances and hysteresis are invalid.");

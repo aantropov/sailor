@@ -2,6 +2,7 @@
 
 #include "Sailor.h"
 #include "AssetRegistry/FileId.h"
+#include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 #include <string>
 #include "Containers/Vector.h"
@@ -41,15 +42,17 @@ namespace Sailor::WorldStreaming
 		float m_hysteresis = 48.0f;
 		uint32_t m_maxConcurrentLoads = 2;
 		uint32_t m_maxPublicationsPerFrame = 1;
+		// Positive values select square XZ rings in place of distance and view selection.
+		float m_gridCellSize = 0.0f;
+		bool m_bUseNeighborProxies = false;
 		TVector<Chunk> m_chunks;
 	};
 
 	SAILOR_API bool ParseManifest(std::string_view text, Manifest& outManifest, std::string& diagnostic);
 	SAILOR_API float DistanceToChunk(const Chunk& chunk, const glm::vec3& position);
 	SAILOR_API EChunkDetail SelectDetail(const Manifest& manifest, float distance, EChunkDetail resident);
-	inline EChunkDetail SelectDetail(const Manifest& manifest, const Chunk& chunk,
-		const glm::vec3& position, EChunkDetail resident)
-	{
-		return SelectDetail(manifest, DistanceToChunk(chunk, position), resident);
-	}
+	SAILOR_API EChunkDetail SelectDetail(const Manifest& manifest, const Chunk& chunk,
+		const glm::vec3& position, EChunkDetail resident);
+	glm::dvec2 ObserverCell(const Manifest& manifest, const glm::vec3& observer, const glm::dvec2* previous);
+	EChunkDetail SelectGridDetail(const Manifest& manifest, const Chunk& chunk, const glm::dvec2& cell);
 }

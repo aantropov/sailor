@@ -118,17 +118,32 @@ bool AssetRegistry::LoadCatalog(const TVector<FileSystem::ArchiveMountPtr>& arch
 				}
 				info->m_virtualMetaFilepath = meta;
 				info->m_metaFilepath = PathToUtf8(mount.m_root / PathFromUtf8(meta));
-				if (meta == GetMetaFilePath(path))
+				auto registerPath = [&](const std::string& name)
 				{
-					const auto key = VirtualPathKey(path);
+					const auto key = VirtualPathKey(name);
 					const auto previous = m_source->m_contentFileWinners.Find(key);
 					if (previous != m_source->m_contentFileWinners.end() && previous.Value().m_mountKind == mount.m_kind)
 					{
-						throw std::runtime_error("Duplicate asset path in " + catalog + ": " + path);
+						throw std::runtime_error("Duplicate asset path in " + catalog + ": " + name);
 					}
-					m_source->m_physicalFileIds[PathKey(physical)] = id;
 					m_fileIds[key] = id;
-					m_source->m_contentFileWinners[key] = AssetReadLocation{ physical, path, info->m_mountKind, false };
+					m_source->m_contentFileWinners[key] = AssetReadLocation{ physical, name, info->m_mountKind, false };
+				};
+				if (meta == GetMetaFilePath(path))
+				{
+					registerPath(path);
+					m_source->m_physicalFileIds[PathKey(physical)] = id;
+				}
+				// Cooked files can move to another archive and share payloads. Keep
+				// the original lookup name bound to its own FileId and sampler.
+				if (const auto alias = data["alias"])
+				{
+					const auto name = alias.as<std::string>();
+					if (!IsSafeVirtualPath(name))
+					{
+						throw std::runtime_error("Invalid asset alias in " + catalog + ": " + name);
+					}
+					registerPath(name);
 				}
 			}
 		}

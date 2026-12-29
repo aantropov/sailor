@@ -28,6 +28,8 @@ namespace Sailor
 		SAILOR_API bool LoadModel(std::string_view path);
 		SAILOR_API int32_t GetMeshIndex() const { return m_meshIndex; }
 		SAILOR_API void SetMeshIndex(int32_t meshIndex);
+		SAILOR_API bool GetCastShadows() const { return m_bCastShadows; }
+		SAILOR_API void SetCastShadows(bool castShadows);
 		SAILOR_API const TVector<FileId>& GetOverrideMaterials() const { return m_overrideMaterials; }
 		SAILOR_API void SetOverrideMaterials(const TVector<FileId>& overrideMaterials);
 		SAILOR_API uint32_t GetMinLod() const { return m_minLod; }
@@ -48,6 +50,7 @@ namespace Sailor
 
 		size_t m_handle = (size_t)(-1);
 		int32_t m_meshIndex = Model::AllMeshes;
+		bool m_bCastShadows = true;
 		TVector<FileId> m_overrideMaterials;
 		uint32_t m_minLod = 0u;
 		uint32_t m_maxLod = 2u;
@@ -64,6 +67,8 @@ REFL_AUTO(
 	func(SetModel, property("model"), SkipCDO()),
 	func(GetMeshIndex, property("meshIndex")),
 	func(SetMeshIndex, property("meshIndex")),
+	func(GetCastShadows, property("castShadows")),
+	func(SetCastShadows, property("castShadows")),
 
 	func(GetOverrideMaterials, property("overrideMaterials")),
 	func(SetOverrideMaterials, property("overrideMaterials")),

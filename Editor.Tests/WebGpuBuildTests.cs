@@ -29,10 +29,13 @@ public sealed class WebGpuBuildTests : IDisposable
         var loaded = GameBuildSettingsStore.Load(root);
         Assert.Equal(settings, File.ReadAllText(file));
         Assert.Equal(new GamePlatformBuildSettings(), loaded.Platforms[GameBuildPlatform.WebGPU]);
+        Assert.Equal(new GamePlatformBuildSettings(), loaded.Platforms[GameBuildPlatform.iOS]);
+        loaded.Platforms[GameBuildPlatform.iOS] = new() { OutputDirectory = "iPhone Я" };
         loaded.Platforms[GameBuildPlatform.WebGPU] = new() { OutputDirectory = "Web build Я" };
         GameBuildSettingsStore.Save(root, loaded);
         var saved = GameBuildSettingsStore.Load(root);
         Assert.Equal("Web build Я", saved.Platforms[GameBuildPlatform.WebGPU].OutputDirectory);
+        Assert.Equal("iPhone Я", saved.Platforms[GameBuildPlatform.iOS].OutputDirectory);
         Assert.Equal(GameAssetPackaging.Zip, saved.Platforms[GameBuildPlatform.Windows].Assets);
         Assert.True(saved.Platforms[GameBuildPlatform.MacOS].IncludeInitialCache);
         Assert.Equal("Island.world", saved.StartupScene);
@@ -41,13 +44,13 @@ public sealed class WebGpuBuildTests : IDisposable
     [Fact]
     public void ManifestLookupMatchesNativeWorkspaceSelection()
     {
-        Assert.Null(WebGpuBuild.FindManifest(root));
+        Assert.Null(GameBuildService.FindManifest(root));
         File.WriteAllText(Path.Combine(root, "Game.SAILOR"), "");
-        Assert.Equal("Game.SAILOR", Path.GetFileName(WebGpuBuild.FindManifest(root)));
+        Assert.Equal("Game.SAILOR", Path.GetFileName(GameBuildService.FindManifest(root)));
         File.WriteAllText(Path.Combine(root, "Other.sailor"), "");
-        Assert.Throws<InvalidDataException>(() => WebGpuBuild.FindManifest(root));
+        Assert.Throws<InvalidDataException>(() => GameBuildService.FindManifest(root));
         File.WriteAllText(Path.Combine(root, "workspace.sailor"), "");
-        Assert.Equal("workspace.sailor", Path.GetFileName(WebGpuBuild.FindManifest(root)));
+        Assert.Equal("workspace.sailor", Path.GetFileName(GameBuildService.FindManifest(root)));
     }
 
     [Fact]
@@ -381,6 +384,38 @@ public sealed class WebGpuBuildTests : IDisposable
         Assert.Equal(authored, exported.TryGetProperty("TANGENT", out _));
         Assert.False(gltf.GetProperty("buffers")[0].TryGetProperty("uri", out _));
         Assert.Equal(Convert.FromBase64String(buffer), Assert.Single(binary).ToArray());
+    }
+
+    [PackageFact]
+    public void StartupAnimationMountsItsSourceWithoutADrawnModel()
+    {
+        var engine = PrepareProbe();
+        var id = Guid.NewGuid();
+        const string source = "Idle.gltf";
+        var path = Path.Combine(Content, source);
+        File.WriteAllText(path, """
+            {"asset":{"version":"2.0"},"nodes":[{"name":"Joint"}],"skins":[{"joints":[0]}],
+             "buffers":[{"uri":"Idle.bin","byteLength":16}],
+             "bufferViews":[{"buffer":0,"byteLength":4},{"buffer":0,"byteOffset":4,"byteLength":12}],
+             "accessors":[{"bufferView":0,"componentType":5126,"count":1,"type":"SCALAR","min":[0],"max":[0]},
+                          {"bufferView":1,"componentType":5126,"count":1,"type":"VEC3"}],
+             "animations":[{"samplers":[{"input":0,"output":1}],
+                            "channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]}]}
+            """);
+        File.WriteAllBytes(Path.Combine(Content, "Idle.bin"), new byte[16]);
+        File.WriteAllText(path + "_animation_0.anim.asset",
+            $"assetInfoType: Sailor::AnimationAssetInfo\nfileId: '{id}'\nfilename: {source}\nanimationIndex: 0\nskinIndex: 0\n");
+
+        Export(engine, extra: $"clips: ['{id}']\n");
+        var clip = Assert.Single(AssetsOfType("clip"));
+        Assert.Equal(id, Guid.Parse(clip["metadata"]["fileId"].ToString()));
+        using var files = JsonDocument.Parse(File.ReadAllText(Path.Combine(Output, "files.json")));
+        var mounted = files.RootElement.GetProperty(clip["path"].ToString()).GetString()!;
+        var glb = File.ReadAllBytes(Path.Combine(Output, mounted));
+        Assert.True(glb.AsSpan().StartsWith("glTF"u8));
+        using var model = JsonDocument.Parse(glb.AsMemory(20, BitConverter.ToInt32(glb, 12)));
+        Assert.Equal("translation", model.RootElement.GetProperty("animations")[0]
+            .GetProperty("channels")[0].GetProperty("target").GetProperty("path").GetString());
     }
 
     [PackageFact]

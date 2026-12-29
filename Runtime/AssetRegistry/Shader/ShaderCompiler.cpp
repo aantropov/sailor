@@ -283,6 +283,10 @@ bool ShaderCompiler::GeneratePrecompiledGlsl(
 		generatedSource += shader->GetGlslCommonCode() + "\n";
 	}
 
+#if defined(SAILOR_IOS)
+	generatedSource += "#define SAILOR_IOS 1\n";
+#endif
+
 	for (const auto& define : defines)
 	{
 		generatedSource += "#define " + define + "\n";

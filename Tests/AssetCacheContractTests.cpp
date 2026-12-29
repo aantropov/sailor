@@ -2,6 +2,7 @@
 #include "AssetRegistry/AssetCache.h"
 #include "Core/FileRevision.h"
 #include "Platform/AtomicFile.h"
+#include "Platform/FileSystem.h"
 #include "AssetRegistry/AssetScanSourceRevisionCache.h"
 #include "AssetRegistry/Animation/AnimationAssetInfo.h"
 #include "AssetRegistry/Animation/AnimationControllerAssetInfo.h"
@@ -22,6 +23,7 @@
 #include "Support/TempDirectory.h"
 
 #include <chrono>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -472,10 +474,123 @@ namespace
 			"failed cache writes must preserve linear-light sRGB filtering with independent alpha");
 	}
 
+	void TestCookedTextureTail()
+	{
+		using namespace TextureStreaming;
+		TempDirectory directory("texture-astc");
+		const auto source = directory.Path("cooked");
+		std::filesystem::create_directory(source);
+		const auto path = source / "road.ktx2";
+		// 9x5, 4x2, 2x1 and 1x1. The last three each occupy a full block.
+		std::string data(368, char{});
+		std::memcpy(data.data(), "\xabKTX 20\xbb\r\n\x1a\n", 12);
+		auto set = [&](size_t at, auto value)
+		{
+			std::memcpy(data.data() + at, &value, sizeof(value));
+		};
+		set(12, 158u);
+		set(16, 1u);
+		set(20, 9u);
+		set(24, 5u);
+		set(36, 1u);
+		set(40, 4u);
+		const uint64_t offsets[]{ 272, 256, 240, 224 };
+		for (size_t i = 0; i < 4; ++i)
+		{
+			const uint64_t size = i ? 16 : 96;
+			set(80 + 24 * i, offsets[i]);
+			set(88 + 24 * i, size);
+			set(96 + 24 * i, size);
+			std::memset(data.data() + offsets[i], static_cast<int>(i + 1), size);
+		}
+		auto save = [&]()
+		{
+			std::ofstream file(path, std::ios::binary);
+			file.write(data.data(), data.size());
+		};
+		save();
+		Image image;
+		Require(ReadAstc4x4(path, true, NoMip, 4, image) && image.m_width == 9 && image.m_height == 5 &&
+			image.m_format == RHI::ETextureFormat::ASTC_4x4_SRGB_BLOCK && image.m_mip == 1 &&
+			image.m_pixels.Num() == 48 && image.m_pixels[0] == 4 && image.m_pixels[47] == 2,
+			"a preview must contain the smaller compressed mips and preserve the original extent");
+		Require(ReadAstc4x4(path, true, 0, 4, image) && image.m_pixels.Num() == 144 && image.m_pixels[143] == 1 &&
+			ReadAstc4x4(path, true, 3, 4, image) && image.m_pixels.Num() == 16,
+			"the same file must support both full resolution and a single compressed block");
+		Require(!ReadAstc4x4(path, false, 0, 4, image) && !ReadAstc4x4(path, true, 4, 4, image),
+			"mismatched color space or invalid level must fail");
+		std::string diagnostic;
+		const auto bundle = directory.Path("TextureMips.bundle");
+		Require(FileSystem::WriteZipArchive(source, bundle, FileSystem::EArchiveCompression::Stored, diagnostic), diagnostic);
+		auto mount = FileSystem::MountZipArchive(directory.Path("Bundles/TextureMips"), bundle, diagnostic);
+		Require(bool(mount), diagnostic);
+		const auto archived = mount->GetRoot() / path.filename();
+		Require(!std::filesystem::exists(archived) && ReadAstc4x4(archived, true, NoMip, 4, image) &&
+			image.m_mip == 1 && image.m_pixels.Num() == 48 && image.m_pixels[47] == 2 &&
+			ReadAstc4x4(archived, true, 0, 4, image) && image.m_pixels.Num() == 144 && image.m_pixels[143] == 1,
+			"the player must read both preview and full ASTC levels directly from the mounted archive");
+		set(12, 157u);
+		save();
+		Require(ReadAstc4x4(path, false, 1, 4, image) && image.m_format == RHI::ETextureFormat::ASTC_4x4_UNORM_BLOCK,
+			"linear material data must keep a linear sampler");
+		set(104, uint64_t(272));
+		save();
+		Require(!ReadAstc4x4(path, false, 0, 4, image), "overlapping levels must fail");
+		set(104, offsets[1]);
+		data.pop_back();
+		save();
+		Require(!ReadAstc4x4(path, false, 3, 4, image), "a truncated texture cannot be published");
+	}
+
 	void TestTextureBudget()
 	{
 		using namespace TextureStreaming;
 		constexpr uint64_t MiB = 1u << 20u;
+		Stats stats{};
+		stats.m_budgetBytes = 512u * MiB;
+		stats.m_pinnedBytes = 80u * MiB;
+		stats.m_residentBytes = 304u * MiB;
+		double nextRecovery = 0.0;
+		UpdateBudget(stats, 0.0, nextRecovery, false);
+		Require(stats.m_effectiveBudgetBytes == 512u * MiB, "use the entire budget until a memory warning");
+		UpdateBudget(stats, 2.0, nextRecovery, true);
+		Require(stats.m_effectiveBudgetBytes == 320u * MiB, "use resident and pinned bytes for pressure relief");
+		UpdateBudget(stats, 12.0, nextRecovery, false);
+		Require(stats.m_effectiveBudgetBytes == 320u * MiB, "a short lull must not refill the entire cache");
+		UpdateBudget(stats, 22.0, nextRecovery, false);
+		Require(stats.m_effectiveBudgetBytes == 336u * MiB, "capacity must recover gradually");
+		UpdateBudget(stats, 23.0, nextRecovery, true);
+		UpdateBudget(stats, 24.0, nextRecovery, true);
+		Require(stats.m_memoryWarnings == 3u && stats.m_effectiveBudgetBytes == 256u * MiB,
+			"repeated warnings must postpone recovery and preserve the preview budget");
+		for (int i = 0; i < 20; ++i)
+		{
+			UpdateBudget(stats, 44.0 + 5.0 * i, nextRecovery, false);
+		}
+		Require(stats.m_effectiveBudgetBytes == stats.m_budgetBytes, "recovery must stop at the configured budget");
+		Stats phone{};
+		phone.m_budgetBytes = 512 * MiB;
+		phone.m_pinnedBytes = 86 * MiB;
+		phone.m_residentBytes = 424 * MiB;
+		double retry = 0.0;
+		UpdateBudget(phone, 0., retry, false, 820 * MiB);
+		Require(phone.m_effectiveBudgetBytes == phone.m_budgetBytes, "healthy phone keeps configured texture capacity");
+		UpdateBudget(phone, 1., retry, false, 128 * MiB);
+		Require(phone.m_effectiveBudgetBytes == 254 * MiB && !phone.m_memoryWarnings,
+			"protect the process before a system memory warning");
+		UpdateBudget(phone, 1.05, retry, false, 128 * MiB);
+		Require(phone.m_effectiveBudgetBytes == 254 * MiB, "do not count a deficit twice while demotions are pending");
+		phone.m_residentBytes = 168 * MiB;
+		UpdateBudget(phone, 31., retry, false, 405 * MiB);
+		Require(phone.m_effectiveBudgetBytes == 254 * MiB, "a timer alone cannot refill a pressured process");
+		UpdateBudget(phone, 32., retry, false, 520 * MiB);
+		Require(phone.m_effectiveBudgetBytes == 270 * MiB, "recover slowly when real capacity returns");
+		UpdateBudget(phone, 33., retry, true, 0);
+		Require(phone.m_effectiveBudgetBytes == 134 * MiB && phone.m_memoryWarnings == 1,
+			"keep a preview allowance without raising a tight process cap on a warning");
+		phone.m_budgetBytes = 96 * MiB;
+		UpdateBudget(phone, 36., retry, false, 0);
+		Require(phone.m_effectiveBudgetBytes == phone.m_budgetBytes, "the preview floor must respect a smaller configured budget");
 		State visible{ 1, 1024, 1024, 0, 850 * MiB, 1024 };
 		State recent{ 2, 512, 512, 0, 80 * MiB, 0, 9.5 };
 		State old{ 3, 512, 512, 0, 80 * MiB, 0, 1.0 };
@@ -484,6 +599,49 @@ namespace
 		bool trimming = false;
 		Plan(states, 1024 * MiB, 128 * MiB, 10.0, trimming);
 		Require(!trimming && old.m_targetMip == 0, "keep unused images under budget");
+		trimming = true;
+		Plan(states, 1024 * MiB, 128 * MiB, 10.0, trimming, true);
+		Require(!trimming && old.m_targetMip == 0, "returning under budget must stop mobile eviction");
+		State detail{ 6, 2048, 2048, 3, MiB, 2048 };
+		State cached{ 7, 512, 512, 0, MiB, 0, 1.0 };
+		cached.m_bCanEvict = true;
+		TVector<State*> mobile{ &cached, &detail };
+		Plan(mobile, 3 * MiB, 0, 10.0, trimming, true);
+		Require(cached.m_targetMip != NoMip, "a possible refinement must not evict cached images while under budget");
+		Plan(mobile, MiB, 0, 10.0, trimming, true);
+		Require(cached.m_targetMip == NoMip && detail.m_targetMip != NoMip,
+			"resident pressure must evict the unreferenced image before a visible one");
+		State compressed{};
+		compressed.m_width = compressed.m_height = 1024;
+		compressed.m_format = RHI::ETextureFormat::ASTC_4x4_UNORM_BLOCK;
+		Require(compressed.Bytes(0) == 1400832u && compressed.Bytes(8) == 4096u,
+			"the plan must account for compressed block tails, including driver alignment");
+		// A 256 MiB iOS pressure budget has about 172 MiB left after pinned
+		// assets. A single new 4K request must not flush a 64 MiB band.
+		State buildings[9]{};
+		TVector<State*> street;
+		for (uint32_t index = 0; index < 9; ++index)
+		{
+			auto& image = buildings[index];
+			image.m_slot = index + 1;
+			image.m_width = image.m_height = image.m_pixels = 4096;
+			image.m_format = RHI::ETextureFormat::ASTC_4x4_SRGB_BLOCK;
+			const uint32_t level = index < 7 ? 0u : 1u;
+			image.SetResident(level, image.Bytes(level));
+			street.Add(&image);
+		}
+		Plan(street, 172u * MiB, 64u * MiB, 11.0, trimming, true);
+		for (const auto* image : street)
+		{
+			Require(image->m_targetMip == image->m_residentMip,
+				"unaffordable upgrades must not replace visible resident detail with a lower mip");
+		}
+		Plan(street, 180u * MiB, 64u * MiB, 12.0, trimming, true);
+		Require(buildings[7].m_targetMip + buildings[8].m_targetMip == 1u,
+			"only one further 4K image fits when the mobile budget recovers");
+		Plan(street, 172u * MiB, 64u * MiB, 13.0, trimming, true);
+		Require(buildings[7].m_targetMip == 1u && buildings[8].m_targetMip == 1u,
+			"returning demand must not create a new demotion cycle");
 		State cold{ 4, 512, 512, 0, 100 * MiB, 0, 0.5 };
 		cold.m_bCanEvict = true;
 		states.Add(&cold);
@@ -3336,6 +3494,7 @@ int main()
 	try
 	{
 		TestTextureMipCache();
+		TestCookedTextureTail();
 		TestTextureBudget();
 		TestTemporaryDirectoriesHaveIndependentOwnership();
 		TestNewFileIdsUseCrossPlatformGuidFormatting();

@@ -36,6 +36,9 @@ namespace Sailor
 		SAILOR_API void SetAspect(float aspect) { m_aspect = aspect; }
 		SAILOR_API void SetZNear(float zNear) { m_zNear = zNear; }
 		SAILOR_API void SetZFar(float zFar) { m_zFar = zFar; }
+		// Inverse centre magnification, radial coefficients and lateral colour shift.
+		void SetLensProjection(const glm::vec4& value) { m_lensProjection = value; }
+		const glm::vec4& GetLensProjection() const { return m_lensProjection; }
 		SAILOR_API void ResetMotionHistory() { ++m_motionHistoryRevision; }
 		SAILOR_API uint64_t GetMotionHistoryRevision() const { return m_motionHistoryRevision; }
 
@@ -75,6 +78,7 @@ namespace Sailor
 
 		glm::mat4 m_projectionMatrix{};
 		glm::mat4 m_viewMatrix{};
+		glm::vec4 m_lensProjection{ 1.0f, 0.0f, 0.0f, 0.0f };
 
 		float m_aspect = 0.0f;
 		float m_fovDegrees = 0.0f;

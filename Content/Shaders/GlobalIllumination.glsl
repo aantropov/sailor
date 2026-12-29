@@ -151,7 +151,7 @@ void InitializeGlobalIlluminationSampleDebug(
 
 bool GlobalIlluminationDebugUsesProbeData()
 {
-#ifdef SAILOR_WEBGPU
+#if defined(SAILOR_WEBGPU) || defined(SAILOR_ENVIRONMENT_ONLY)
   return false;
 #else
   return globalIlluminationHeader.stateAndDebug.z >
@@ -812,7 +812,7 @@ vec3 ApplyGlobalIlluminationDebug(
   vec3 indirectLighting,
   GlobalIlluminationSampleDebug debugInfo)
 {
-#ifdef SAILOR_WEBGPU
+#if defined(SAILOR_WEBGPU) || defined(SAILOR_ENVIRONMENT_ONLY)
   return indirectLighting;
 #endif
   const uint mode = globalIlluminationHeader.stateAndDebug.z;
@@ -1233,7 +1233,7 @@ bool TryResolveGlobalIlluminationDiffuseIrradiance(
   irradiance = vec3(0.0);
   environmentVisibility = 1.0;
   InitializeGlobalIlluminationSampleDebug(debugInfo);
-#ifdef SAILOR_WEBGPU
+#if defined(SAILOR_WEBGPU) || defined(SAILOR_ENVIRONMENT_ONLY)
   // Use the environment irradiance path when the probe buffers are not bound.
   return false;
 #endif
@@ -1301,7 +1301,7 @@ bool TryResolveGlobalIlluminationDiffuseIrradiance(
 
 bool GlobalIlluminationDebugSuppressesDirectLighting()
 {
-#ifdef SAILOR_WEBGPU
+#if defined(SAILOR_WEBGPU) || defined(SAILOR_ENVIRONMENT_ONLY)
   return false;
 #else
   return globalIlluminationHeader.stateAndDebug.z !=

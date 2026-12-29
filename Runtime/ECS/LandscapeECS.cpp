@@ -739,25 +739,6 @@ void LandscapeECS::Tick(float)
 		data.SetLastChange(owner->GetTransformComponent().GetFrameLastChange());
 		++m_shadowCastersRevision;
 		bSceneChanged = true;
-		size_t vegetationPerChunk = 0u;
-		for (const auto& profile : data.m_vegetationProfiles)
-		{
-			vegetationPerChunk += profile.m_settings.m_instancesPerChunk;
-		}
-		SAILOR_LOG("LandscapeECS: rebuilt %zu of %zu chunks with %zu collision bodies (%ux%u, %.1fm, resolution %u), "
-				   "%zu vegetation profiles, %zu instances per chunk, %zu sculpt and %zu paint stamps, revision %llu.",
-			chunksToBuild.Num(),
-			data.m_chunks.Num(),
-			data.m_physicsBodies.Num(),
-			data.m_chunksX,
-			data.m_chunksZ,
-			data.m_chunkSize,
-			data.m_chunkResolution,
-			data.m_vegetationProfiles.Num(),
-			vegetationPerChunk,
-			data.m_sculptStamps.Num(),
-			data.m_paintStamps.Num(),
-			static_cast<unsigned long long>(data.m_buildRevision));
 		TrySaveVegetationAsset(data);
 	}
 	bSceneChanged |= UpdateGrassResidency(cameraTransforms, cameras);

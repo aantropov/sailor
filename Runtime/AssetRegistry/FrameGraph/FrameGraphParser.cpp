@@ -8,6 +8,25 @@ using namespace Sailor;
 
 namespace
 {
+	bool UsesQuality(const YAML::Node& entry, Settings::EGraphicsQuality quality)
+	{
+		const auto presets = entry["qualities"];
+		if (!presets)
+		{
+			return true;
+		}
+		if (!presets.IsSequence() || presets.size() == 0)
+		{
+			throw YAML::RepresentationException(presets.Mark(), "Expected a non-empty list of frame graph qualities");
+		}
+		bool enabled = false;
+		for (const auto& preset : presets)
+		{
+			enabled |= preset.as<Settings::EGraphicsQuality>() == quality;
+		}
+		return enabled;
+	}
+
 	Settings::GraphicsExtent GetDefaultOutputExtent()
 	{
 		Platform::Window* pWindow = App::GetMainWindowPlatform();
@@ -160,10 +179,17 @@ void FrameGraphAsset::RenderTarget::Deserialize(const YAML::Node& inData, const 
 void FrameGraphAsset::Deserialize(const YAML::Node& inData)
 {
 	const auto output = GetDefaultOutputExtent();
-	Deserialize(inData, output, App::GetActiveGraphicsSettings().GetResolutionFactor(output));
+	const auto quality = App::GetActiveGraphicsQuality();
+	Deserialize(inData, output, App::GetGraphicsSettings().GetProfile(quality).GetResolutionFactor(output), quality);
 }
 
 void FrameGraphAsset::Deserialize(const YAML::Node& inData, const Settings::GraphicsExtent& outputExtent, float resolutionFactor)
+{
+	Deserialize(inData, outputExtent, resolutionFactor, App::GetActiveGraphicsQuality());
+}
+
+void FrameGraphAsset::Deserialize(const YAML::Node& inData, const Settings::GraphicsExtent& outputExtent,
+	float resolutionFactor, Settings::EGraphicsQuality quality)
 {
 	m_samplers.Clear();
 	m_values.Clear();
@@ -172,10 +198,14 @@ void FrameGraphAsset::Deserialize(const YAML::Node& inData, const Settings::Grap
 
 	if (inData["samplers"])
 	{
-		auto samplers = inData["samplers"].as<TVector<FrameGraphAsset::Resource>>();
-
-		for (auto& sampler : samplers)
+		for (const auto& entry : inData["samplers"])
 		{
+			if (!UsesQuality(entry, quality))
+			{
+				continue;
+			}
+			Resource sampler;
+			sampler.Deserialize(entry);
 			if (m_samplers.ContainsKey(sampler.m_name))
 			{
 				throw YAML::RepresentationException(inData["samplers"].Mark(), "Duplicate frame graph resource: " + sampler.m_name);
@@ -212,6 +242,10 @@ void FrameGraphAsset::Deserialize(const YAML::Node& inData, const Settings::Grap
 	{
 		for (const auto& node : inData["renderTargets"])
 		{
+			if (!UsesQuality(node, quality))
+			{
+				continue;
+			}
 			RenderTarget target;
 			target.Deserialize(node, outputExtent, resolutionFactor);
 
@@ -227,6 +261,10 @@ void FrameGraphAsset::Deserialize(const YAML::Node& inData, const Settings::Grap
 	{
 		for (const auto& el : inData["frame"])
 		{
+			if (!UsesQuality(el, quality))
+			{
+				continue;
+			}
 			FrameGraphAsset::Node node;
 			node.Deserialize(el);
 			m_nodes.Add(std::move(node));

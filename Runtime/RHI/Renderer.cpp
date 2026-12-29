@@ -6,6 +6,10 @@
 #include "CommandList.h"
 #include "GraphicsDriver.h"
 #include "VertexDescription.h"
+#if defined(SAILOR_IOS)
+#include "RHI/ModelVertex.h"
+#include "Platform/iOS/PlayerProfile.h"
+#endif
 #include "Engine/EngineLoop.h"
 #include "Engine/GameObject.h"
 #if defined(SAILOR_BUILD_WITH_VULKAN)
@@ -18,6 +22,7 @@
 #include "Tasks/Scheduler.h"
 #include "Memory/MemoryBlockAllocator.hpp"
 #include "FrameGraph/SkyNode.h"
+#include "FrameGraph/EnvironmentNode.h"
 #include "RHI/Fence.h"
 #include "RHI/ViewSubmissionResources.h"
 #if !defined(SAILOR_WEBGPU)
@@ -207,6 +212,15 @@ Renderer::Renderer(Platform::Window* pViewport, RHI::EMsaaSamples msaaSamples, b
 	vertexSkinned->AddAttribute(RHI::RHIVertexDescription::DefaultBitangentBinding, 0, RHI::EFormat::R32G32B32_SFLOAT, (uint32_t)Sailor::OffsetOf(&RHI::VertexP3N3T3B3UV2C4I4W4::m_bitangent));
 	vertexSkinned->AddAttribute(RHI::RHIVertexDescription::DefaultBoneIdsBinding, 0, RHI::EFormat::R32G32B32A32_UINT, (uint32_t)Sailor::OffsetOf(&RHI::VertexP3N3T3B3UV2C4I4W4::m_boneIds));
 	vertexSkinned->AddAttribute(RHI::RHIVertexDescription::DefaultBoneWeightsBinding, 0, RHI::EFormat::R32G32B32A32_SFLOAT, (uint32_t)Sailor::OffsetOf(&RHI::VertexP3N3T3B3UV2C4I4W4::m_boneWeights));
+
+#if defined(SAILOR_IOS)
+	auto& mobile = m_driverInstance->GetOrAddVertexDescription<RHI::MobileModelVertex>();
+	mobile->SetVertexStride(sizeof(RHI::MobileModelVertex));
+	for (const auto& attribute : RHI::MobileModelVertex::Attributes())
+	{
+		mobile->AddAttribute(attribute.m_location, attribute.m_binding, attribute.m_format, attribute.m_offset);
+	}
+#endif
 }
 
 Renderer::~Renderer()
@@ -287,13 +301,25 @@ void Renderer::UpdateMemoryStats()
 #endif
 }
 
+static bool WantsGpuTimings()
+{
+#if defined(SAILOR_IOS)
+	// Collect queries without drawing the editor statistics on top of the game.
+	if (IOS::PlayerProfile::Enabled())
+	{
+		return true;
+	}
+#endif
+	return App::GetRenderStatsMode() == Settings::ERenderStatsMode::RenderStatsAndQueries;
+}
+
 GpuTimingSnapshot Renderer::GetGpuTimings() const
 {
 	m_gpuTimingsLock.Lock();
 	GpuTimingSnapshot timings = m_gpuTimings;
 	m_gpuTimingsLock.Unlock();
 	if (m_bFrameGraphOutdated || timings.m_generation != m_gpuTimingGeneration.load(std::memory_order_acquire) ||
-		App::GetRenderStatsMode() != Settings::ERenderStatsMode::RenderStatsAndQueries)
+		!WantsGpuTimings())
 	{
 		timings.m_bValid = false;
 		timings.m_timings.Clear();
@@ -551,7 +577,11 @@ FrameGraphPtr Renderer::ResolveCameraGraph(WorldPtr world, const CameraData& cam
 
 	if (configUid == FileId::Invalid)
 	{
+#if defined(SAILOR_IOS)
+		const char* path = FrameGraphImporter::GetRendererAssetPath();
+#else
 		const char* path = camera.GetEditorRole() ? "EditorCamera.renderer" : "DefaultRenderer.renderer";
+#endif
 		auto registry = App::GetSubmodule<AssetRegistry>();
 		if (!registry)
 		{
@@ -974,6 +1004,10 @@ bool Renderer::PushFrame(const Sailor::FrameState& frame)
 					{
 						skyNode->SetSkyParams(pass.m_skyParameters, pass.m_solarMinute);
 					}
+					else if (auto environment = pass.m_frameGraph->GetGraphNode("Environment"_h).DynamicCast<Framegraph::EnvironmentNode>())
+					{
+						environment->SelectEnvironmentMap(pass.m_skyParameters, pass.m_solarMinute);
+					}
 
 					// Bind BackBuffer if needed
 					pass.m_bUsesNativeOutput = pass.m_bWantsPresent && current->m_bHasSwapchainImage && (!m_pViewport || !m_pViewport->IsIconic());
@@ -1128,18 +1162,21 @@ void Renderer::CaptureSceneView(FrameSubmission& submission, const Sailor::Frame
 
 	auto lighting = world->GetECS<LightingECS>();
 	const uint32_t firstCaptureCamera = static_cast<uint32_t>(rhiSceneView->m_cameras.Num());
-	submission.m_reflections = lighting->GetLocalReflectionState();
-	if (submission.m_reflections)
+	if (submission.m_frameGraph->AreReflectionProbesEnabled())
 	{
-		submission.m_reflectionCapture = submission.m_reflections->Capture(rhiSceneView);
-	}
-	if (auto* reflections = world->GetECS<ReflectionsECS>())
-	{
-		submission.m_reflectionProbes = reflections->GetRenderState();
-		if (submission.m_reflectionProbes)
+		submission.m_reflections = lighting->GetLocalReflectionState();
+		if (submission.m_reflections)
 		{
-			rhiSceneView->m_reflections = submission.m_reflectionProbes->GetSnapshot();
-			submission.m_probeCaptures = submission.m_reflectionProbes->Capture(rhiSceneView);
+			submission.m_reflectionCapture = submission.m_reflections->Capture(rhiSceneView);
+		}
+		if (auto* reflections = world->GetECS<ReflectionsECS>())
+		{
+			submission.m_reflectionProbes = reflections->GetRenderState();
+			if (submission.m_reflectionProbes)
+			{
+				rhiSceneView->m_reflections = submission.m_reflectionProbes->GetSnapshot();
+				submission.m_probeCaptures = submission.m_reflectionProbes->Capture(rhiSceneView);
+			}
 		}
 	}
 	if (rhiSceneView->m_cameras.Num() > firstCaptureCamera)
@@ -1249,9 +1286,7 @@ void Renderer::RecordAndSubmitFrame(FrameSubmission& submission, const Sailor::F
 	auto& rhiSceneView = submission.m_sceneView;
 	SAILOR_PROFILE_SCOPE("Render Frame");
 	auto& frameSubmission = submission.m_result;
-	const bool bGpuQueriesEnabled = App::GetRenderStatsMode() ==
-		Settings::ERenderStatsMode::RenderStatsAndQueries &&
-		m_driverInstance->SupportsGpuFrameTimeQueries();
+	const bool bGpuQueriesEnabled = WantsGpuTimings() && m_driverInstance->SupportsGpuFrameTimeQueries();
 	if (m_timings.GetGpuTimings().m_generation != m_gpuTimingGeneration.load(std::memory_order_acquire) ||
 		m_profiledFrameGraphGeneration != submission.m_frameGraphResourceGeneration ||
 		m_bGpuQueriesEnabled != bGpuQueriesEnabled)
