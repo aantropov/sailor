@@ -1,4 +1,5 @@
 #include "PostProcessNode.h"
+#include "ECS/CameraECS.h"
 #include "RHI/SceneView.h"
 #include "RHI/Renderer.h"
 #include "RHI/Shader.h"
@@ -103,13 +104,24 @@ RHITexturePtr PostProcessNode::DrawFullscreen(RHIFrameGraphPtr& frameGraph, cons
 		}
 	}
 
-	if (!m_postEffectMaterial)
+	std::string_view blend;
+	const auto blendMode = TryGetString("BlendMode"_h, blend) && blend == "Multiply" ?
+		EBlendMode::Multiply : EBlendMode::None;
+	if (!m_postEffectMaterial || m_postEffectMaterial->GetRenderState().GetBlendMode() != blendMode)
 	{
 		RHI::RHIVertexDescriptionPtr vertexDescription = driver->GetOrAddVertexDescription<RHI::VertexP3N3UV2C4>();
-		RenderState renderState{ false, false, 0, false, ECullMode::None, EBlendMode::None, EFillMode::Fill, 0, false };
+		RenderState renderState{ false, false, 0, false, ECullMode::None, blendMode, EFillMode::Fill, 0, false };
 		m_postEffectMaterial = driver->CreateMaterial(vertexDescription, EPrimitiveTopology::TriangleList, renderState, m_pShader, bindings);
 	}
 
+	if (sceneView.m_camera && m_stringParams.ContainsKey("CameraLens"_h) && IsOptionEnabled("CameraLens"_h))
+	{
+		const auto& projection = sceneView.m_camera->GetLensProjection();
+		if (!m_vectorParams.ContainsKey("data.projection"_h) || GetVec4("data.projection"_h) != projection)
+		{
+			SetVec4("data.projection"_h, projection);
+		}
+	}
 	const bool parametersChanged = bindingsCreated || resources->m_uploadedParameterRevision != m_parameterRevision;
 	for (const auto& binding : bindings->GetLayoutBindings())
 	{
