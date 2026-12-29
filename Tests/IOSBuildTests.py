@@ -66,6 +66,25 @@ class IOSBuildTests(unittest.TestCase):
         build_ios.validate_content(game, plistlib.loads((game / 'Player.plist').read_bytes()))
         return game
 
+    def test_target_notices_follow_the_app_across_package_modes(self):
+        share = self.root / 'share'
+        for port in (*build_ios.NOTICE_PORTS, 'host-tool'):
+            folder = share / port
+            folder.mkdir(parents=True)
+            (folder / 'copyright').write_bytes(f'© {port} v1\r\n'.encode())
+        self.prepare()
+        for archive in (True, False):
+            build_ios.write_dependency_notices(share, self.metadata)
+            app_notice = (self.stage(archive) / 'DependencyNotices.txt').read_bytes()
+            self.assertNotIn(b'host-tool', app_notice)
+            for port in build_ios.NOTICE_PORTS:
+                self.assertEqual(app_notice.count((share / port / 'copyright').read_bytes()), 1)
+            (share / 'imgui/copyright').write_bytes(b'Updated notice')
+        self.assertNotIn(b'imgui v1', app_notice)
+        (share / 'glm/copyright').write_bytes(b' ')
+        with self.assertRaisesRegex(ValueError, 'glm'):
+            build_ios.write_dependency_notices(share, self.metadata)
+
     def test_profile_applies_only_to_the_packaged_copy(self):
         original = self.settings.read_bytes(), self.manifest.read_bytes()
         self.prepare()

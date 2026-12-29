@@ -35,6 +35,9 @@ PORTS = (
     'miniaudio', 'miniz', 'nlohmann-json', 'refl-cpp', 'spirv-reflect', 'stb', 'tbb',
     'tinygltf', 'yaml-cpp', 'shaderc', 'vulkan-headers',
 )
+# shaderc also statically links these target ports. The same vcpkg tree can
+# contain unrelated or host-only tools, so don't ship the entire share directory.
+NOTICE_PORTS = tuple(sorted((*PORTS, 'glslang', 'spirv-headers', 'spirv-tools')))
 
 
 def run(*args, **kwargs):
@@ -108,6 +111,17 @@ def within(root: Path, relative: str) -> Path:
 def write_changed(path: Path, data: bytes) -> None:
     if not path.is_file() or path.read_bytes() != data:
         path.write_bytes(data)
+
+
+def write_dependency_notices(share: Path, metadata: Path) -> None:
+    sections = []
+    for port in NOTICE_PORTS:
+        source = share / port / 'copyright'
+        notice = source.read_bytes()
+        if not notice.strip():
+            raise ValueError(f'Empty dependency notice: {source}')
+        sections.append(f'--- {port} ---\n\n'.encode() + notice)
+    write_changed(metadata / 'DependencyNotices.txt', b'\n\n'.join(sections))
 
 
 def prepare_privacy(platform_dir: Path, output: Path) -> Path:
@@ -341,6 +355,7 @@ def build(args: argparse.Namespace) -> Path:
     options['TEAM'] = args.team or ''
     source = options['MOLTENVK'].parents[2] / 'LICENSE'
     write_changed(options['RESOURCES'] / 'MoltenVK-License.txt', source.read_bytes())
+    write_dependency_notices(VCPKG / 'installed' / triplet / 'share', options['RESOURCES'])
     licenses = options['ENGINE_CONTENT'].parent / 'ThirdPartyLicenses.txt'
     if not licenses.exists():
         licenses = ROOT / 'ThirdPartyLicenses.txt'
