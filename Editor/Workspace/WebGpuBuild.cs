@@ -69,27 +69,6 @@ internal static class WebGpuBuild
         return environment;
     }
 
-    // Follow WorkspaceContext's directory lookup, including custom .sailor filenames.
-    internal static string? FindManifest(string workspace)
-    {
-        var name = "workspace.sailor";
-        if (!File.Exists(Path.Combine(workspace, name)))
-        {
-            var matches = Directory.EnumerateFiles(workspace).Where(file =>
-                Path.GetExtension(file).Equals(".sailor", StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
-            if (matches.Length == 0)
-            {
-                return null;
-            }
-            if (matches.Length != 1)
-            {
-                throw new InvalidDataException("Multiple .sailor manifests found. Name the active one workspace.sailor.");
-            }
-            name = Path.GetFileName(matches[0]);
-        }
-        return WorkspacePathPolicy.ResolveOwnedPath(workspace, name, "workspace manifest");
-    }
-
     public static async Task ExportAsync(GameBuildRequest request, string engine, string workspace, string staging,
         Func<WorkspaceProcessInvocation, Task<string>> run, Action<string> report, CancellationToken cancellationToken)
     {
@@ -102,7 +81,7 @@ internal static class WebGpuBuild
             throw new InvalidDataException("WebGPU requires a Sailor engine source checkout with the WebGPU target.");
         }
         WorkspaceManifest? manifest = null;
-        if (FindManifest(workspace) is { } manifestFile)
+        if (GameBuildService.FindManifest(workspace) is { } manifestFile)
         {
             var loaded = await new WorkspaceManifestSerializer().LoadAsync(manifestFile, cancellationToken);
             if (!loaded.Succeeded)

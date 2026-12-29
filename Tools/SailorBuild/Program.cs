@@ -4,11 +4,13 @@ using SailorEditor.Workspace;
 if (args.Length == 0 || args.Contains("--help"))
 {
     Console.WriteLine("SailorBuild --engine SOURCE_OR_SDK --workspace PROJECT --output NEW_DIRECTORY\n" +
-        "  [--configuration Debug|Release] [--platform Windows|Linux|MacOS|WebGPU]\n" +
+        "  [--configuration Debug|Release] [--platform Windows|Linux|MacOS|iOS|WebGPU]\n" +
         "  [--assets Folders|Zip] [--compression Stored|Fastest|Balanced|Smallest]\n" +
         "  [--initial-cache|--no-initial-cache] [--engine-build-dir DIRECTORY]\n" +
         "  [--startup-scene CONTENT_RELATIVE.world] [--toolchain FILE] [--run]\n" +
         "  [--no-build-runtime] [--save-settings] [--cmake EXECUTABLE]\n" +
+        "  For iOS, provide a Sailor checkout and a startup scene. --run opens the generated Xcode project.\n" +
+        "  Configure iPhone packaging and controls in Platforms/iOS/Player.plist.\n" +
         "SailorBuild --preview WEBGPU_DIRECTORY [--run]\n" +
         "  Serve a WebGPU build on localhost until Ctrl+C. --run opens the browser.\n" +
         "Omitted packaging options come from the project's version-1 BuildSettings.json.");

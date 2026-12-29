@@ -102,6 +102,13 @@ public sealed class GameBuildService(IWorkspaceProcessRunner runner)
             {
                 throw new InvalidOperationException(capability.Detail);
             }
+            if (request.Platform == GameBuildPlatform.iOS)
+            {
+                staging = CreateStagingDirectory();
+                var project = await ExportIOSAsync(request, engine, workspace, staging, Execute, cancellationToken);
+                Report("Unsigned iPhone app exported. Open " + project + " to sign and run on an iPhone.");
+                return Publish(new("/usr/bin/open", [project], output));
+            }
             if (request.Platform == GameBuildPlatform.WebGPU)
             {
                 staging = CreateStagingDirectory();
@@ -479,6 +486,67 @@ public sealed class GameBuildService(IWorkspaceProcessRunner runner)
         var program = Path.Combine(output, "bin", executable);
         return targetRunner.Count == 0 ? new(program, arguments, output) :
             new(targetRunner[0], targetRunner.Skip(1).Concat(new[] { program }).Concat(arguments).ToArray(), output);
+    }
+
+    internal static bool HasIOSSources(string? engine) => !string.IsNullOrWhiteSpace(engine) &&
+        File.Exists(Path.Combine(engine, "build_ios.py")) && File.Exists(Path.Combine(engine, "CMake", "SailorIOS.cmake"));
+
+    internal static async Task<string> ExportIOSAsync(GameBuildRequest request, string engine, string workspace,
+        string staging, Func<WorkspaceProcessInvocation, Task<string>> execute, CancellationToken cancellationToken)
+    {
+        if (!HasIOSSources(engine))
+        {
+            throw new InvalidDataException("Select the Sailor source checkout containing build_ios.py.");
+        }
+        var file = FindManifest(workspace) ?? throw new InvalidDataException("An iOS build requires a .sailor workspace.");
+        var loaded = await new WorkspaceManifestSerializer().LoadAsync(file, cancellationToken);
+        if (!loaded.Succeeded || loaded.Manifest is not { } manifest)
+        {
+            throw new InvalidDataException(loaded.Error ?? string.Join(" ", loaded.Validation.Issues.Select(issue => issue.Message)));
+        }
+        var content = WorkspacePathPolicy.ResolveOwnedPath(workspace, manifest.ContentPath, "contentPath");
+        var scene = ValidateStartupScene(content, request.StartupScene);
+        if (scene.Length == 0)
+        {
+            throw new InvalidDataException("Choose a startup scene for the iPhone player.");
+        }
+        var configured = request.EngineBuildDirectory ?? request.Options.EngineBuildDirectory;
+        var build = string.IsNullOrWhiteSpace(configured)
+            ? Path.Combine(workspace, "Cache", "GameBuild", "iOS", request.Configuration)
+            : Path.GetFullPath(configured, engine);
+        // The generated project contains absolute paths. Keep it in a stable
+        // build directory and publish just the self-contained .app.
+        await execute(new("/usr/bin/python3", [Path.Combine(engine, "build_ios.py"), "--xcode",
+            "--workspace", file, "--world", scene, "--config", request.Configuration,
+            "--build-dir", build, "--export", staging], engine));
+        var project = Path.Combine(build, "Sailor.xcodeproj");
+        if (!File.Exists(Path.Combine(project, "project.pbxproj")) ||
+            !File.Exists(Path.Combine(staging, "SailorPlayer.app", "Game", "Player.plist")))
+        {
+            throw new InvalidDataException("The iOS build did not produce the project and packaged player.");
+        }
+        return project;
+    }
+
+    // Follow WorkspaceContext's directory lookup, including custom .sailor filenames.
+    internal static string? FindManifest(string workspace)
+    {
+        var name = "workspace.sailor";
+        if (!File.Exists(Path.Combine(workspace, name)))
+        {
+            var matches = Directory.EnumerateFiles(workspace).Where(file =>
+                Path.GetExtension(file).Equals(".sailor", StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+            if (matches.Length == 0)
+            {
+                return null;
+            }
+            if (matches.Length != 1)
+            {
+                throw new InvalidDataException("Multiple .sailor manifests found. Name the active one workspace.sailor.");
+            }
+            name = Path.GetFileName(matches[0]);
+        }
+        return WorkspacePathPolicy.ResolveOwnedPath(workspace, name, "workspace manifest");
     }
 
     internal static string ValidateStartupScene(string content, string scene)

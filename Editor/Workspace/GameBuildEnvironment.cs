@@ -98,6 +98,22 @@ public static class GameBuildEnvironment
         {
             return WebGpuBuild.CheckToolchain(workspace, toolchainFile);
         }
+        if (platform == GameBuildPlatform.iOS)
+        {
+            if (!(OperatingSystem.IsMacOS() || OperatingSystem.IsMacCatalyst()) ||
+                System.Runtime.InteropServices.RuntimeInformation.OSArchitecture != System.Runtime.InteropServices.Architecture.Arm64)
+            {
+                return new(false, "iOS builds require Apple Silicon macOS and Xcode.", []);
+            }
+            if (FindExecutable("xcrun") is not { } xcrun || !File.Exists("/usr/bin/python3"))
+            {
+                return new(false, "Install Xcode and its command line tools.", []);
+            }
+            var sdk = await runner.RunAsync(new(xcrun, ["--sdk", "iphoneos", "--show-sdk-path"], workspace), cancellationToken);
+            return sdk.Succeeded && Directory.Exists(sdk.Output.Trim())
+                ? new(true, "iPhone arm64 SDK available. Select a development team in Xcode to install on a device.", [])
+                : new(false, "Select an Xcode installation that includes the iPhoneOS SDK.", []);
+        }
         var native = string.IsNullOrWhiteSpace(toolchainFile);
         if (native && platform != GameBuildSettings.HostPlatform)
         {
@@ -163,6 +179,7 @@ public static class GameBuildEnvironment
     {
         GameBuildPlatform.Windows => "Windows",
         GameBuildPlatform.Linux => "Linux",
+        GameBuildPlatform.iOS => "iOS",
         _ => "Darwin"
     };
 }

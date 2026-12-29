@@ -29,10 +29,13 @@ public sealed class WebGpuBuildTests : IDisposable
         var loaded = GameBuildSettingsStore.Load(root);
         Assert.Equal(settings, File.ReadAllText(file));
         Assert.Equal(new GamePlatformBuildSettings(), loaded.Platforms[GameBuildPlatform.WebGPU]);
+        Assert.Equal(new GamePlatformBuildSettings(), loaded.Platforms[GameBuildPlatform.iOS]);
+        loaded.Platforms[GameBuildPlatform.iOS] = new() { OutputDirectory = "iPhone Я" };
         loaded.Platforms[GameBuildPlatform.WebGPU] = new() { OutputDirectory = "Web build Я" };
         GameBuildSettingsStore.Save(root, loaded);
         var saved = GameBuildSettingsStore.Load(root);
         Assert.Equal("Web build Я", saved.Platforms[GameBuildPlatform.WebGPU].OutputDirectory);
+        Assert.Equal("iPhone Я", saved.Platforms[GameBuildPlatform.iOS].OutputDirectory);
         Assert.Equal(GameAssetPackaging.Zip, saved.Platforms[GameBuildPlatform.Windows].Assets);
         Assert.True(saved.Platforms[GameBuildPlatform.MacOS].IncludeInitialCache);
         Assert.Equal("Island.world", saved.StartupScene);
@@ -41,13 +44,13 @@ public sealed class WebGpuBuildTests : IDisposable
     [Fact]
     public void ManifestLookupMatchesNativeWorkspaceSelection()
     {
-        Assert.Null(WebGpuBuild.FindManifest(root));
+        Assert.Null(GameBuildService.FindManifest(root));
         File.WriteAllText(Path.Combine(root, "Game.SAILOR"), "");
-        Assert.Equal("Game.SAILOR", Path.GetFileName(WebGpuBuild.FindManifest(root)));
+        Assert.Equal("Game.SAILOR", Path.GetFileName(GameBuildService.FindManifest(root)));
         File.WriteAllText(Path.Combine(root, "Other.sailor"), "");
-        Assert.Throws<InvalidDataException>(() => WebGpuBuild.FindManifest(root));
+        Assert.Throws<InvalidDataException>(() => GameBuildService.FindManifest(root));
         File.WriteAllText(Path.Combine(root, "workspace.sailor"), "");
-        Assert.Equal("workspace.sailor", Path.GetFileName(WebGpuBuild.FindManifest(root)));
+        Assert.Equal("workspace.sailor", Path.GetFileName(GameBuildService.FindManifest(root)));
     }
 
     [Fact]

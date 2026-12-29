@@ -26,6 +26,9 @@ public sealed class GameBuildPage : ContentPage
     readonly Button _buildRun = new() { Text = "Build & Run", AutomationId = "BuildAndRun" };
     readonly Button _stopPreview = new() { Text = "Stop Preview", AutomationId = "StopWebPreview", IsVisible = false };
     readonly VerticalStackLayout _packaging = new() { Spacing = 12 };
+    readonly VerticalStackLayout _toolchainField;
+    readonly Label _iosInfo = new() { IsVisible = false, FontSize = 13, LineBreakMode = LineBreakMode.WordWrap,
+        Text = "Build exports an unsigned iPhone app. Use Build & Open Xcode to select a team and run on your device. The workspace iOS profile controls packaging and touch input." };
     readonly Label _webInfo = new() { IsVisible = false, FontSize = 13, LineBreakMode = LineBreakMode.WordWrap,
         Text = "Build creates a static site. Closing this window stops the local preview." };
     readonly Button _save = new() { Text = "Save Settings" };
@@ -104,13 +107,15 @@ public sealed class GameBuildPage : ContentPage
             { _initialCache, new Label { Text = "Include initial shader and model cache", VerticalOptions = LayoutOptions.Center, FontSize = 13 } } });
         form.Add(_packaging);
         form.Add(_webInfo);
+        form.Add(_iosInfo);
         form.Add(_advancedToggle);
         _advanced.Add(Field("Engine Source or SDK", _engine));
         _advanced.Add(Field("Engine Build Directory", _engineBuild));
         var toolchain = new Grid { ColumnDefinitions = new ColumnDefinitionCollection(new(GridLength.Star), new(GridLength.Auto)), ColumnSpacing = 8 };
         toolchain.Add(_toolchain, 0);
         toolchain.Add(_chooseToolchain, 1);
-        _advanced.Add(Field("CMake Toolchain", toolchain));
+        _toolchainField = Field("CMake Toolchain", toolchain);
+        _advanced.Add(_toolchainField);
         _advanced.Add(_check);
         form.Add(_advanced);
         var settings = new ScrollView { Content = form };
@@ -224,16 +229,20 @@ public sealed class GameBuildPage : ContentPage
         _selectedPlatform = platform;
         var settings = _settings.Platforms[platform];
         var web = platform == GameBuildPlatform.WebGPU;
-        _packaging.IsVisible = !web;
+        var ios = platform == GameBuildPlatform.iOS;
+        _buildRun.Text = ios ? "Build & Open Xcode" : "Build & Run";
+        _iosInfo.IsVisible = ios;
+        _toolchainField.IsVisible = !ios;
+        _packaging.IsVisible = !web && !ios;
         _webInfo.IsVisible = web;
         _toolchain.Placeholder = web ? "Auto-detect emsdk or choose Emscripten.cmake" : "CMake toolchain file (optional for native builds)";
-        _engine.Placeholder = web ? "Engine source directory" : "Engine source directory or installed SDK";
+        _engine.Placeholder = web || ios ? "Engine source directory" : "Engine source directory or installed SDK";
         _scene.Title = _scene.ItemsSource?.Count == 0
-            ? web ? "Add a scene with a game camera" : "No scenes — creates an empty world"
+            ? web || ios ? "Add a scene with a game camera" : "No scenes — creates an empty world"
             : "Choose a scene";
         _assets.SelectedIndex = web ? 0 : (int)settings.Assets;
         _compression.SelectedItem = settings.Compression.ToString();
-        _initialCache.IsChecked = !web && settings.IncludeInitialCache;
+        _initialCache.IsChecked = !web && !ios && settings.IncludeInitialCache;
         _output.Text = settings.OutputDirectory;
         _toolchain.Text = settings.ToolchainFile;
         _engineBuild.Text = settings.EngineBuildDirectory;
@@ -241,7 +250,8 @@ public sealed class GameBuildPage : ContentPage
         {
             _output.Text = NewOutput();
         }
-        if (platform != GameBuildSettings.HostPlatform && (!web || !WebGpuBuild.HasSources(_engine.Text)))
+        if (platform != GameBuildSettings.HostPlatform &&
+            !(web && WebGpuBuild.HasSources(_engine.Text)) && !(ios && GameBuildService.HasIOSSources(_engine.Text)))
         {
             SetAdvanced(true);
         }
@@ -394,6 +404,14 @@ public sealed class GameBuildPage : ContentPage
             {
                 _status.Text = "Build failed. " + result.Error;
             }
+            else if (platform == GameBuildPlatform.iOS)
+            {
+                if (run)
+                {
+                    GameBuildService.Run(result);
+                }
+                _status.Text = run ? "Select your team and iPhone in Xcode." : "Unsigned iPhone app exported.";
+            }
             else if (run && platform == GameBuildPlatform.WebGPU)
             {
                 cancellation.Token.ThrowIfCancellationRequested();
@@ -456,6 +474,13 @@ public sealed class GameBuildPage : ContentPage
     void UpdateActions()
     {
         var available = _capability?.CanBuild == true;
+        if (_selectedPlatform == GameBuildPlatform.iOS && available)
+        {
+            var sources = GameBuildService.HasIOSSources(_engine.Text);
+            available = sources && _scene.SelectedIndex >= 0;
+            _availability.Text = !sources ? "Under Advanced, select a Sailor source checkout with iOS support." :
+                _scene.SelectedIndex < 0 ? "Select a startup scene with a game camera." : _capability!.Detail;
+        }
         if (_selectedPlatform == GameBuildPlatform.WebGPU && available)
         {
             var sources = WebGpuBuild.HasSources(_engine.Text);
