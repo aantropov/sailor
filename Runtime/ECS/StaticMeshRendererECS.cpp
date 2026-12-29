@@ -134,6 +134,28 @@ uint32_t StaticMeshRendererData::ResolveLod(
 	return m_lodPolicy.Resolve(screenCoverage, numAvailableLods);
 }
 
+void StaticMeshRendererData::SetFixedLodDistances(TVector<float> distances, std::optional<int32_t> biasReference)
+{
+	for (float distance : distances)
+	{
+		if (!std::isfinite(distance) || distance < 0.0f)
+		{
+			return;
+		}
+	}
+	std::sort(distances.begin(), distances.end());
+	if (distances.IsEmpty())
+	{
+		biasReference = 0;
+	}
+	if (m_lodPolicy.m_cameraDistanceThresholds != distances || m_lodPolicy.m_lodBiasReference != biasReference)
+	{
+		m_lodPolicy.m_lodBiasReference = biasReference;
+		m_lodPolicy.m_cameraDistanceThresholds = std::move(distances);
+		MarkDirty();
+	}
+}
+
 void StaticMeshRendererData::SetLodSettings(
 	uint32_t minLod,
 	uint32_t maxLod,
@@ -773,8 +795,12 @@ void StaticMeshRendererECS::Tick(float deltaTime)
 				RHI::InvalidReflectionProbeIndex;
 			result.m_changeMask |= RHI::ToMask(RHI::ESceneChangeBit::ReflectionProbe);
 
-			auto shadowCaster = TSharedPtr<RHI::RHIShadowCasterProxy>::Make();
-			shadowCaster->m_meshes.Reserve(selectedMeshes.Num());
+			TSharedPtr<RHI::RHIShadowCasterProxy> shadowCaster;
+			if (data.ShouldCastShadow())
+			{
+				shadowCaster = TSharedPtr<RHI::RHIShadowCasterProxy>::Make();
+				shadowCaster->m_meshes.Reserve(selectedMeshes.Num());
+			}
 
 			result.m_state = owner->GetMobilityType() == EMobilityType::Static ?
 				EPreparedProxyState::Static : EPreparedProxyState::Stationary;
@@ -798,9 +824,15 @@ void StaticMeshRendererECS::Tick(float deltaTime)
 				auto rhiMaterial = material->GetOrAddRHI(mesh->m_vertexDescription);
 				const auto& metadata = material->GetRenderMetadata();
 				metadata.AppendTo(proxy, rhiMaterial);
-				metadata.AppendShadowMesh(*shadowCaster, mesh, proxy.m_meshModelMatrices[meshIndex], rhiMaterial);
+				if (shadowCaster)
+				{
+					metadata.AppendShadowMesh(*shadowCaster, mesh, proxy.m_meshModelMatrices[meshIndex], rhiMaterial);
+				}
 			}
-			if (!shadowCaster->m_meshes.IsEmpty()) result.m_shadowCaster = std::move(shadowCaster);
+			if (shadowCaster && !shadowCaster->m_meshes.IsEmpty())
+			{
+				result.m_shadowCaster = std::move(shadowCaster);
+			}
 
 			return result;
 		};

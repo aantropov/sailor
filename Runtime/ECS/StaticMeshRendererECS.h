@@ -44,9 +44,20 @@ namespace Sailor
 			}
 		}
 
-		SAILOR_API __forceinline bool ShouldCastShadow() const { return true; }
+		SAILOR_API __forceinline bool ShouldCastShadow() const { return m_bCastShadows; }
+		SAILOR_API __forceinline void SetCastShadows(bool castShadows)
+		{
+			if (m_bCastShadows != castShadows)
+			{
+				m_bCastShadows = castShadows;
+				MarkDirty();
+			}
+		}
 		SAILOR_API __forceinline uint32_t GetSkeletonOffset() const { return m_skeletonOffset; }
 		SAILOR_API uint32_t ResolveLod(float screenCoverage, uint32_t numAvailableLods) const;
+		// An optional reference applies only the difference from that quality bias.
+		// Empty distances restore the original screen coverage policy.
+		SAILOR_API void SetFixedLodDistances(TVector<float> distances, std::optional<int32_t> biasReference = {});
 		SAILOR_API void SetLodSettings(
 			uint32_t minLod,
 			uint32_t maxLod,
@@ -64,6 +75,7 @@ namespace Sailor
 		uint32_t m_skeletonOffset = InvalidSkeletonOffset;
 		int32_t m_meshIndex = -1;
 		RHI::RHILodPolicy m_lodPolicy{ true };
+		bool m_bCastShadows = true;
 		bool m_bInvalidMeshIndexReported = false;
 
 		friend class StaticMeshRendererECS;

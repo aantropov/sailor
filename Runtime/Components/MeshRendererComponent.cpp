@@ -14,6 +14,7 @@ void MeshRendererComponent::Initialize()
 
 	GetData().SetOwner(GetOwner());
 	GetData().SetMeshIndex(m_meshIndex);
+	GetData().SetCastShadows(m_bCastShadows);
 	GetData().SetLodSettings(
 		m_minLod,
 		m_maxLod,
@@ -55,6 +56,15 @@ void MeshRendererComponent::SetMeshIndex(int32_t meshIndex)
 	if (m_handle != ECS::InvalidIndex)
 	{
 		GetData().SetMeshIndex(meshIndex);
+	}
+}
+
+void MeshRendererComponent::SetCastShadows(bool castShadows)
+{
+	m_bCastShadows = castShadows;
+	if (m_handle != ECS::InvalidIndex)
+	{
+		GetData().SetCastShadows(castShadows);
 	}
 }
 

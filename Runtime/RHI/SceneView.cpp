@@ -171,6 +171,8 @@ namespace
 			proxy.m_meshModelMatrices.Num(),
 			proxy.m_instancedGroups.Num(),
 			proxy.m_lodPolicy.m_bEnabled,
+			proxy.m_lodPolicy.m_lodBiasReference.has_value(),
+			proxy.m_lodPolicy.m_lodBiasReference.value_or(0),
 			proxy.m_lodPolicy.m_minLod,
 			proxy.m_lodPolicy.m_maxLod,
 			std::hash<float>{}(proxy.m_lodPolicy.m_maxCameraDistance));
@@ -719,8 +721,8 @@ uint32_t RHI::RHILodPolicy::Resolve(
 			selectedLod = static_cast<uint32_t>(index + 1u);
 		}
 	}
-	const int32_t lodBias = App::GetInstance() ?
-		App::GetActiveGraphicsSettings().m_lodBias : 0;
+	const int32_t lodBias = m_lodBiasReference && App::GetInstance() ?
+		RelativeLodBias(App::GetActiveGraphicsSettings().m_lodBias) : 0;
 	return Settings::ApplyLodBias(
 		selectedLod,
 		numAvailableLods,
