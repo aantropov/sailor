@@ -1,0 +1,216 @@
+---
+samplers:
+- name: g_lensDirtSampler
+  fileId: ''
+  path: Textures/Bokeh__Lens_Dirt_9.jpg
+- name: g_noiseSampler
+  qualities: [Ultra, High]
+  fileId: ''
+  path: Textures/Noise.png
+
+renderTargets:
+- name: DepthBuffer
+  format: D32_SFLOAT_S8_UINT
+  width: RenderWidth
+  height: RenderHeight
+- name: LinearDepth
+  format: R32_SFLOAT
+  filtration: Nearest
+  width: RenderWidth
+  height: RenderHeight
+- name: MobileAO
+  qualities: [Ultra, High]
+  format: R16G16_SFLOAT
+  width: RenderWidth/2
+  height: RenderHeight/2
+  filtration: Nearest
+  clamping: Clamp
+- name: Main
+  format: R16G16B16A16_SFLOAT
+  # The coarse bloom levels carry the spatial exposure map in alpha.
+  filtration: Linear
+  clamping: Clamp
+  width: RenderWidth
+  height: RenderHeight
+  bIsSurface: true
+  bIsCompatibleWithComputeShaders: true
+  bGenerateMips: true
+  maxMipLevel: 8
+- name: AverageLuminance
+  format: R32_SFLOAT
+  filtration: Nearest
+  clamping: Clamp
+  width: 1
+  height: 1
+  bIsCompatibleWithComputeShaders: true
+- name: FilmPlate
+  # Tonemapping clamps this intermediate to display-linear [0,1].
+  format: A2B10G10R10_UNORM_PACK32
+  filtration: Linear
+  clamping: Clamp
+  width: RenderWidth
+  height: RenderHeight
+- name: OverlayDepthBuffer
+  format: D32_SFLOAT_S8_UINT
+  width: ViewportWidth
+  height: ViewportHeight
+
+frame:
+# Bin lights by tile frustum before geometry. The opaque pass produces depth.
+- name: LightCulling
+  string:
+  - UseDepth: false
+- name: ShadowPrepass
+  string:
+  - LocalShadows: false
+  - VirtualizeInstancePayloads: true
+- name: Environment
+  string:
+  - EnvironmentMap: Textures/MobileSky/Day.hdr
+  - EnvironmentMapMorning: Textures/MobileSky/Morning.hdr
+  - EnvironmentMapEvening: Textures/MobileSky/Evening.hdr
+  - EnvironmentMapNight: Textures/MobileSky/Night.hdr
+  - ReflectionProbes: false
+  - SheenFilter: false
+  float:
+  - CubemapSize: 128
+# The environment texture loads asynchronously. Clear also covers the first frame.
+- name: Clear
+  vec4:
+  - clearColor: [0, 0, 0, 1]
+  renderTargets:
+  - target: Main
+- name: PostProcess
+  tag: SkyBackground
+  string:
+  - shader: Shaders/ReflectionCaptureSky.shader
+  renderTargets:
+  - color: Main
+  - environmentSampler: g_rawEnvCubemap
+- name: Clear
+  float:
+  - clearDepth: 0
+  - clearStencil: 0
+  renderTargets:
+  - target: DepthBuffer
+- name: RenderScene
+  string:
+  - Tag: OpaqueAndMasked
+  - GPUCulling: false
+  - CullSubmeshes: true
+  - VirtualizeInstancePayloads: true
+  renderTargets:
+  - color: Main
+  - depthStencil: DepthBuffer
+- name: LinearizeDepth
+  renderTargets:
+  - depthStencil: DepthBuffer
+  - target: LinearDepth
+# Reuse opaque depth. Joint upsampling multiplies the HDR target in place
+# before smoke and particles, with no second geometry pass or HDR copy.
+- name: PostProcess
+  tag: HBAO
+  qualities: [Ultra, High]
+  string:
+  - shader: Shaders/HBAO.shader
+  - defines: MOBILE_LOW
+  float:
+  - data.occlusionRadius: 1.15
+  - data.occlusionPower: 2.2
+  - data.occlusionAttenuation: 1.0
+  - data.occlusionBias: 0.06
+  - data.normalBias: 0.022
+  renderTargets:
+  - color: MobileAO
+  - depthSampler: LinearDepth
+  - noiseSampler: g_noiseSampler
+- name: PostProcess
+  tag: HBAOComposite
+  qualities: [Ultra, High]
+  string:
+  - shader: Shaders/HBAO.shader
+  - defines: UPSAMPLE MOBILE_LOW
+  - BlendMode: Multiply
+  renderTargets:
+  - color: Main
+  - aoSampler: MobileAO
+  - depthSampler: LinearDepth
+- name: RenderScene
+  string:
+  - Tag: Transparent
+  - Sorting: BackToFront
+  - GPUCulling: false
+  - VirtualizeInstancePayloads: true
+  renderTargets:
+  - color: Main
+  - depthStencil: DepthBuffer
+  - sceneDepth: LinearDepth
+- name: EyeAdaptation
+  vec4:
+  - metering: [2.0, 0.25, 0.97, 1.5]
+  - adaptation: [-4.2, 16.0, 4.1, 2.0]
+  renderTargets:
+  - hdrColor: Main
+  - averageLuminance: AverageLuminance
+- name: Bloom
+  # The film pass samples the reconstructed half-size mip directly.
+  string:
+  - Composite: false
+  vec4:
+  - scatter: [0.35, 0, 0, 0]
+  - threshold: [3.0, 0, 0, 0]
+  - knee: [0.2, 0, 0, 0]
+  renderTargets:
+  - bloom: Main
+  - averageLuminanceSampler: AverageLuminance
+- name: PostProcess
+  tag: Tonemapping
+  string:
+  - shader: Shaders/Tonemapping.shader
+  - defines: FILM PHOTOGRAPHIC FILM_LENS_DIRT COMPOSITE_BLOOM
+  vec4:
+  - data.bloomIntensity: [0.27, 0, 0, 0]
+  - data.exposureCompensation: [1.82, 0, 0, 0]
+  - data.whitePoint: [2.84, 2.84, 2.84, 0.84]
+  - data.filmGrade: [0.32, 0.88, 0.055, 0.01]
+  - data.filmGrain: [0, 0, 0, 0]
+  - data.filmLensDirt: [4, 0, 0, 0]
+  - data.localExposure: [0.275, 0.26, 0.80, 0.33]
+  - data.farLens: [48, 270, 0, 0.22]
+  renderTargets:
+  - color: FilmPlate
+  - colorSampler: Main
+  - averageLuminanceSampler: AverageLuminance
+  - depthSampler: LinearDepth
+  - lensDirtSampler: g_lensDirtSampler
+- name: PostProcess
+  tag: BodyCamLens
+  qualities: [Ultra, High]
+  string:
+  - shader: Shaders/MobileFilm.shader
+  - CameraLens: true
+  vec4:
+  - data.optics: [0.0072, 0.45, 0.929, 0.052]
+  - data.sensor: [0.016, 0.004, 0.00065, 0.79]
+  renderTargets:
+  - color: BackBuffer
+  - colorSampler: FilmPlate
+- name: PostProcess
+  tag: BodyCamLens
+  qualities: [Medium, Low, VeryLow]
+  string:
+  - shader: Shaders/MobileFilm.shader
+  - defines: SIMPLE_LENS
+  - CameraLens: true
+  vec4:
+  - data.optics: [0, 0.45, 0.929, 0.052]
+  - data.sensor: [0.016, 0.004, 0.00065, 0.79]
+  renderTargets:
+  - color: BackBuffer
+  - colorSampler: FilmPlate
+- name: RenderImGui
+  renderTargets:
+  - color: BackBuffer
+  - depthStencil: OverlayDepthBuffer
+# The lens and HUD have written the final camera output.
+- name: Present

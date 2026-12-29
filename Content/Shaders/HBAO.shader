@@ -2,7 +2,7 @@
 includes:
 - Shaders/Constants.glsl
 - Shaders/Math.glsl
-defines: [UPSAMPLE, HIGH, BLUR_HORIZONTAL, BLUR_VERTICAL]
+defines: [UPSAMPLE, HIGH, BLUR_HORIZONTAL, BLUR_VERTICAL, MOBILE_LOW]
 glslCommon: |
   #version 460
 glslVertex: |
@@ -34,6 +34,10 @@ glslFragment: |
   {
     return depth > 0.0 && depth < frame.cameraZNearZFar.y * 0.999;
   }
+
+  #ifdef MOBILE_LOW
+  const float ContactRange = 44.0;
+  #endif
 
   float DepthTolerance(float depth)
   {
@@ -86,16 +90,31 @@ glslFragment: |
     }
 
     // Match each AO tap against the depth used to calculate it.
+    #ifdef MOBILE_LOW
+    if (depth >= ContactRange)
+    {
+      return;
+    }
+    #endif
     ivec2 extent = textureSize(aoSampler, 0);
     vec2 samplePosition = uv * vec2(extent) - 0.5;
+    #ifdef MOBILE_LOW
+    ivec2 base = ivec2(floor(samplePosition));
+    const int TapCount = 4;
+    #else
     ivec2 base = ivec2(floor(samplePosition + 0.5));
     const int TapCount = 9;
+    #endif
     float tolerance = DepthTolerance(depth);
     float totalWeight = 0.0;
     float visibility = 0.0;
     for (int i = 0; i < TapCount; ++i)
     {
+      #ifdef MOBILE_LOW
+      ivec2 offset = ivec2(i % 2, i / 2);
+      #else
       ivec2 offset = ivec2(i % 3 - 1, i / 3 - 1);
+      #endif
       vec2 delta = vec2(base + offset) - samplePosition;
       float spatialWeight = exp2(-1.8 * dot(delta, delta));
       ivec2 pixel = clamp(base + offset, ivec2(0), extent - 1);
@@ -106,7 +125,14 @@ glslFragment: |
       visibility += tap.x * weight;
     }
     // A thin surface can be missing from the half-resolution AO buffer.
-    outColor = vec4((visibility + 0.01) / (totalWeight + 0.01));
+    float ao = (visibility + 0.01) / (totalWeight + 0.01);
+    #ifdef MOBILE_LOW
+    // The forward colour also contains direct light. Bound the contact
+    // darkening and use opaque alpha for the premultiplied multiply blend.
+    outColor = vec4(vec3(max(0.64, ao)), 1.0);
+    #else
+    outColor = vec4(ao);
+    #endif
   }
   #else
   layout(set=1, binding=0) uniform PostProcessDataUBO
@@ -119,7 +145,12 @@ glslFragment: |
   } data;
   layout(set=1, binding=2) uniform sampler2D noiseSampler;
 
-  #ifdef HIGH
+  #ifdef MOBILE_LOW
+  const int NumSamples = 4;
+  const int NumDirections = 4;
+  const vec2 Directions[NumDirections] = vec2[](
+    vec2(1.0, 0.0), vec2(0.0, 1.0), vec2(-1.0, 0.0), vec2(0.0, -1.0));
+  #elif defined(HIGH)
   const int NumSamples = 16;
   const int NumDirections = 12;
   const vec2 Directions[NumDirections] = vec2[](
@@ -194,7 +225,13 @@ glslFragment: |
     }
     outColor.g = depth;
 
-    #ifdef HIGH
+    #ifdef MOBILE_LOW
+    if (depth >= ContactRange)
+    {
+      return;
+    }
+    const float maxRadiusPixels = 64.0;
+    #elif defined(HIGH)
     const float maxRadiusPixels = 396.0;
     #else
     const float maxRadiusPixels = 192.0;
@@ -277,5 +314,8 @@ glslFragment: |
     }
 
     outColor.r = pow(clamp(1.0 - occlusion / float(NumDirections), 0.0, 1.0), data.occlusionPower);
+    #ifdef MOBILE_LOW
+    outColor.r = mix(outColor.r, 1.0, smoothstep(28.0, ContactRange, depth));
+    #endif
   }
   #endif

@@ -13,6 +13,7 @@ defines:
 - FILM
 - FILM_NEAR_DOF
 - FILM_LENS_DIRT
+- COMPOSITE_BLOOM
 
 glslCommon: |
   #version 460
@@ -59,6 +60,9 @@ glslFragment: |
   {
     vec4 whitePoint; // RGB scene white. W optionally sets the photographic knee in linear display space.
     vec4 exposureCompensation;
+  #ifdef COMPOSITE_BLOOM
+    vec4 bloomIntensity;
+  #endif
   #ifdef FILM
   #ifdef PHOTOGRAPHIC
     vec4 localExposure; // Shadow lift, highlight hold, maximum lift in EV, white balance strength.
@@ -107,6 +111,10 @@ glslFragment: |
 
   vec3 FarField(vec2 uv, vec3 center)
   {
+      if (data.farLens.z <= 0.0)
+      {
+          return center;
+      }
       float depth = textureLod(depthSampler, uv, 0.0).r;
       vec2 size = vec2(textureSize(colorSampler, 0));
       float radius = data.farLens.z * size.y / 1080.0 *
@@ -390,6 +398,14 @@ glslFragment: |
       const float meteredExposure =
         photographicExposureKey / max(avgLum, 0.000001f);
       vec3 color = hdrColor * exposureScale * meteredExposure;
+  #ifdef COMPOSITE_BLOOM
+      // Mip one already contains metered light. The inverse metering in
+      // Bloom's full-size composite cancels the camera exposure above.
+      if (textureQueryLevels(colorSampler) > 1)
+      {
+          color += textureLod(colorSampler, fragTexcoord, 1.0).rgb * (data.bloomIntensity.x * exposureScale);
+      }
+  #endif
   #if defined(FILM) && defined(FILM_LENS_DIRT)
       color += LensDirt(fragTexcoord) * exposureScale;
   #endif

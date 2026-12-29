@@ -149,6 +149,8 @@ namespace Sailor
 
 		SAILOR_API virtual void Deserialize(const YAML::Node& inData);
 		SAILOR_API void Deserialize(const YAML::Node& inData, const Settings::GraphicsExtent& outputExtent, float resolutionFactor);
+		SAILOR_API void Deserialize(const YAML::Node& inData, const Settings::GraphicsExtent& outputExtent,
+			float resolutionFactor, Settings::EGraphicsQuality quality);
 
 		TMap<std::string, Resource> m_samplers;
 		TMap<std::string, Value> m_values;

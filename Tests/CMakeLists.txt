@@ -277,6 +277,7 @@ endif()
 
 add_executable(FrameGraphAssetTests FrameGraphAssetTests.cpp)
 target_compile_features(FrameGraphAssetTests PRIVATE cxx_std_20)
+target_compile_definitions(FrameGraphAssetTests PRIVATE SAILOR_TEST_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 target_include_directories(FrameGraphAssetTests PRIVATE ${SAILOR_RUNTIME_DIR})
 target_link_libraries(FrameGraphAssetTests PRIVATE Sailor::Runtime)
 add_test(NAME FrameGraphAssetTests COMMAND FrameGraphAssetTests)

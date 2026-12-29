@@ -1,0 +1,8 @@
+assetInfoType: Sailor::TextureAssetInfo
+fileId: "{065B4F65-2571-4A7A-8F06-9C406F29EF75}"
+filename: Night.hdr
+bShouldSupportStorageBinding: false
+bShouldGenerateMips: false
+clamping: Repeat
+filtration: Linear
+format: R32G32B32A32_SFLOAT

@@ -1003,14 +1003,17 @@ bool RHIFrameGraph::Process(RHI::RHISceneViewPtr rhiSceneView,
 
 			driverCommands->BeginDebugRegion(cmdList, "FrameGraph:Decrease barriers count"_h, glm::vec4(1.0f, 0.75f, 0.75f, 0.1f));
 
+			const auto cameraOutput = GetRenderTarget("BackBuffer"_h);
 			for (const auto& stat : m_lastFrameGpuStats.m_barriers)
 			{
 				RHITexturePtr texture = stat.m_first;
 
-				// We don't pay attention to depth stencil targets 
-				// since they must be in the DepthStencilAttachmentStencil in the end of frame
-				if (RHI::IsDepthFormat(texture->GetFormat()))
+				// The output's final layout belongs to the presenter or the target's
+				// external consumer, even when several passes draw directly into it.
+				if (texture == cameraOutput || RHI::IsDepthFormat(texture->GetFormat()))
+				{
 					continue;
+				}
 
 				EImageLayout bestLayout = stat.m_first->GetDefaultLayout();
 

@@ -13,6 +13,7 @@ defines:
 
 glslCommon: |
   #version 460
+  #define SAILOR_MOBILE_TANGENTS
   #extension GL_ARB_separate_shader_objects : enable
   #extension GL_EXT_nonuniform_qualifier : require
 
@@ -33,7 +34,7 @@ glslVertex: |
     vec3 worldPosition;
     vec3 normal;
     vec4 color;
-    mat3 tangentBasis;
+    FORWARD_TANGENT_FRAME tangentBasis;
   } vout;
 
   void main()
@@ -71,7 +72,7 @@ glslFragment: |
     vec3 worldPosition;
     vec3 normal;
     vec4 color;
-    mat3 tangentBasis;
+    FORWARD_TANGENT_FRAME tangentBasis;
   } vin;
 
   layout(location=0) out vec4 outColor;

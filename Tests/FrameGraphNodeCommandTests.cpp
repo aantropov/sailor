@@ -12,6 +12,7 @@
 #include "ECS/ReflectionProbeRendering.h"
 #include "FrameGraph/AtmosphericFogNode.h"
 #include "FrameGraph/BlitNode.h"
+#include "FrameGraph/BloomNode.h"
 #include "FrameGraph/ClearNode.h"
 #include "FrameGraph/DepthHighZNode.h"
 #include "FrameGraph/DepthPrepassNode.h"
@@ -8816,6 +8817,309 @@ frame:
 			": ten frames, two pending views, reused descriptors and exact GPU tile lists passed\n";
 	}
 
+	void TestMobileContactShading()
+	{
+		// A step toward the camera, a thin foreground strip, far geometry and sky.
+		// Odd dimensions exercise the half-size reconstruction at the last texel.
+		const glm::ivec2 size(257, 129);
+		TVector<float> depth(size.x * size.y);
+		for (int y = 0; y < size.y; ++y)
+		{
+			for (int x = 0; x < size.x; ++x)
+			{
+				depth[y * size.x + x] = x >= 221 ? 100.f : y < 24 ? 58.f :
+					x == 183 ? 1.25f : (x >= 86 && x < 130) ? 3.6f : 4.f;
+			}
+		}
+		auto& driver = Renderer::GetDriver();
+		auto commands = Renderer::GetDriverCommands();
+		auto graph = TRefPtr<TestGraph>::Make();
+		auto linear = driver->CreateTexture(depth.GetData(), depth.Num() * sizeof(float), glm::ivec3(size, 1), 1,
+			ETextureType::Texture2D, EFormat::R32_SFLOAT, ETextureFiltration::Nearest, ETextureClamping::Clamp);
+		auto mask = driver->CreateRenderTarget(size / 2, 1, EFormat::R16G16_SFLOAT);
+		auto sceneColor = driver->CreateRenderTarget(size, 1, EFormat::R16G16B16A16_SFLOAT);
+		const glm::vec4 surface(2.f, .75f, .25f, .375f);
+		RHISceneViewSnapshot scene;
+		scene.m_submissionContext = RHIRenderSubmissionContextPtr::Make();
+		scene.m_submissionContext->BeginSubmission(1, 0);
+		scene.m_frameBindings = driver->CreateShaderBindings();
+		scene.m_rhiLightsData = driver->CreateShaderBindings();
+		auto frame = driver->AddBufferToShaderBindings(scene.m_frameBindings, "frameData"_h,
+			sizeof(UboFrameData), 0, EShaderBindingType::UniformBuffer);
+		auto upload = driver->CreateCommandList(false, ECommandListQueue::Graphics);
+		auto draw = driver->CreateCommandList(false, ECommandListQueue::Graphics);
+		commands->BeginCommandList(upload, true);
+		commands->BeginCommandList(draw, true);
+		commands->MemoryBarrier(draw, static_cast<EAccessFlags>(EAccessBit::HostWrite_Bit),
+			static_cast<EAccessFlags>(EAccessBit::VertexAttributeRead_Bit) | static_cast<EAccessFlags>(EAccessBit::IndexRead_Bit));
+		ClearColor(draw, sceneColor, surface);
+		UboFrameData data{};
+		data.m_viewportSize = size;
+		data.m_cameraZNearZFar = { .1f, 100.f };
+		data.m_projection = Math::PerspectiveRH(glm::radians(84.f), float(size.x) / size.y, .1f, 100.f);
+		data.m_invProjection = glm::inverse(data.m_projection);
+		commands->UpdateShaderBinding(upload, frame, &data, sizeof(data));
+
+		auto trace = TRefPtr<PostProcessNode>::Make();
+		trace->SetString("shader"_h, "Shaders/HBAO.shader");
+		trace->SetString("defines"_h, "MOBILE_LOW");
+		trace->SetFloat("data.occlusionRadius"_h, 1.15f);
+		trace->SetFloat("data.occlusionPower"_h, 2.2f);
+		trace->SetFloat("data.occlusionAttenuation"_h, 1.f);
+		trace->SetFloat("data.occlusionBias"_h, .06f);
+		trace->SetFloat("data.normalBias"_h, .022f);
+		trace->SetRHIResource("depthSampler"_h, linear);
+		trace->SetRHIResource("noiseSampler"_h, driver->GetDefaultTexture());
+		trace->SetRHIResource("color"_h, mask);
+		trace->Process(graph, upload, draw, scene);
+		auto composite = TRefPtr<PostProcessNode>::Make();
+		composite->SetString("shader"_h, "Shaders/HBAO.shader");
+		composite->SetString("defines"_h, "UPSAMPLE MOBILE_LOW");
+		composite->SetString("BlendMode"_h, "Multiply");
+		composite->SetRHIResource("depthSampler"_h, linear);
+		composite->SetRHIResource("aoSampler"_h, mask);
+		composite->SetRHIResource("color"_h, sceneColor);
+		composite->Process(graph, upload, draw, scene);
+		Require(trace->GetDrawCallStats().m_numBatches == 1 && composite->GetDrawCallStats().m_numBatches == 1,
+			"the two mobile AO passes must draw once each");
+		auto pixels = ReadColor(draw, sceneColor);
+		CompleteCommands(upload, draw);
+		auto get = [&](int x, int y)
+		{
+			return glm::unpackHalf4x16(static_cast<const uint64_t*>(pixels->GetPointer())[y * size.x + x]);
+		};
+		float darkest = 1.f;
+		for (int x = 130; x < 147; ++x)
+		{
+			const auto pixel = get(x, 64);
+			const float visibility = pixel.r / surface.r;
+			Require(visibility > .638f && visibility <= 1.001f && pixel.a == surface.a &&
+				std::abs(pixel.g - surface.g * visibility) < .002f && std::abs(pixel.b - surface.b * visibility) < .002f,
+				"contact shading must bound darkening and preserve HDR hue and alpha");
+			darkest = (std::min)(darkest, visibility);
+		}
+		Require(darkest < .97f, "the foreground edge must cast contact shading on the recessed plane");
+		Require(get(35, 64) == surface && get(183, 64) == surface && get(132, 8) == surface &&
+			get(221, 64) == surface && get(size.x - 1, size.y - 1) == surface,
+			"flat surfaces, thin foreground, distance cutoff and sky must not inherit dark edges");
+		std::cout << "Mobile HBAO contact visibility=" << darkest << " flat, thin, far and sky unchanged\n";
+	}
+
+	void TestMobileLens(bool simple)
+	{
+		// Two white lines on black. The lens maps source column 950 to 991
+		// on the centre row, with a field radius of about three texels there.
+		const glm::ivec2 size(1025, 513);
+		TVector<uint32_t> chart(size.x * size.y);
+		std::fill_n(chart.GetData(), chart.Num(), 0xff000000u);
+		for (int y = 0; y < size.y; ++y)
+		{
+			chart[y * size.x + 512] = chart[y * size.x + 950] = 0xffffffffu;
+		}
+		auto& driver = Renderer::GetDriver();
+		auto commands = Renderer::GetDriverCommands();
+		auto graph = TRefPtr<TestGraph>::Make();
+		auto plate = driver->CreateTexture(chart.GetData(), chart.Num() * sizeof(uint32_t), glm::ivec3(size, 1), 1,
+			ETextureType::Texture2D, EFormat::R8G8B8A8_UNORM, ETextureFiltration::Linear, ETextureClamping::Clamp);
+		auto output = driver->CreateRenderTarget(size, 1, EFormat::R32G32B32A32_SFLOAT);
+		RHISceneViewSnapshot scene;
+		scene.m_camera = TUniquePtr<CameraData>::Make();
+		scene.m_submissionContext = RHIRenderSubmissionContextPtr::Make();
+		scene.m_frameBindings = driver->CreateShaderBindings();
+		scene.m_rhiLightsData = driver->CreateShaderBindings();
+		auto frame = driver->AddBufferToShaderBindings(scene.m_frameBindings, "frameData"_h,
+			sizeof(UboFrameData), 0, EShaderBindingType::UniformBuffer);
+		auto lens = TRefPtr<PostProcessNode>::Make();
+		lens->SetString("shader"_h, "Shaders/MobileFilm.shader");
+		if (simple)
+		{
+			lens->SetString("defines"_h, "SIMPLE_LENS");
+		}
+		lens->SetString("CameraLens"_h, "true");
+		lens->SetVec4("data.optics"_h, glm::vec4(simple ? 0.f : .0072f, .45f, .929f, .052f));
+		lens->SetVec4("data.sensor"_h, glm::vec4(0, 0, .00065f, .79f));
+		lens->SetRHIResource("color"_h, output);
+		lens->SetRHIResource("colorSampler"_h, plate);
+		for (uint32_t pass = 0; pass < 2; ++pass)
+		{
+			scene.m_submissionContext->BeginSubmission(pass + 1, 0);
+			scene.m_camera->SetLensProjection(pass == 0 ? glm::vec4(.755f, .171f, .082f, .00235f) : glm::vec4(1, 0, 0, 0));
+			auto upload = driver->CreateCommandList(false, ECommandListQueue::Graphics);
+			auto draw = driver->CreateCommandList(false, ECommandListQueue::Graphics);
+			commands->BeginCommandList(upload, true);
+			commands->BeginCommandList(draw, true);
+			commands->MemoryBarrier(draw, static_cast<EAccessFlags>(EAccessBit::HostWrite_Bit),
+				static_cast<EAccessFlags>(EAccessBit::VertexAttributeRead_Bit) | static_cast<EAccessFlags>(EAccessBit::IndexRead_Bit));
+			UboFrameData data{};
+			data.m_viewportSize = size;
+			commands->UpdateShaderBinding(upload, frame, &data, sizeof(data));
+			lens->Process(graph, upload, draw, scene);
+			Require(lens->GetDrawCallStats().m_numBatches == 1, "the lens must remain a single fullscreen draw");
+			auto pixels = ReadColor(draw, output);
+			CompleteCommands(upload, draw);
+			const auto* row = static_cast<const glm::vec4*>(pixels->GetPointer()) + (size.y / 2) * size.x;
+			Require(row[512].g > .99f && row[511].g < .3f && row[513].g < .3f,
+				"the sight line must remain sharp and centred with either camera");
+			if (pass == 0 && simple)
+			{
+				Require(row[991].g > .55f && row[989].g < .01f && row[993].g < .01f && row[950].g < .01f,
+					"the simple lens must retain distortion without the field blur");
+				Require(row[990].r > row[990].b + .12f && row[992].b > row[992].r + .12f,
+					"the simple lens must retain off-axis colour separation");
+			}
+			else if (pass == 0)
+			{
+				Require(row[991].g > .17f && row[991].g < .26f && row[989].g > .025f && row[993].g > .025f,
+					"off-axis highlights must diffuse beyond the bilinear footprint");
+				Require(row[989].r > row[989].b + .04f && row[993].b > row[993].r + .04f,
+					"opposite sides of a defocused line must retain the lens colour separation");
+			}
+			else
+			{
+				Require(row[950].g > .999f && row[949].g < .001f && row[951].g < .001f && row[991].g < .001f,
+					"switching the same camera back to normal must bypass distortion and diffusion");
+			}
+		}
+	}
+
+	void TestMobileFilm(float meter)
+	{
+		// Odd dimensions exercise reconstruction at nonintegral mip boundaries.
+		const glm::ivec2 size(513, 95);
+		const auto count = size_t(size.x) * size.y;
+		auto& driver = Renderer::GetDriver();
+		auto commands = Renderer::GetDriverCommands();
+		auto graph = TRefPtr<TestGraph>::Make();
+		auto source = driver->CreateBuffer(count * sizeof(uint64_t), EBufferUsageBit::BufferTransferSrc_Bit, HostMemory);
+		auto pixels = static_cast<uint64_t*>(source->GetPointer());
+		for (int y = 0; y < size.y; ++y)
+		{
+			for (int x = 0; x < size.x; ++x)
+			{
+				// Keep one row band dark, with a bright reflection over the other.
+				const float ramp = float(x) / float(size.x - 1);
+				const bool bright = y > 48 && std::abs(x - 359) < 5;
+				const float signal = bright ? 120.f : (y < 48 ? 0.14f : 6.f) * ramp * ramp;
+				pixels[y * size.x + x] = glm::packHalf4x16(glm::vec4(glm::vec3(0.60f, 0.95f, 1.25f) * signal * meter, 1.f));
+			}
+		}
+
+		auto render = [&](bool fused, EFormat format)
+		{
+			RHISceneViewSnapshot scene;
+			scene.m_submissionContext = RHIRenderSubmissionContextPtr::Make();
+			scene.m_submissionContext->BeginSubmission(1, 0);
+			scene.m_frameBindings = driver->CreateShaderBindings();
+			scene.m_rhiLightsData = driver->CreateShaderBindings();
+			auto hdr = driver->CreateRenderTarget(size, 6, EFormat::R16G16B16A16_SFLOAT,
+				ETextureFiltration::Linear, ETextureClamping::Clamp, ETextureUsageBit::ColorAttachment_Bit |
+				ETextureUsageBit::Storage_Bit | ETextureUsageBit::Sampled_Bit | ETextureUsageBit::TextureTransferDst_Bit);
+			auto average = driver->CreateRenderTarget(glm::ivec2(1), 1, EFormat::R32_SFLOAT);
+			auto irradiance = driver->CreateCubemap(glm::ivec2(1), 1, EFormat::R32G32B32A32_SFLOAT);
+			auto dirt = driver->CreateRenderTarget(glm::ivec2(1), 1, EFormat::R32_SFLOAT);
+			auto plate = driver->CreateRenderTarget(size, 1, format);
+			auto output = driver->CreateRenderTarget(size, 1, EFormat::B8G8R8A8_SRGB);
+			auto upload = driver->CreateCommandList(false, ECommandListQueue::Graphics);
+			auto draw = driver->CreateCommandList(false, ECommandListQueue::Graphics);
+			commands->BeginCommandList(upload, true);
+			commands->BeginCommandList(draw, true);
+			commands->MemoryBarrier(draw, static_cast<EAccessFlags>(EAccessBit::HostWrite_Bit),
+				static_cast<EAccessFlags>(EAccessBit::VertexAttributeRead_Bit) | static_cast<EAccessFlags>(EAccessBit::IndexRead_Bit) |
+				static_cast<EAccessFlags>(EAccessBit::TransferRead_Bit));
+			commands->ImageMemoryBarrier(draw, hdr, EImageLayout::TransferDstOptimal);
+			commands->CopyBufferToImage(draw, source, hdr);
+			ClearColor(draw, average, glm::vec4(meter));
+			ClearColor(draw, irradiance, glm::vec4(.8f, 1, 1.05f, 1));
+			ClearColor(draw, dirt, glm::vec4(.0001f));
+			commands->ImageMemoryBarrier(draw, irradiance, EImageLayout::ShaderReadOnlyOptimal);
+			commands->ImageMemoryBarrier(draw, dirt, EImageLayout::ShaderReadOnlyOptimal);
+			graph->SetSampler("g_lensDirtSampler"_h, dirt);
+			driver->AddSamplerToShaderBindings(scene.m_rhiLightsData, "g_irradianceCubemap"_h, irradiance, 3);
+			UboFrameData data{};
+			data.m_viewportSize = size;
+			data.m_currentTime = 3.f;
+			auto frame = driver->AddBufferToShaderBindings(scene.m_frameBindings, "frameData"_h, sizeof(data), 0, EShaderBindingType::UniformBuffer);
+			commands->UpdateShaderBinding(upload, frame, &data, sizeof(data));
+
+			auto bloom = TRefPtr<BloomNode>::Make();
+			bloom->SetString("Composite"_h, fused ? "false" : "true");
+			bloom->SetVec4("threshold"_h, glm::vec4(3));
+			bloom->SetVec4("knee"_h, glm::vec4(.2f));
+			bloom->SetVec4("scatter"_h, glm::vec4(.35f));
+			bloom->SetVec4("bloomIntensity"_h, glm::vec4(.27f));
+			bloom->SetVec4("dirtIntensity"_h, glm::vec4(0));
+			bloom->SetRHIResource("bloom"_h, hdr);
+			bloom->SetRHIResource("averageLuminanceSampler"_h, average);
+			bloom->Process(graph, upload, draw, scene);
+
+			auto tone = TRefPtr<PostProcessNode>::Make();
+			tone->SetString("shader"_h, "Shaders/Tonemapping.shader");
+			tone->SetString("defines"_h, fused ? "FILM PHOTOGRAPHIC FILM_LENS_DIRT COMPOSITE_BLOOM" : "FILM PHOTOGRAPHIC FILM_LENS_DIRT");
+			tone->SetVec4("data.exposureCompensation"_h, glm::vec4(1.82f));
+			tone->SetVec4("data.whitePoint"_h, glm::vec4(2.84f, 2.84f, 2.84f, .84f));
+			tone->SetVec4("data.filmGrade"_h, glm::vec4(.32f, .88f, .055f, .01f));
+			tone->SetVec4("data.filmLensDirt"_h, glm::vec4(4));
+			tone->SetVec4("data.filmGrain"_h, glm::vec4(0));
+			tone->SetVec4("data.localExposure"_h, glm::vec4(.275f, .26f, .8f, .33f));
+			tone->SetVec4("data.farLens"_h, glm::vec4(48, 270, 0, .22f));
+			if (fused)
+			{
+				tone->SetVec4("data.bloomIntensity"_h, glm::vec4(.27f));
+			}
+			tone->SetRHIResource("color"_h, plate);
+			tone->SetRHIResource("colorSampler"_h, hdr);
+			tone->SetRHIResource("averageLuminanceSampler"_h, average);
+			tone->SetRHIResource("depthSampler"_h, average);
+			tone->SetRHIResource("lensDirtSampler"_h, dirt);
+			tone->Process(graph, upload, draw, scene);
+			auto lens = TRefPtr<PostProcessNode>::Make();
+			lens->SetString("shader"_h, "Shaders/MobileFilm.shader");
+			lens->SetVec4("data.projection"_h, glm::vec4(.755f, .171f, .082f, .00235f));
+			lens->SetVec4("data.optics"_h, glm::vec4(.0072f, .45f, .929f, .052f));
+			lens->SetVec4("data.sensor"_h, glm::vec4(.016f, .004f, .00065f, .79f));
+			lens->SetRHIResource("color"_h, output);
+			lens->SetRHIResource("colorSampler"_h, plate);
+			lens->Process(graph, upload, draw, scene);
+			Require(tone->GetDrawCallStats().m_numBatches == 1 && lens->GetDrawCallStats().m_numBatches == 1,
+				"both production film stages must record");
+			auto result = ReadColor(draw, output);
+			CompleteCommands(upload, draw);
+			return result;
+		};
+
+		const auto baseline = render(false, EFormat::R16G16B16A16_SFLOAT);
+		const auto mobile = render(true, EFormat::A2B10G10R10_UNORM_PACK32);
+		const auto* reference = static_cast<const uint8_t*>(baseline->GetPointer());
+		const auto* actual = static_cast<const uint8_t*>(mobile->GetPointer());
+		int maximum = 0, peak = 0;
+		uint64_t total = 0, darkTotal = 0, darkSamples = 0;
+		for (size_t i = 0; i < count * 4; ++i)
+		{
+			if (i % 4 == 3)
+			{
+				Require(actual[i] == 255 && reference[i] == 255, "both film outputs must be opaque");
+				continue;
+			}
+			const int delta = std::abs(int(actual[i]) - int(reference[i]));
+			maximum = (std::max)(maximum, delta);
+			peak = (std::max)(peak, int(reference[i]));
+			total += delta;
+			if (reference[i] < 40)
+			{
+				darkTotal += delta;
+				++darkSamples;
+			}
+		}
+		const double mean = double(total) / double(count * 3);
+		const double dark = double(darkTotal) / double((std::max)(uint64_t(1), darkSamples));
+		std::cout << "Mobile film meter " << meter << " maximum=" << maximum << " mean=" << mean << " dark=" << dark
+			<< " peak=" << peak << " dark samples=" << darkSamples << "\n";
+		Require(darkSamples > count / 10 && peak >= 220,
+			"fixture must cover both low light and high dynamic range highlights");
+		Require(maximum <= 3 && mean < .45 && dark < .85,
+			"mobile bloom and lens must remain within display quantization tolerance of the full composite");
+	}
+
 	void TestPostProcessFlights(const std::string& shader, bool sameFlight)
 	{
 		auto& driver = Renderer::GetDriver();
@@ -9415,6 +9719,24 @@ namespace Sailor::Tests
 		TestReflectionProbeRendering();
 		const auto smallShader = WriteShader(workspace, false);
 		const auto largeShader = WriteShader(workspace, true);
+		auto loadFilmStage = [](const char* path, const TVector<std::string>& defines = {})
+		{
+			const auto info = App::GetSubmodule<AssetRegistry>()->GetAssetInfoPtr(path);
+			ShaderSetPtr result;
+			Require(info && App::GetSubmodule<ShaderCompiler>()->LoadShader_Immediate(info->GetFileId(), result, defines) && result->IsReady(),
+				"production film shaders must compile before recording");
+			return result;
+		};
+		const std::array filmShaders{
+			loadFilmStage("Shaders/ComputeBloomDownscale.shader"),
+			loadFilmStage("Shaders/ComputeBloomUpscale.shader"),
+			loadFilmStage("Shaders/Tonemapping.shader", { "FILM", "PHOTOGRAPHIC", "FILM_LENS_DIRT" }),
+			loadFilmStage("Shaders/Tonemapping.shader", { "FILM", "PHOTOGRAPHIC", "FILM_LENS_DIRT", "COMPOSITE_BLOOM" }),
+			loadFilmStage("Shaders/MobileFilm.shader"),
+			loadFilmStage("Shaders/MobileFilm.shader", { "SIMPLE_LENS" }),
+			loadFilmStage("Shaders/HBAO.shader", { "MOBILE_LOW" }),
+			loadFilmStage("Shaders/HBAO.shader", { "UPSAMPLE", "MOBILE_LOW" })
+		};
 		const auto depthReadback = WriteDepthReadbackShader(workspace);
 		const auto cullingIndexReadback = WriteCullingIndexReadbackShader(workspace);
 		ShaderSetPtr compactDepthShader, depthCullingShader;
@@ -9744,6 +10066,11 @@ namespace Sailor::Tests
 						for (bool colorSurface : { false, true })
 							for (bool motionSurface : { false, true }) TestSceneMrt(mrtShader, colorSurface, motionSurface, late);
 					TestImportedBindings(graphId);
+					TestMobileContactShading();
+					TestMobileLens(false);
+					TestMobileLens(true);
+					TestMobileFilm(.037f);
+					TestMobileFilm(8.25f);
 					TestPostProcessFlights(smallShader, false);
 					TestPostProcessFlights(smallShader, true);
 					if (VulkanApi::GetInstance()->GetMainDevice()->GetCurrentMsaaSamples() != VK_SAMPLE_COUNT_1_BIT)

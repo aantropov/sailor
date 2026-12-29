@@ -40,7 +40,11 @@ void FrameGraphImporter::OnUpdateAssetInfo(AssetInfoPtr assetInfo, bool bWasExpi
 
 const char* FrameGraphImporter::GetRendererAssetPath()
 {
+#if defined(SAILOR_IOS)
+	return "Mobile.renderer";
+#else
 	return App::HasEditor() ? "EditorCamera.renderer" : "DefaultRenderer.renderer";
+#endif
 }
 
 bool FrameGraphImporter::GetEnvironmentMap(std::string& outPath, std::string& outDiagnostic)
@@ -89,7 +93,8 @@ bool FrameGraphImporter::GetEnvironmentMap(std::string& outPath, std::string& ou
 	return true;
 }
 
-FrameGraphAssetPtr FrameGraphImporter::LoadFrameGraphAsset(FileId uid, const Settings::GraphicsExtent* outputExtent, float resolutionFactor)
+FrameGraphAssetPtr FrameGraphImporter::LoadFrameGraphAsset(FileId uid, const Settings::GraphicsExtent* outputExtent,
+	float resolutionFactor, std::optional<Settings::EGraphicsQuality> quality)
 {
 	SAILOR_PROFILE_FUNCTION();
 
@@ -112,7 +117,8 @@ FrameGraphAssetPtr FrameGraphImporter::LoadFrameGraphAsset(FileId uid, const Set
 			auto frameGraphAsset = FrameGraphAssetPtr::Make();
 			if (outputExtent)
 			{
-				frameGraphAsset->Deserialize(YAML::Load(text), *outputExtent, resolutionFactor);
+				frameGraphAsset->Deserialize(YAML::Load(text), *outputExtent, resolutionFactor,
+					quality.value_or(App::GetActiveGraphicsQuality()));
 			}
 			else
 			{
@@ -230,7 +236,7 @@ bool FrameGraphImporter::Instantiate(FileId uid, FrameGraphPtr& outFrameGraph)
 
 bool FrameGraphImporter::Instantiate(FileId uid, FrameGraphPtr& outFrameGraph, const Settings::GraphicsExtent& outputExtent, Settings::EGraphicsQuality quality, const Settings::GraphicsQualityProfile& profile)
 {
-	if (auto pFrameGraphAsset = LoadFrameGraphAsset(uid, &outputExtent, profile.GetResolutionFactor(outputExtent)))
+	if (auto pFrameGraphAsset = LoadFrameGraphAsset(uid, &outputExtent, profile.GetResolutionFactor(outputExtent), quality))
 	{
 		if (FrameGraphPtr pFrameGraph = BuildFrameGraph(uid, pFrameGraphAsset, quality, profile))
 		{

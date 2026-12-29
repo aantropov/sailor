@@ -577,7 +577,11 @@ FrameGraphPtr Renderer::ResolveCameraGraph(WorldPtr world, const CameraData& cam
 
 	if (configUid == FileId::Invalid)
 	{
+#if defined(SAILOR_IOS)
+		const char* path = FrameGraphImporter::GetRendererAssetPath();
+#else
 		const char* path = camera.GetEditorRole() ? "EditorCamera.renderer" : "DefaultRenderer.renderer";
+#endif
 		auto registry = App::GetSubmodule<AssetRegistry>();
 		if (!registry)
 		{

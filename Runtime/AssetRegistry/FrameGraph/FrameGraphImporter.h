@@ -4,6 +4,7 @@
 #include "Settings/GraphicsSettings.h"
 #include "RHI/Types.h"
 #include <string>
+#include <optional>
 #include "Containers/Vector.h"
 #include "AssetRegistry/AssetFactory.h"
 #include "Core/Submodule.h"
@@ -46,7 +47,8 @@ namespace Sailor
 		SAILOR_API virtual void OnImportAsset(AssetInfoPtr assetInfo) override;
 		SAILOR_API virtual void OnUpdateAssetInfo(AssetInfoPtr assetInfo, bool bWasExpired) override;
 
-		SAILOR_API FrameGraphAssetPtr LoadFrameGraphAsset(FileId uid, const Settings::GraphicsExtent* outputExtent = nullptr, float resolutionFactor = 1.0f);
+		SAILOR_API FrameGraphAssetPtr LoadFrameGraphAsset(FileId uid, const Settings::GraphicsExtent* outputExtent = nullptr,
+			float resolutionFactor = 1.0f, std::optional<Settings::EGraphicsQuality> quality = {});
 		SAILOR_API bool LoadAsset(FileId uid, ObjectPtr& out, bool bImmediate = true) override;
 		SAILOR_API bool LoadFrameGraph(FileId uid, FrameGraphPtr& outFrameGraph);
 		SAILOR_API bool Instantiate(FileId uid, FrameGraphPtr& outFrameGraph);

@@ -64,15 +64,26 @@ void BuildForwardVertexFrame(
   vec3 sourceBitangent,
   out vec3 worldPosition,
   out vec3 normal,
-  out mat3 tangentBasis)
+  out FORWARD_TANGENT_FRAME tangentBasis)
 {
   vec4 vertexPosition = modelMatrix * vec4(position, 1.0);
   worldPosition = vertexPosition.xyz / vertexPosition.w;
   gl_Position = frame.projection * (frame.view * vertexPosition);
 
   mat3 linearMatrix = mat3(modelMatrix);
+#ifdef PACKED_FORWARD_TANGENTS
+  // Normalizing cancels the magnitude of the inverse determinant. Its sign
+  // still matters for reflected instances and nonuniform scales.
+  const mat3 cofactor = mat3(
+    cross(linearMatrix[1], linearMatrix[2]),
+    cross(linearMatrix[2], linearMatrix[0]),
+    cross(linearMatrix[0], linearMatrix[1]));
+  const float orientation = dot(linearMatrix[0], cofactor[0]) < 0.0 ? -1.0 : 1.0;
+  normal = normalize(cofactor * sourceNormal) * orientation;
+#else
   mat3 normalMatrix = transpose(inverse(linearMatrix));
   normal = normalize(normalMatrix * sourceNormal);
+#endif
 
   vec3 tangent = linearMatrix * sourceTangent;
   tangent -= normal * dot(normal, tangent);
@@ -93,8 +104,12 @@ void BuildForwardVertexFrame(
   float handedness = dot(cross(normal, tangent), transformedBitangent) < 0.0
     ? -1.0
     : 1.0;
+#ifdef PACKED_FORWARD_TANGENTS
+  tangentBasis = vec4(tangent, handedness);
+#else
   vec3 bitangent = normalize(cross(normal, tangent)) * handedness;
   tangentBasis = mat3(tangent, bitangent, normal);
+#endif
 }
 
 #endif
@@ -600,6 +615,9 @@ vec3 SampleForwardEnvironment(
   vec3 distant = textureLod(distantMap, direction,
     CalculateSpecularEnvironmentLod(textureQueryLevels(distantMap), roughness)).rgb;
   distant *= CalculateSpecularOcclusion(min(ambientOcclusion, environmentVisibility), cosLo, roughness);
+#ifdef SAILOR_ENVIRONMENT_ONLY
+  return distant;
+#else
   uint probeIndex = reflectionProbeIndex;
   #if defined(POSITIONAL_REFLECTION_FALLBACK) || defined(SAILOR_WEBGPU)
   probeIndex = FindCoveringForwardReflectionProbe(worldPosition, sheen);
@@ -648,6 +666,7 @@ vec3 SampleForwardEnvironment(
   captured *= CalculateSpecularOcclusion(ambientOcclusion, cosLo, roughness);
   return mix(distant, captured, weight);
   #endif
+#endif
 }
 
 vec3 SampleForwardEnvironment(

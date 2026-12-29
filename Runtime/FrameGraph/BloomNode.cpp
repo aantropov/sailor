@@ -63,6 +63,7 @@ void BloomNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr tran
 	commands->BeginDebugRegion(commandList, GetName(), DebugContext::Color_CmdCompute);
 
 	const size_t numMipBindings = bloomRenderTarget->GetMipLevels() - 1;
+	const uint32_t lastSourceMip = IsOptionEnabled("Composite"_h) ? 1u : 2u;
 
 	if (m_computeUpscaleBindings.Num() == 0)
 	{
@@ -74,7 +75,7 @@ void BloomNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr tran
 			Storage_Bit | TextureTransferDst_Bit);
 #endif
 
-		for (uint32_t i = (uint32_t)bloomRenderTarget->GetMipLevels() - 1; i >= 1; --i)
+		for (uint32_t i = (uint32_t)bloomRenderTarget->GetMipLevels() - 1; i >= lastSourceMip; --i)
 		{
 			auto readMipLevel = bloomRenderTarget->GetMipLayer(i);
 			auto writeMipLevel = bloomRenderTarget->GetMipLayer(i - 1);
@@ -143,15 +144,18 @@ void BloomNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPtr tran
 	}
 
 	PushConstantsUpscale upscaleParams{};
-	upscaleParams.m_bloomIntensity = GetVec4("bloomIntensity"_h).x;
-	upscaleParams.m_dirtIntensity = GetVec4("dirtIntensity"_h).x;
+	if (lastSourceMip == 1u)
+	{
+		upscaleParams.m_bloomIntensity = GetVec4("bloomIntensity"_h).x;
+		upscaleParams.m_dirtIntensity = GetVec4("dirtIntensity"_h).x;
+	}
 	upscaleParams.m_scatter = (std::clamp)(
 		GetVec4("scatter"_h).x,
 		0.0f,
 		1.0f);
 
 	// Bloom Upscale
-	for (uint32_t i = (uint32_t)bloomRenderTarget->GetMipLevels() - 1; i >= 1; --i)
+	for (uint32_t i = (uint32_t)bloomRenderTarget->GetMipLevels() - 1; i >= lastSourceMip; --i)
 	{
 		auto readMipLevel = bloomRenderTarget->GetMipLayer(i);
 		auto writeMipLevel = bloomRenderTarget->GetMipLayer(i - 1);

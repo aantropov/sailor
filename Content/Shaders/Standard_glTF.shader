@@ -32,6 +32,7 @@ defaultUniformsFloat:
 
 glslCommon: |
   #version 460
+  #define SAILOR_MOBILE_TANGENTS
   #define SSLR_CONTINUOUS_DEPTH
   #extension GL_ARB_separate_shader_objects : enable
   #extension GL_EXT_nonuniform_qualifier : require
@@ -57,7 +58,7 @@ glslVertex: |
     vec3 worldPosition;
     vec3 normal;
     vec4 color;
-    mat3 tangentBasis;
+    FORWARD_TANGENT_FRAME tangentBasis;
   #ifdef TRANSMISSION
     flat vec3 modelScale;
   #endif
@@ -145,7 +146,7 @@ glslFragment: |
     vec3 worldPosition;
     vec3 normal;
     vec4 color;
-    mat3 tangentBasis;
+    FORWARD_TANGENT_FRAME tangentBasis;
   #ifdef TRANSMISSION
     flat vec3 modelScale;
   #endif
