@@ -1,4 +1,7 @@
 #include "RenderSceneNode.h"
+#if defined(SAILOR_IOS)
+#include "Platform/iOS/PlayerProfile.h"
+#endif
 #include "RHI/RenderQueue.h"
 #include "RHI/PackedDrawCommands.hpp"
 #include "RHI/MaterialPreparationCache.h"
@@ -555,7 +558,11 @@ Tasks::TaskPtr<void, void> RenderSceneNode::Prepare(RHI::RHIFrameGraphPtr frameG
 			auto& orderedDrawItems = submissionResources->m_orderedDrawItems;
 
 			const bool bUsesPagedArenas = bVirtualizeInstancePayloads && !bBackToFront;
-			const uint32_t cacheOptions = (bUsesPagedArenas ? 1u : 0u) | (bBackToFront ? 2u : 0u);
+			std::string_view cullSetting;
+			const bool bCullSubmeshes = !bBackToFront && sceneViewSnapshot.m_camera &&
+				TryGetString("CullSubmeshes"_h, cullSetting) && cullSetting == "true";
+			const uint32_t cacheOptions = (bUsesPagedArenas ? 1u : 0u) | (bBackToFront ? 2u : 0u) |
+				(bCullSubmeshes ? 4u : 0u);
 			auto* textureImporter = App::GetSubmodule<TextureImporter>();
 			const auto textures = textureImporter ? textureImporter->GetTextureSamplersBindingSet() : RHIShaderBindingSetPtr{};
 			const uint64_t textureRevision = textures ? textures->GetDescriptorRevision() : 0ull;
@@ -576,7 +583,7 @@ Tasks::TaskPtr<void, void> RenderSceneNode::Prepare(RHI::RHIFrameGraphPtr frameG
 			Details::EvictTextureBindingCache(m_textureBindingCache, sceneViewSnapshot.m_frame);
 			m_pagedArenaCache.Evict(sceneViewSnapshot.m_frame);
 			BuildVisiblePacket(sceneViewSnapshot, *submissionResources, preparedMaterials, QueueTagHash,
-				bUsesPagedArenas, bBackToFront);
+				bUsesPagedArenas, bBackToFront, bCullSubmeshes);
 			syncSharedResources.Unlock();
 
 			if (bBackToFront)
@@ -785,15 +792,27 @@ void RenderSceneNode::BuildStableArenas(const RHISceneViewSnapshot& sceneView,
 
 void RenderSceneNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 	SubmissionResources& resources, RHIMaterialPreparationCache& preparedMaterials, size_t queueTagHash,
-	bool bUsesPagedArenas, bool bBackToFront)
+	bool bUsesPagedArenas, bool bBackToFront, bool bCullSubmeshes)
 {
 	auto& packet = resources.m_packet;
 	auto& orderedDrawItems = resources.m_orderedDrawItems;
 	SAILOR_PROFILE_SCOPE("Build visible main packet");
 
+	// Cull rigid parts of large visible proxies without changing the persistent arena.
+	Math::Frustum frustum;
+	if (bCullSubmeshes)
+	{
+		// Leave a small guard band for temporal jitter, including off-axis views.
+		glm::mat4 guardBand(1.0f);
+		guardBand[0][0] = guardBand[1][1] = 0.995f;
+		frustum.ExtractFrustumPlanes(guardBand * sceneView.m_camera->GetProjectionMatrix() *
+			sceneView.m_camera->GetViewMatrix());
+	}
 	for (const auto& proxy : sceneView.m_proxies)
 	{
 		const auto* source = proxy.GetSource();
+		const bool bCullRigid = bCullSubmeshes &&
+			proxy.GetSkeletonOffset() == (std::numeric_limits<uint32_t>::max)();
 		const EMobilityType payloadMobility = bBackToFront ?
 			EMobilityType::Dynamic : proxy.GetMobility();
 		const bool bArenaView = bUsesPagedArenas &&
@@ -817,6 +836,16 @@ void RenderSceneNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 			if (mesh && mesh->m_indexCount == 0u)
 			{
 				continue;
+			}
+			const bool bCullPart = bCullRigid && !material->GetRenderState().IsRequiredCustomDepthShader();
+			if (bCullPart && mesh && source->m_meshes.Num() > 1u && mesh->m_bounds.IsValid())
+			{
+				auto bounds = mesh->m_bounds;
+				bounds.Apply(proxy.ResolveMeshWorldMatrix(i));
+				if (!frustum.OverlapsAABB(bounds))
+				{
+					continue;
+				}
 			}
 			RHIBatch batch;
 			if (!TryPrepareBatch(material, mesh, preparedMaterials, batch))
@@ -847,7 +876,8 @@ void RenderSceneNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 						proxy.m_record->m_producerKey,
 						proxy.m_resource),
 					stableKey,
-					payloadMobility);
+					payloadMobility,
+					bCullPart ? &frustum : nullptr);
 				continue;
 			}
 
@@ -918,6 +948,7 @@ void RenderSceneNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 					continue;
 				}
 
+				const bool bCullPart = bCullRigid && !material->GetRenderState().IsRequiredCustomDepthShader();
 				for (size_t instanceIndex = 0u;
 					instanceIndex < group.m_instanceTransforms.Num(); ++instanceIndex)
 				{
@@ -941,6 +972,15 @@ void RenderSceneNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 						resources.m_bPacketComplete = false;
 						continue;
 					}
+					if (bCullPart && mesh->m_bounds.IsValid())
+					{
+						auto bounds = mesh->m_bounds;
+						bounds.Apply(proxy.ResolveInstancedMeshWorldMatrix(group, instanceIndex, meshIndex));
+						if (!frustum.OverlapsAABB(bounds))
+						{
+							continue;
+						}
+					}
 					const uint64_t stableKey = BuildPackedDrawStableKey(
 						proxy.m_handle,
 						proxy.m_record->m_producerKey,
@@ -959,7 +999,8 @@ void RenderSceneNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView,
 								proxy.m_record->m_producerKey,
 								proxy.m_resource),
 							stableKey,
-							payloadMobility);
+							payloadMobility,
+							bCullPart ? &frustum : nullptr);
 						continue;
 					}
 
@@ -1358,6 +1399,13 @@ void RenderSceneNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 
 	if (bRenderPassStarted)
 	{
+#if defined(SAILOR_IOS)
+		if (IOS::PlayerProfile::Enabled() && m_drawCallStats.m_numInstances &&
+			HashString(GetString("Tag"_h)) == RenderQueue::OpaqueAndMasked)
+		{
+			IOS::PlayerProfile::opaque.Record(resources->m_packet);
+		}
+#endif
 		commands->EndRenderPass(commandList);
 	}
 	commands->EndDebugRegion(commandList);

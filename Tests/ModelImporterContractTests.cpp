@@ -17,6 +17,7 @@
 #include "Raytracing/PathTracer.h"
 #include "Components/MeshRendererComponent.h"
 #include "RHI/Buffer.h"
+#include "RHI/ModelVertex.h"
 #include "Tasks/Tasks.h"
 #include "Workspace/WorkspaceContext.h"
 
@@ -357,6 +358,30 @@ namespace
 		modelWithNullMesh.Flush();
 		Require(!modelWithNullMesh.IsReady(),
 			"a model with a null mesh must remain unavailable");
+	}
+
+	void TestMobileModelVertex()
+	{
+		auto vertex = MakeVertex(glm::vec3(509.125f, 1.43f, -117.875f));
+		vertex.m_texcoord = glm::vec2(-3.25f, 55.0078125f);
+		vertex.m_normal = glm::vec3(-3.0f, 4.0f, 0.0f);
+		vertex.m_tangent = glm::vec3(0.0f);
+		vertex.m_bitangent = glm::vec3(0.0f, 0.0f, -1.0f);
+		vertex.m_color = glm::vec4(0.5f, 0.875f, 2.0f, 0.25f);
+		vertex.m_boneIds = glm::ivec4(0, 12, 261, 65535);
+		vertex.m_boneWeights = glm::vec4(.1f, .15f, .25f, .5f);
+		const RHI::MobileModelVertex packed(vertex);
+		Require(sizeof(packed) < sizeof(vertex) && packed.m_position == vertex.m_position &&
+			packed.m_texcoord == vertex.m_texcoord, "mobile vertices must retain position and UV precision");
+		const glm::vec3 normal(glm::unpackSnorm4x8(packed.m_normal));
+		Require(glm::dot(glm::normalize(normal), glm::normalize(vertex.m_normal)) > .9999f &&
+			packed.m_tangent == 0 && glm::vec3(glm::unpackSnorm4x8(packed.m_bitangent)) == vertex.m_bitangent,
+			"the mobile tangent frame must preserve scaled, mirrored and absent axes");
+		const glm::vec4 color(glm::unpackHalf2x16(packed.m_color.x), glm::unpackHalf2x16(packed.m_color.y));
+		const glm::vec4 weights(glm::unpackUnorm2x16(packed.m_boneWeights.x), glm::unpackUnorm2x16(packed.m_boneWeights.y));
+		Require(color == vertex.m_color && glm::ivec4(packed.m_boneIds) == vertex.m_boneIds &&
+			glm::length(weights - vertex.m_boneWeights) < 2.e-5f,
+			"packed vertices must preserve HDR colors, glTF joint indices and skinning weights");
 	}
 
 	void TestMeshContextRejectsEmptyGpuUploads()
@@ -3039,6 +3064,7 @@ int main()
 		{ "FailedModelImportCanBeRetried", TestFailedModelImportCanBeRetried },
 		{ "PendingModelImportsShareTheirAttempt", TestPendingModelImportsShareTheirAttempt },
 		{ "CachedModelDoesNotWaitForGpuUploads", TestCachedModelDoesNotWaitForGpuUploads },
+		{ "MobileModelVertex", TestMobileModelVertex },
 		{ "MeshContextRejectsEmptyGpuUploads", TestMeshContextRejectsEmptyGpuUploads },
 		{ "AuthoredMeshLods", TestAuthoredMeshLods },
 		{ "ModelLodMetadataDefaultsAndRoundTrip", TestModelLodMetadataDefaultsAndRoundTrip },

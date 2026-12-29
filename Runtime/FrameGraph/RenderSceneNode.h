@@ -129,7 +129,7 @@ namespace Sailor::Framegraph
 			RHI::RHIMaterialPreparationCache& preparedMaterials, size_t queueTagHash);
 		void BuildVisiblePacket(const RHI::RHISceneViewSnapshot& sceneView, SubmissionResources& resources,
 			RHI::RHIMaterialPreparationCache& preparedMaterials, size_t queueTagHash,
-			bool bUsesPagedArenas, bool bBackToFront);
+			bool bUsesPagedArenas, bool bBackToFront, bool bCullSubmeshes);
 
 		// Shared by concurrent Worker preparation tasks; Process belongs to Render.
 		SpinLock m_syncSharedResources;

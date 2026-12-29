@@ -6,6 +6,10 @@
 #include "CommandList.h"
 #include "GraphicsDriver.h"
 #include "VertexDescription.h"
+#if defined(SAILOR_IOS)
+#include "RHI/ModelVertex.h"
+#include "Platform/iOS/PlayerProfile.h"
+#endif
 #include "Engine/EngineLoop.h"
 #include "Engine/GameObject.h"
 #if defined(SAILOR_BUILD_WITH_VULKAN)
@@ -207,6 +211,15 @@ Renderer::Renderer(Platform::Window* pViewport, RHI::EMsaaSamples msaaSamples, b
 	vertexSkinned->AddAttribute(RHI::RHIVertexDescription::DefaultBitangentBinding, 0, RHI::EFormat::R32G32B32_SFLOAT, (uint32_t)Sailor::OffsetOf(&RHI::VertexP3N3T3B3UV2C4I4W4::m_bitangent));
 	vertexSkinned->AddAttribute(RHI::RHIVertexDescription::DefaultBoneIdsBinding, 0, RHI::EFormat::R32G32B32A32_UINT, (uint32_t)Sailor::OffsetOf(&RHI::VertexP3N3T3B3UV2C4I4W4::m_boneIds));
 	vertexSkinned->AddAttribute(RHI::RHIVertexDescription::DefaultBoneWeightsBinding, 0, RHI::EFormat::R32G32B32A32_SFLOAT, (uint32_t)Sailor::OffsetOf(&RHI::VertexP3N3T3B3UV2C4I4W4::m_boneWeights));
+
+#if defined(SAILOR_IOS)
+	auto& mobile = m_driverInstance->GetOrAddVertexDescription<RHI::MobileModelVertex>();
+	mobile->SetVertexStride(sizeof(RHI::MobileModelVertex));
+	for (const auto& attribute : RHI::MobileModelVertex::Attributes())
+	{
+		mobile->AddAttribute(attribute.m_location, attribute.m_binding, attribute.m_format, attribute.m_offset);
+	}
+#endif
 }
 
 Renderer::~Renderer()
@@ -287,13 +300,25 @@ void Renderer::UpdateMemoryStats()
 #endif
 }
 
+static bool WantsGpuTimings()
+{
+#if defined(SAILOR_IOS)
+	// Collect queries without drawing the editor statistics on top of the game.
+	if (IOS::PlayerProfile::Enabled())
+	{
+		return true;
+	}
+#endif
+	return App::GetRenderStatsMode() == Settings::ERenderStatsMode::RenderStatsAndQueries;
+}
+
 GpuTimingSnapshot Renderer::GetGpuTimings() const
 {
 	m_gpuTimingsLock.Lock();
 	GpuTimingSnapshot timings = m_gpuTimings;
 	m_gpuTimingsLock.Unlock();
 	if (m_bFrameGraphOutdated || timings.m_generation != m_gpuTimingGeneration.load(std::memory_order_acquire) ||
-		App::GetRenderStatsMode() != Settings::ERenderStatsMode::RenderStatsAndQueries)
+		!WantsGpuTimings())
 	{
 		timings.m_bValid = false;
 		timings.m_timings.Clear();
@@ -1249,9 +1274,7 @@ void Renderer::RecordAndSubmitFrame(FrameSubmission& submission, const Sailor::F
 	auto& rhiSceneView = submission.m_sceneView;
 	SAILOR_PROFILE_SCOPE("Render Frame");
 	auto& frameSubmission = submission.m_result;
-	const bool bGpuQueriesEnabled = App::GetRenderStatsMode() ==
-		Settings::ERenderStatsMode::RenderStatsAndQueries &&
-		m_driverInstance->SupportsGpuFrameTimeQueries();
+	const bool bGpuQueriesEnabled = WantsGpuTimings() && m_driverInstance->SupportsGpuFrameTimeQueries();
 	if (m_timings.GetGpuTimings().m_generation != m_gpuTimingGeneration.load(std::memory_order_acquire) ||
 		m_profiledFrameGraphGeneration != submission.m_frameGraphResourceGeneration ||
 		m_bGpuQueriesEnabled != bGpuQueriesEnabled)

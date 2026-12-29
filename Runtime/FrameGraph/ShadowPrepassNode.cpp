@@ -1,4 +1,7 @@
 #include "ShadowPrepassNode.h"
+#if defined(SAILOR_IOS)
+#include "Platform/iOS/PlayerProfile.h"
+#endif
 #include "RHI/RenderQueue.h"
 #include "Core/StringHash.h"
 #include "RHI/PackedDrawCommands.hpp"
@@ -630,7 +633,7 @@ void ShadowPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView
 			{
 				if (!viewResources.m_packet.AddArenaView(std::move(batch), mesh,
 						BuildPackedDrawRangeKey(proxy.m_handle, proxy.GetProducerKey(), proxy.m_resource),
-						stableKey, payloadMobility))
+						stableKey, payloadMobility, !bSkinned && !shadowMesh.m_customDepthShader ? &lightFrustum : nullptr))
 				{
 					payloadComplete[payloadIndex] = false;
 				}
@@ -770,7 +773,7 @@ void ShadowPrepassNode::BuildVisiblePacket(const RHISceneViewSnapshot& sceneView
 						if (!viewResources.m_packet.AddArenaView(std::move(batch), mesh,
 								BuildPackedDrawRangeKey(
 									proxy.m_handle, proxy.GetProducerKey(), proxy.m_resource),
-								stableKey, payloadMobility))
+								stableKey, payloadMobility, !bSkinned && !customDepthShader ? &lightFrustum : nullptr))
 						{
 							payloadComplete[payloadIndex] = false;
 						}
@@ -1154,6 +1157,16 @@ void ShadowPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandList
 					}
 					m_drawCallStats += stats;
 					const bool bComplete = stats.m_numInstances == viewResources.m_packet.GetNumDrawInstances();
+#if defined(SAILOR_IOS)
+					if (IOS::PlayerProfile::Enabled() && bComplete)
+					{
+						namespace Profile = IOS::PlayerProfile;
+						const auto& pass = sceneView.m_shadowMapsToUpdate[packetIndex];
+						auto& layer = pass.m_shadowBaseColor ? Profile::shadowOverlay :
+							(pass.m_bAppendCasters ? Profile::shadowAppend : Profile::shadowBase);
+						layer.Record(viewResources.m_packet);
+					}
+#endif
 					if (!bComplete && token)
 					{
 						token->Complete(false);

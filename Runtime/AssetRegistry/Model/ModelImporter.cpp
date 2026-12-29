@@ -8,6 +8,7 @@
 #include "ModelAssetInfo.h"
 #include "Memory/ObjectAllocator.hpp"
 #include "RHI/Renderer.h"
+#include "RHI/ModelVertex.h"
 #include "RHI/VertexDescription.h"
 #include "YamlExceptionBoundary.h"
 
@@ -249,6 +250,53 @@ Tasks::TaskPtr<ModelPtr> ModelImporter::CreateModelTask(ModelPtr pModel, ModelAs
 	struct Data
 	{
 		TVector<MeshContext> m_parsedMeshes;
+#if defined(SAILOR_IOS)
+		struct MobileUpload
+		{
+			TVector<RHI::MobileModelVertex> m_vertices;
+			TVector<uint32_t> m_lodOffsets;
+			TVector<Math::AABB> m_indexBounds;
+
+			explicit MobileUpload(MeshContext& mesh)
+			{
+				if (!mesh.HasGeometry())
+				{
+					return;
+				}
+				// Dense, street-sized rigid pieces can cross several city blocks.
+				const glm::vec3 extents = mesh.bounds.GetExtents();
+				if (mesh.lods.IsEmpty() && glm::any(glm::greaterThanEqual(extents, glm::vec3(6.0f))))
+				{
+					m_indexBounds = RHI::RHIMesh::BuildIndexBounds(mesh.outVertices, mesh.outIndices);
+				}
+				size_t count = mesh.outVertices.Num();
+				for (const auto& lod : mesh.lods)
+				{
+					count += lod.m_vertices.Num();
+				}
+				m_vertices.Reserve(count);
+				m_lodOffsets.Reserve(mesh.lods.Num());
+				auto append = [this](auto& vertices)
+				{
+					for (const auto& vertex : vertices)
+					{
+						m_vertices.Emplace(vertex);
+					}
+					vertices.Clear();
+				};
+				append(mesh.outVertices);
+				for (auto& lod : mesh.lods)
+				{
+					m_lodOffsets.Add(static_cast<uint32_t>(m_vertices.Num()));
+					if (!lod.m_bHidden && !lod.m_indices.IsEmpty())
+					{
+						append(lod.m_vertices);
+					}
+				}
+			}
+		};
+		TVector<MobileUpload> m_uploads;
+#endif
 		bool m_bIsImported = false;
 	};
 
@@ -322,6 +370,14 @@ Tasks::TaskPtr<ModelPtr> ModelImporter::CreateModelTask(ModelPtr pModel, ModelAs
 					pModel->m_pickMeshes.Add(std::move(pick));
 				}
 			}
+#if defined(SAILOR_IOS)
+			// Pack on the importing worker after all full-precision consumers have finished.
+			pData->m_uploads.Reserve(pData->m_parsedMeshes.Num());
+			for (auto& mesh : pData->m_parsedMeshes)
+			{
+				pData->m_uploads.Emplace(mesh);
+			}
+#endif
 			return pData;
 		});
 
@@ -337,7 +393,13 @@ Tasks::TaskPtr<ModelPtr> ModelImporter::CreateModelTask(ModelPtr pModel, ModelAs
 						for (size_t meshIndex = 0; meshIndex < pData->m_parsedMeshes.Num(); ++meshIndex)
 						{
 							auto& mesh = pData->m_parsedMeshes[meshIndex];
-							if (!mesh.HasGeometry())
+#if defined(SAILOR_IOS)
+							auto& upload = pData->m_uploads[meshIndex];
+							auto uploadVertices = std::move(upload.m_vertices);
+#else
+							auto uploadVertices = std::move(mesh.outVertices);
+#endif
+							if (uploadVertices.IsEmpty() || mesh.outIndices.IsEmpty())
 							{
 								continue;
 							}
@@ -345,7 +407,7 @@ Tasks::TaskPtr<ModelPtr> ModelImporter::CreateModelTask(ModelPtr pModel, ModelAs
 							RHI::RHIMeshPtr pMesh = RHI::Renderer::GetDriver()->CreateMesh();
 							pMesh->m_vertexDescription =
 								RHI::Renderer::GetDriver()
-									->GetOrAddVertexDescription<RHI::VertexP3N3T3B3UV2C4I4W4>();
+									->GetOrAddVertexDescription<RHI::ModelUploadVertex>();
 							pMesh->m_bounds = mesh.bounds;
 							if (bTransient && mesh.materialIndex < 0)
 							{
@@ -358,7 +420,9 @@ Tasks::TaskPtr<ModelPtr> ModelImporter::CreateModelTask(ModelPtr pModel, ModelAs
 							}
 							pMesh->m_bakedVolumeScale = mesh.bakedVolumeScale;
 							pMesh->m_indexCount = static_cast<uint32_t>(mesh.outIndices.Num());
-							TVector<RHI::VertexP3N3T3B3UV2C4I4W4> uploadVertices = std::move(mesh.outVertices);
+#if defined(SAILOR_IOS)
+							pMesh->m_indexBounds = std::move(upload.m_indexBounds);
+#endif
 							TVector<uint32_t> uploadIndices = std::move(mesh.outIndices);
 							pMesh->m_firstIndex = 0u;
 							pMesh->m_vertexOffset = 0u;
@@ -385,15 +449,19 @@ Tasks::TaskPtr<ModelPtr> ModelImporter::CreateModelTask(ModelPtr pModel, ModelAs
 								{
 									lodMesh->m_indexCount = static_cast<uint32_t>(lodGeometry.m_indices.Num());
 									lodMesh->m_firstIndex = static_cast<uint32_t>(uploadIndices.Num());
+#if defined(SAILOR_IOS)
+									lodMesh->m_vertexOffset = upload.m_lodOffsets[pMesh->m_lods.Num()];
+#else
 									lodMesh->m_vertexOffset = static_cast<uint32_t>(uploadVertices.Num());
 									uploadVertices.AddRange(lodGeometry.m_vertices);
+#endif
 									uploadIndices.AddRange(lodGeometry.m_indices);
 								}
 								pMesh->m_lods.Add(std::move(lodMesh));
 							}
 							RHI::Renderer::GetDriver()->UpdateMesh(pMesh,
 								uploadVertices.GetData(),
-								sizeof(RHI::VertexP3N3T3B3UV2C4I4W4) * uploadVertices.Num(),
+								sizeof(RHI::ModelUploadVertex) * uploadVertices.Num(),
 								uploadIndices.GetData(),
 								sizeof(uint32_t) * uploadIndices.Num());
 							if (pMesh->HasInitializationFailed())

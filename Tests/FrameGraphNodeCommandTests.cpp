@@ -5856,6 +5856,84 @@ frame:
 			": six frames, two distinct outputs, live/resolved pixels, resize, graph Clear and retained commands passed\n";
 	}
 
+	void TestVisibleIndexRanges()
+	{
+		using Instance = RenderSceneNode::PerInstanceData;
+		constexpr uint32_t block = RHIMesh::IndicesPerBlock;
+		auto& driver = Renderer::GetDriver();
+		auto commands = Renderer::GetDriverCommands();
+		auto mesh = RHIMeshPtr::Make();
+		mesh->m_vertexDescription = driver->GetOrAddVertexDescription<VertexP3N3UV2C4>();
+		TVector<VertexP3N3UV2C4> vertices;
+		vertices.Resize(6u);
+		for (uint32_t i = 0; i < 6u; ++i)
+		{
+			vertices[i].m_position = glm::vec3((i < 3u ? 0.f : 16.f) + (i % 3u) * .2f, i % 2u * .5f, .5f);
+		}
+		TVector<uint32_t> indices;
+		indices.Resize(block * 3u + 3u);
+		for (uint32_t i = 0; i < indices.Num(); ++i)
+		{
+			indices[i] = (i / block == 2u ? 3u : 0u) + i % 3u;
+		}
+		mesh->m_indexCount = static_cast<uint32_t>(indices.Num());
+		mesh->m_firstIndex = 6u;
+		mesh->m_indexBounds = RHIMesh::BuildIndexBounds(vertices, indices);
+		Require(mesh->m_indexBounds.Num() == 4u, "range preparation must include a short final block");
+		mesh->m_vertexBuffer = driver->CreateBuffer(sizeof(VertexP3N3UV2C4) * vertices.Num(),
+			EBufferUsageBit::VertexBuffer_Bit, HostMemory);
+		mesh->m_indexBuffer = driver->CreateBuffer(sizeof(uint32_t) * (indices.Num() + mesh->m_firstIndex),
+			EBufferUsageBit::IndexBuffer_Bit, HostMemory);
+		RHIBatch batch;
+		batch.m_mesh = mesh;
+		TVector<Instance> instances;
+		instances.Resize(3u);
+		instances[0].model = instances[1].model = glm::mat4(1);
+		instances[2].model = glm::translate(glm::mat4(1), glm::vec3(-16.f, 0, 0));
+		const TVector<uint64_t> keys{ 1u, 2u, 3u };
+		TPackedDrawPagedArenaCache<Instance> arena;
+		arena.BeginUpdate(1, 1, 1);
+		Require(arena.ReplaceRange(1, 1, instances, keys), "clustered mesh instance payload must publish");
+		TPackedDrawPacket<Instance> packet;
+		packet.UseSharedArenaPayload(EMobilityType::Static, arena.EndUpdate());
+		const Math::Frustum frustum(glm::mat4(1));
+		for (auto key : keys)
+		{
+			Require(packet.AddArenaView(batch, mesh, 1, key, EMobilityType::Static, &frustum),
+				"range culling must preserve each stable instance key");
+		}
+		packet.Finalize();
+		Require(packet.GetGroups().Num() == 3u && packet.GetNumDrawInstances() == 5u,
+			"adjacent blocks must coalesce, and only equal index ranges may instance together");
+		auto bindings = driver->CreateShaderBindings();
+		const auto usage = EBufferUsageBit::StorageBuffer_Bit | EBufferUsageBit::BufferTransferDst_Bit;
+		auto storage = driver->CreateBuffer(sizeof(Instance) * packet.GetNumStorageInstances(), usage, HostMemory);
+		auto ids = driver->CreateBuffer(sizeof(uint32_t) * packet.GetNumDrawInstances(), usage, HostMemory);
+		Require(driver->AddBufferToShaderBindings(bindings, storage, "data"_h, 0).IsValid() &&
+			driver->AddBufferToShaderBindings(bindings, ids, "indices"_h, 1).IsValid(), "range fixture buffers must bind");
+		auto indirect = driver->CreateBuffer(sizeof(DrawIndexedIndirectData) * 3u,
+			EBufferUsageBit::IndirectBuffer_Bit | EBufferUsageBit::BufferTransferDst_Bit, HostMemory);
+		auto command = driver->CreateCommandList(false, ECommandListQueue::Graphics);
+		commands->BeginCommandList(command, true);
+		RHIUploadPackedDrawPacket(packet, command, bindings, indirect);
+		commands->MemoryBarrier(command, static_cast<EAccessFlags>(EAccessBit::TransferWrite_Bit),
+			static_cast<EAccessFlags>(EAccessBit::HostRead_Bit));
+		commands->EndCommandList(command);
+		auto fence = RHIFencePtr::Make();
+		Require(driver->SubmitCommandList(command, fence) && fence->Wait(5000000000ull) == EFenceStatus::Finished,
+			"range commands must complete before readback");
+		const auto* draws = static_cast<const DrawIndexedIndirectData*>(indirect->GetPointer());
+		const auto* instanceIds = static_cast<const uint32_t*>(ids->GetPointer());
+		const auto base = mesh->GetFirstIndex();
+		Require(draws[0].m_firstIndex == base && draws[0].m_indexCount == 2u * block && draws[0].m_instanceCount == 2u &&
+			draws[1].m_firstIndex == base + 2u * block && draws[1].m_indexCount == block && draws[1].m_instanceCount == 1u &&
+			draws[2].m_firstIndex == base + 3u * block && draws[2].m_indexCount == 3u && draws[2].m_instanceCount == 2u,
+			"native indirect commands must preserve the mesh base, hidden gaps and the short tail");
+		Require(instanceIds[0] == 0u && instanceIds[1] == 1u && instanceIds[2] == 2u &&
+			instanceIds[3] == 0u && instanceIds[4] == 1u, "split runs must reuse the same instance payload");
+		std::cout << "Visible mesh ranges: coalescing, instancing, transform and native indirect readback passed\n";
+	}
+
 	template<typename Instance>
 	void TestPagedArenaUploadFlights(std::string_view pass)
 	{
@@ -6553,6 +6631,50 @@ frame:
 			<< ": two cameras, mixed mobility, material versions, GPU draw order, uploads and pixels passed\n";
 	}
 
+	void CheckRigidSubmeshVisibility(const RHIFrameGraphPtr& graph, RHISceneViewSnapshot& snapshot,
+		bool paged, EMobilityType mobility)
+	{
+		auto main = TRefPtr<SceneNode>::Make();
+		main->SetString("Tag"_h, "OpaqueAndMasked");
+		main->SetString("VirtualizeInstancePayloads"_h, paged ? "true" : "false");
+		snapshot.m_camera = TUniquePtr<CameraData>::Make();
+		snapshot.m_camera->SetProjectionMatrix(glm::scale(glm::mat4(1), glm::vec3(2, 1, 1)));
+		TPackedDrawArenaPagePtr<RenderSceneNode::PerInstanceData> firstPage;
+		const auto checkSelection = [&](float x, uint32_t expectedMask)
+		{
+			snapshot.m_camera->SetViewMatrix(glm::translate(glm::mat4(1), glm::vec3(-x, 0, 0)));
+			auto prepare = main->Prepare(graph, snapshot);
+			prepare->Run();
+			prepare->Wait();
+			const auto& packet = main->GetResources(snapshot)->m_packet;
+			uint32_t mask = 0u;
+			for (uint32_t i = 0; i < packet.GetNumInstances(); ++i)
+			{
+				const auto& instance = GetSingleMobilityInstance(packet, mobility, i);
+				const auto index = static_cast<uint32_t>(instance.model[3].x);
+				Require(index < 3u && (mask & (1u << index)) == 0u, "rigid parts must retain distinct transforms");
+				mask |= 1u << index;
+			}
+			Require(mask == expectedMask, "keep intersecting parts and cull only those completely outside the view");
+			if (paged && mobility != EMobilityType::Dynamic)
+			{
+				const auto& payload = packet.GetPayload(mobility);
+				Require(payload.IsPagedArena() && !payload.m_arenaPages.IsEmpty(), "rigid parts must use shared storage");
+				if (!firstPage)
+				{
+					firstPage = payload.m_arenaPages[0];
+				}
+				Require(firstPage == payload.m_arenaPages[0], "moving the camera must not rebuild the shared arena");
+			}
+		};
+		checkSelection(0.f, 0b111u);
+		main->SetString("CullSubmeshes"_h, "true");
+		checkSelection(0.f, 0b011u);
+		checkSelection(2.f, 0b110u);
+		main->SetString("CullSubmeshes"_h, "false");
+		checkSelection(2.f, 0b111u);
+	}
+
 	void TestDepthPacketParameters(ShaderSetPtr shader, bool paged, bool instanced, bool masked, EMobilityType mobility)
 	{
 		auto& driver = Renderer::GetDriver();
@@ -6645,6 +6767,7 @@ frame:
 			Require(actual == expected && !seen[index], "compact depth fields must preserve zero-alpha rejection, scaled cutoff and opaque defaults");
 			seen[index] = true;
 		}
+		CheckRigidSubmeshVisibility(graph, snapshot, paged, mobility);
 		std::cout << "Depth packet paged=" << paged << " instanced=" << instanced << " masked=" << masked
 			<< " mobility=" << static_cast<uint32_t>(mobility) << ": empty/visible cameras, exact compact records and alpha policy passed\n";
 	}
@@ -9446,6 +9569,7 @@ namespace Sailor::Tests
 					}
 					storageAllocator = std::move(savedAllocator);
 					TestDescriptorPoolLifetime(storageShaders[0]);
+					TestVisibleIndexRanges();
 					TestPagedArenaUploadFlights<RenderSceneNode::PerInstanceData>("main");
 					TestPagedArenaUploadFlights<DepthPrepassNode::PerInstanceData>("depth");
 					TestPagedArenaUploadFlights<ShadowPrepassNode::PerInstanceData>("shadow");

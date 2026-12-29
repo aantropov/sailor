@@ -1,5 +1,6 @@
 #include "AssetRegistry/Material/MaterialImporter.h"
 #include "RHI/RenderQueue.h"
+#include "RHI/ModelVertex.h"
 #include "Memory/ObjectPtr.hpp"
 #include "AssetRegistry/FileId.h"
 #include "AssetRegistry/AssetLoading.h"
@@ -94,7 +95,7 @@ bool MaterialImporter::PrepareBindings(Material& source)
 	source.m_commonShaderBindings.Clear();
 
 	// Create base material
-	if (!source.GetOrAddRHI(RHI::Renderer::GetDriver()->GetOrAddVertexDescription<RHI::VertexP3N3T3B3UV2C4I4W4>()))
+	if (!source.GetOrAddRHI(RHI::Renderer::GetDriver()->GetOrAddVertexDescription<RHI::ModelUploadVertex>()))
 	{
 		SAILOR_LOG_ERROR("Cannot update RHI resource for material %s.", source.GetFileId().ToString().c_str());
 		return false;
@@ -453,6 +454,14 @@ bool MaterialImporter::TryUnloadAsset(FileId uid, bool bForce)
 	{
 		for (const auto& sampler : retired->GetSamplers())
 		{
+#if defined(SAILOR_IOS)
+			// A street may come back into view on the next turn. Only the
+			// streaming budget decides when to release its cached textures.
+			if (sampler.m_second->IsStreamed())
+			{
+				continue;
+			}
+#endif
 			App::GetSubmodule<TextureImporter>()->UnloadAsset(sampler.m_second->GetFileId());
 		}
 	}

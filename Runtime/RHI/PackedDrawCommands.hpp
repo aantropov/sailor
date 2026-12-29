@@ -266,9 +266,9 @@ namespace Sailor::RHI
 		{
 			const auto& group = groups[groupIndex];
 			auto& command = packet.m_indirectCommands[groupIndex];
-			command.m_indexCount = group.m_mesh->GetIndexCount();
+			command.m_indexCount = group.m_indices.m_count ? group.m_indices.m_count : group.m_mesh->GetIndexCount();
 			command.m_instanceCount = group.m_numInstances;
-			command.m_firstIndex = group.m_mesh->GetFirstIndex();
+			command.m_firstIndex = group.m_mesh->GetFirstIndex() + group.m_indices.m_first;
 			command.m_vertexOffset = group.m_mesh->GetVertexOffset();
 			command.m_firstInstance = firstIndexInstance + group.m_firstInstance;
 		}

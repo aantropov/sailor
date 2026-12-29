@@ -1,5 +1,8 @@
 #include "DepthPrepassNode.h"
 #include "ECS/CameraECS.h"
+#if defined(SAILOR_IOS)
+#include "Platform/iOS/PlayerProfile.h"
+#endif
 #include "RHI/RenderQueue.h"
 #include "Core/StringHash.h"
 #include "RHI/SceneView.h"
@@ -1059,6 +1062,19 @@ void DepthPrepassNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListP
 			m_drawCallStats += RHIDrawPackedDrawPacket(resources->m_customPacket, commandList, collectCustomBindings,
 				resources->m_customIndirectBuffer, viewport, scissors, depthRange);
 		}
+#if defined(SAILOR_IOS)
+		if (IOS::PlayerProfile::Enabled())
+		{
+			if (drawCompact)
+			{
+				IOS::PlayerProfile::depth.Record(resources->m_packet);
+			}
+			if (drawCustom)
+			{
+				IOS::PlayerProfile::depth.Record(resources->m_customPacket);
+			}
+		}
+#endif
 		commands->EndRenderPass(commandList);
 	}
 	commands->EndDebugRegion(commandList);

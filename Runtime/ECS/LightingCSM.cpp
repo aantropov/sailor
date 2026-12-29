@@ -1,4 +1,7 @@
 #include "ECS/LightingECS.h"
+#if defined(SAILOR_IOS)
+#include "Platform/iOS/PlayerProfile.h"
+#endif
 #include "RHI/RenderQueue.h"
 #include "AssetRegistry/Material/MaterialImporter.h"
 #include "AssetRegistry/Texture/TextureImporter.h"
@@ -439,6 +442,12 @@ void LightingECS::PrepareCSMPasses(const RHI::RHISceneViewPtr& sceneView,
 		}
 		if (bReuse && additions.IsEmpty())
 		{
+#if defined(SAILOR_IOS)
+			if (IOS::PlayerProfile::Enabled())
+			{
+				IOS::PlayerProfile::shadowReuse.fetch_add(1, std::memory_order_relaxed);
+			}
+#endif
 			snapshot.m_sceneRevision = sceneView->m_shadowCastersRevision;
 			snapshot.m_casterSceneVersions = casterSceneVersions;
 		}
