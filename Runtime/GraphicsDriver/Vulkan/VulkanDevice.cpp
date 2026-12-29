@@ -20,9 +20,11 @@ struct IUnknown; // Workaround for "combaseapi.h(229): error C2187: syntax error
 #include <vulkan/vulkan_win32.h>
 #endif
 #ifdef __APPLE__
-#include "Platform/Mac/Window.h"
 #include <vulkan/vulkan_metal.h>
+#if !defined(SAILOR_IOS)
+#include "Platform/Mac/Window.h"
 #include <vulkan/vulkan_macos.h>
+#endif
 #endif
 #include "AssetRegistry/AssetRegistry.h"
 #include "AssetRegistry/Material/MaterialImporter.h"
@@ -301,9 +303,18 @@ VulkanDeviceMemoryAllocator& VulkanDevice::GetMemoryAllocator(VkMemoryPropertyFl
 
 	if (!pAllocator)
 	{
+#if defined(SAILOR_IOS)
+		// Each memory type and tiling class keeps its own pool. Avoid reserving
+		// desktop-sized blocks on a unified-memory phone. Oversized requests
+		// get a block sized to the allocation plus its alignment.
+		constexpr size_t AverageElementSize = 256 * 1024;
+		constexpr size_t BlockSize = 16 * 1024 * 1024;
+		constexpr size_t ReservedSize = BlockSize;
+#else
 		const size_t AverageElementSize = 512 * 512 * 16;
 		const size_t BlockSize = 32 * AverageElementSize;
 		const size_t ReservedSize = 64 * AverageElementSize;
+#endif
 
 		pAllocator = TUniquePtr<VulkanDeviceMemoryAllocator>::Make(BlockSize, AverageElementSize, ReservedSize);
 
@@ -678,6 +689,7 @@ bool VulkanDevice::CreateLogicalDevice(VkPhysicalDevice physicalDevice)
 	m_depthStencilResolveProperties.independentResolve = core12Properties.independentResolve;
 
 	features.Enable();
+	m_bSupportsAstcLdr = features.m_base.features.textureCompressionASTC_LDR == VK_TRUE;
 	const auto& core12 = features.m_core12;
 	m_bSupportsDescriptorUpdateAfterBind =
 		core12.descriptorIndexing &&
@@ -778,6 +790,14 @@ void VulkanDevice::CreateSurface(const Platform::Window* viewport)
 		GetWindowLongPtrW(createInfoWin32.hwnd, GWLP_HINSTANCE));
 	VkSurfaceKHR surface;
 	VK_CHECK(vkCreateWin32SurfaceKHR(VulkanApi::GetVkInstance(), &createInfoWin32, nullptr, &surface));
+#elif defined(SAILOR_IOS)
+	VkSurfaceKHR surface = VK_NULL_HANDLE;
+	VkMetalSurfaceCreateInfoEXT info{ VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT };
+	info.pLayer = static_cast<const CAMetalLayer*>(viewport->GetNativeHandle());
+	if (!info.pLayer || vkCreateMetalSurfaceEXT(VulkanApi::GetVkInstance(), &info, nullptr, &surface) != VK_SUCCESS)
+	{
+		throw std::runtime_error("Could not create the iOS presentation surface.");
+	}
 #elif defined(__APPLE__)
 	VkSurfaceKHR surface = VK_NULL_HANDLE;
 

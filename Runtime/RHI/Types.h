@@ -367,6 +367,17 @@ namespace Sailor::RHI
 	SAILOR_API bool IsFloatFormat(ETextureFormat textureFormat);
 	SAILOR_API bool IsSrgbFormat(ETextureFormat textureFormat);
 
+	inline constexpr bool IsAstc4x4(ETextureFormat format)
+	{
+		return format == ETextureFormat::ASTC_4x4_UNORM_BLOCK || format == ETextureFormat::ASTC_4x4_SRGB_BLOCK;
+	}
+
+	// Partial edge blocks, including the last 1x1 mip, still occupy 16 bytes.
+	inline constexpr uint64_t Astc4x4MipBytes(uint32_t width, uint32_t height)
+	{
+		return uint64_t((width + 3u) / 4u) * ((height + 3u) / 4u) * 16u;
+	}
+
 	enum ETextureUsageBit : uint8_t
 	{
 		TextureTransferSrc_Bit = 0x00000001,

@@ -196,13 +196,19 @@ void VulkanCommandBuffer::CopyBufferToImage(VulkanBufferMemoryPtr src, VulkanIma
 		depth
 	};
 
+	CopyBufferToImage(src, image, { &region, 1 });
+}
+
+void VulkanCommandBuffer::CopyBufferToImage(VulkanBufferMemoryPtr src, VulkanImagePtr image,
+	std::span<const VkBufferImageCopy> regions)
+{
 	vkCmdCopyBufferToImage(
 		m_commandBuffer,
 		*src.m_buffer,
 		*image,
 		VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-		1,
-		&region
+		static_cast<uint32_t>(regions.size()),
+		regions.data()
 	);
 
 	m_rhiDependecies.Insert(src.m_buffer);

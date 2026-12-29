@@ -25,7 +25,12 @@ VulkanSampler::VulkanSampler(VulkanDevicePtr pDevice,
 	samplerInfo.addressModeV = addressMode;
 	samplerInfo.addressModeW = addressMode;
 
+#if defined(SAILOR_IOS)
+	// Keep point-sampled passes exact when upscaling a reduced-resolution camera.
+	samplerInfo.anisotropyEnable = bIsAnisotropyEnabled && bUseMips && filter == VK_FILTER_LINEAR;
+#else
 	samplerInfo.anisotropyEnable = bIsAnisotropyEnabled;
+#endif
 	samplerInfo.maxAnisotropy = std::min(maxAnisotropy, m_device->GetMaxAllowedAnisotropy());
 
 	samplerInfo.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;

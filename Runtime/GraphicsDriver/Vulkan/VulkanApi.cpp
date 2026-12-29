@@ -1,6 +1,7 @@
 #include "GraphicsDriver/Vulkan/VulkanApi.h"
 #include "Containers/Containers.h"
 #include <algorithm>
+#include <bit>
 #include <cstring>
 #include <vulkan/vulkan.h>
 #if defined(__linux__)
@@ -13,7 +14,9 @@
 #endif
 #ifdef __APPLE__
 #include <vulkan/vulkan_metal.h>
+#if !defined(SAILOR_IOS)
 #include <vulkan/vulkan_macos.h>
+#endif
 #include <cstdlib>
 #endif
 #include "Containers/Map.h"
@@ -317,7 +320,13 @@ void VulkanApi::Initialize(Platform::Window* viewport, RHI::EMsaaSamples msaaSam
 	}
 #endif
 
-#if defined(__APPLE__)
+#if defined(SAILOR_IOS)
+	if (!hasInstanceExtension(VK_EXT_METAL_SURFACE_EXTENSION_NAME))
+	{
+		throw std::runtime_error("The iOS Vulkan driver does not expose VK_EXT_metal_surface.");
+	}
+	extensions[1] = VK_EXT_METAL_SURFACE_EXTENSION_NAME;
+#elif defined(__APPLE__)
 	if (hasInstanceExtension(VK_EXT_METAL_SURFACE_EXTENSION_NAME))
 	{
 		extensions[1] = VK_EXT_METAL_SURFACE_EXTENSION_NAME;
@@ -1189,7 +1198,35 @@ VulkanImagePtr VulkanApi::CreateImageUpload(
 	VkImageCreateFlags flags,
 	uint32_t arrayLayers)
 {
-	auto stagingBufferManagedPtr = device->GetStagingBufferAllocator()->Allocate(size, device->GetMemoryRequirements_StagingBuffer().alignment);
+	const bool astc = IsAstc4x4(static_cast<ETextureFormat>(format));
+	auto alignment = device->GetMemoryRequirements_StagingBuffer().alignment;
+	VkBufferImageCopy regions[32];
+	if (astc)
+	{
+		if (!device->SupportsAstcLdr() || type != VK_IMAGE_TYPE_2D || arrayLayers != 1 ||
+			!extent.width || !extent.height || extent.depth != 1 ||
+			!mipLevels || mipLevels > std::bit_width((std::max)(extent.width, extent.height)))
+		{
+			return {};
+		}
+		// A prefiltered chain is tightly packed, smallest mip first.
+		VkDeviceSize position = 0;
+		for (uint32_t mip = mipLevels; mip-- > 0;)
+		{
+			auto& region = regions[mip];
+			region = {};
+			region.bufferOffset = position;
+			region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, mip, 0, 1 };
+			region.imageExtent = { (std::max)(1u, extent.width >> mip), (std::max)(1u, extent.height >> mip), 1 };
+			position += Astc4x4MipBytes(region.imageExtent.width, region.imageExtent.height);
+		}
+		if (position != size)
+		{
+			return {};
+		}
+		alignment = (std::max)(alignment, VkDeviceSize(16));
+	}
+	auto stagingBufferManagedPtr = device->GetStagingBufferAllocator()->Allocate(size, alignment);
 	(*stagingBufferManagedPtr).m_buffer->GetMemoryDevice()->Copy((**stagingBufferManagedPtr).m_offset, size, pData);
 
 	VulkanImagePtr outImage = new VulkanImage(device);
@@ -1219,17 +1256,25 @@ VulkanImagePtr VulkanApi::CreateImageUpload(
 	outImage->Bind(data);
 
 	cmdBuffer->ImageMemoryBarrier(outImage, outImage->m_format, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-	cmdBuffer->CopyBufferToImage((*stagingBufferManagedPtr).m_buffer->GetBufferMemoryPtr(),
-		outImage,
-		static_cast<uint32_t>(extent.width),
-		static_cast<uint32_t>(extent.height),
-		static_cast<uint32_t>(extent.depth),
-		(*stagingBufferManagedPtr).m_offset,
-		arrayLayers);
+	auto source = (*stagingBufferManagedPtr).m_buffer->GetBufferMemoryPtr();
+	const auto offset = (*stagingBufferManagedPtr).m_offset;
+	if (astc)
+	{
+		// Compressed images cannot be filtered blit destinations.
+		for (uint32_t mip = 0; mip < mipLevels; ++mip)
+		{
+			regions[mip].bufferOffset += source.m_offset + offset;
+		}
+		cmdBuffer->CopyBufferToImage(source, outImage, { regions, mipLevels });
+	}
+	else
+	{
+		cmdBuffer->CopyBufferToImage(source, outImage, extent.width, extent.height, extent.depth, offset, arrayLayers);
+	}
 
 	cmdBuffer->AddDependency(stagingBufferManagedPtr, device->GetStagingBufferAllocator());
 
-	if (outImage->m_mipLevels == 1)
+	if (outImage->m_mipLevels == 1 || astc)
 	{
 		cmdBuffer->ImageMemoryBarrier(outImage, outImage->m_format, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, defaultLayout);
 	}

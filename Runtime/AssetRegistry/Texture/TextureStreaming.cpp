@@ -4,6 +4,10 @@
 #include "RHI/Mesh.h"
 #include "RHI/Texture.h"
 #include "RHI/SceneView.h"
+#if defined(SAILOR_IOS)
+#include "Platform/iOS/Window.h"
+#include <os/proc.h>
+#endif
 
 #include <algorithm>
 #include <bit>
@@ -46,7 +50,7 @@ namespace Sailor::TextureStreaming
 		uint32_t height = (std::max)(1u, m_height >> mip);
 		for (;;)
 		{
-			bytes += uint64_t(width) * height * 4u;
+			bytes += RHI::IsAstc4x4(m_format) ? RHI::Astc4x4MipBytes(width, height) : uint64_t(width) * height * 4u;
 			if (width == 1u && height == 1u)
 			{
 				break;
@@ -68,7 +72,7 @@ namespace Sailor::TextureStreaming
 	}
 
 	void Plan(TVector<State*>& textures, uint64_t budgetBytes, uint64_t hysteresisBytes,
-		double now, bool& trimming)
+		double now, bool& trimming, bool keepUnderBudget)
 	{
 		uint64_t wanted = 0;
 		uint64_t resident = 0;
@@ -83,7 +87,9 @@ namespace Sailor::TextureStreaming
 			wanted += t.Bytes(t.m_targetMip);
 			resident += t.m_residentBytes;
 		}
-		const uint64_t low = budgetBytes - (std::min)(budgetBytes, hysteresisBytes);
+		// Mobile memory warnings already lower the working budget. Applying the
+		// desktop low watermark to prospective upgrades creates a refill cycle.
+		const uint64_t low = keepUnderBudget ? budgetBytes : budgetBytes - (std::min)(budgetBytes, hysteresisBytes);
 		trimming = wanted > budgetBytes || (trimming && resident > low);
 		if (!trimming)
 		{
@@ -121,7 +127,14 @@ namespace Sailor::TextureStreaming
 			if (!t->m_pixels && !t->m_bShadowOnly && now - t->m_lastSeen >= IdleSeconds)
 			{
 				// Off-screen materials can return before the next demand sample.
-				reduce(*t, t->m_bCanEvict ? NoMip : t->Preview());
+				// Refining a visible surface can exceed the budget on paper. Only
+				// evict a cached image when the actual resident set needs space.
+				const bool evict = t->m_bCanEvict && (!keepUnderBudget || resident > budgetBytes);
+				if (evict)
+				{
+					resident -= t->m_residentBytes;
+				}
+				reduce(*t, evict ? NoMip : t->Preview());
 			}
 		}
 		for (State* t : textures)
@@ -130,7 +143,37 @@ namespace Sailor::TextureStreaming
 			{
 				return;
 			}
-			reduce(*t, t->MipForSize((std::max)(PreviewSize, t->m_pixels)));
+			const uint32_t demand = t->MipForSize((std::max)(PreviewSize, t->m_pixels));
+			if (keepUnderBudget && resident <= budgetBytes)
+			{
+				// Keep one level of slack around the projected size. A brief
+				// occlusion must not undo the idle delay for off-screen images.
+				if (demand && (t->m_pixels || t->m_bShadowOnly))
+				{
+					reduce(*t, demand - 1u);
+				}
+			}
+			else
+			{
+				reduce(*t, demand);
+			}
+		}
+
+		if (keepUnderBudget)
+		{
+			// Defer upgrades that will not fit, starting with the smallest
+			// projected surfaces, before sacrificing any visible detail.
+			for (State* t : textures)
+			{
+				if (wanted <= low)
+				{
+					return;
+				}
+				while (t->m_residentMip != NoMip && t->m_targetMip < t->m_residentMip && wanted > low)
+				{
+					reduce(*t, t->m_targetMip + 1u);
+				}
+			}
 		}
 
 		// Lower the shared preview size one level at a time. Otherwise each sample
@@ -166,13 +209,67 @@ namespace Sailor::TextureStreaming
 			return {};
 		}
 		auto controller = TUniquePtr<Controller>::Make();
+#if defined(SAILOR_IOS)
+		controller->m_bKeepUnderBudget = true;
+#endif
 		controller->m_stats.m_budgetBytes = uint64_t(profile.m_textureStreamingBudgetMiB) << 20u;
 		controller->m_stats.m_hysteresisBytes = uint64_t(profile.m_textureStreamingHysteresisMiB) << 20u;
 		return controller;
 	}
 
+	void UpdateBudget(Stats& stats, double now, double& nextRecovery, bool memoryWarning, uint64_t processHeadroom)
+	{
+		constexpr uint64_t MiB = 1u << 20u;
+		// Leave room for a chunk transition, upload buffers and render targets.
+		// iOS can enforce its per-process limit without sending a memory warning.
+		constexpr uint64_t reserve = 384 * MiB;
+		constexpr uint64_t recoveryMargin = 64 * MiB;
+		const uint64_t budget = stats.m_budgetBytes;
+		const uint64_t used = stats.m_residentBytes + stats.m_pinnedBytes;
+		auto& limit = stats.m_effectiveBudgetBytes;
+		if (!limit)
+		{
+			limit = budget;
+		}
+		uint64_t ceiling = budget;
+		if (processHeadroom < reserve + budget)
+		{
+			// Derive the deficit from live residency, not the last budget. A
+			// demotion can span several frames while the old image retires.
+			const uint64_t workingSet = used + processHeadroom;
+			const uint64_t safe = workingSet - (std::min)(workingSet, reserve);
+			const uint64_t previews = stats.m_pinnedBytes + 48 * MiB;
+			ceiling = (std::min)(budget, (std::max)(previews, safe));
+			if (limit > ceiling)
+			{
+				limit = ceiling;
+				nextRecovery = (std::max)(nextRecovery, now + 5.0);
+			}
+		}
+		if (memoryWarning)
+		{
+			// Reclaim a portion of the actual working set. Dropping straight to
+			// half the budget and restoring it in one go repeatedly rereads mips.
+			const uint64_t base = (std::min)(limit, used);
+			limit = (std::min)(limit, (std::max)(budget / 2u, base - (std::min)(base, budget / 8u)));
+			nextRecovery = now + 20.0;
+			++stats.m_memoryWarnings;
+		}
+		else if (limit < ceiling && now >= nextRecovery && processHeadroom >= reserve + recoveryMargin)
+		{
+			limit += (std::min)(ceiling - limit, (std::max)(uint64_t(1), budget / 32u));
+			nextRecovery = now + 5.0;
+		}
+	}
+
 	uint64_t Controller::ChooseMips()
 	{
+#if defined(SAILOR_IOS)
+		UpdateBudget(m_stats, m_time, m_nextBudgetRecovery, IOS::MemoryWarning.exchange(false, std::memory_order_relaxed),
+			os_proc_available_memory());
+#else
+		m_stats.m_effectiveBudgetBytes = m_stats.m_budgetBytes;
+#endif
 		m_stats.m_residentBytes = m_stats.m_pendingBytes = m_stats.m_retiringBytes = 0;
 		m_stats.m_shadowOnly = 0;
 		m_stats.m_shadowOnlyBytes = 0;
@@ -189,7 +286,8 @@ namespace Sailor::TextureStreaming
 				active->m_lastSeen = m_time;
 			}
 		}
-		const uint64_t available = m_stats.m_budgetBytes - (std::min)(m_stats.m_pinnedBytes, m_stats.m_budgetBytes);
+		const uint64_t available = m_stats.m_effectiveBudgetBytes -
+			(std::min)(m_stats.m_pinnedBytes, m_stats.m_effectiveBudgetBytes);
 		// Scale the first RGBA8 mip chain to the space available per image.
 		const uint64_t headroom = (std::min)(available, m_stats.m_hysteresisBytes);
 		const uint64_t perTexture = (available - headroom) / (std::max)(size_t(1), m_plan.Num());
@@ -199,7 +297,7 @@ namespace Sailor::TextureStreaming
 			preview /= 2;
 		}
 		m_previewSize.store(preview);
-		Plan(m_plan, available, m_stats.m_hysteresisBytes, m_time, m_bTrimming);
+		Plan(m_plan, available, m_stats.m_hysteresisBytes, m_time, m_bTrimming, m_bKeepUnderBudget);
 		return available;
 	}
 
@@ -208,6 +306,13 @@ namespace Sailor::TextureStreaming
 		const uint64_t bytes = texture.Bytes(mip);
 		const uint64_t committed = m_stats.m_residentBytes + m_stats.m_pendingBytes + m_stats.m_retiringBytes;
 		if (committed + bytes <= available)
+		{
+			return bytes;
+		}
+		// When iOS needs the space now, batch small replacements instead of
+		// waiting for a separate GPU fence per image. Never batch upgrades here.
+		if (m_bKeepUnderBudget && mip > texture.m_residentMip && bytes < texture.m_residentBytes &&
+			m_stats.m_pendingBytes + bytes <= (4u << 20u))
 		{
 			return bytes;
 		}
@@ -227,12 +332,16 @@ namespace Sailor::TextureStreaming
 			{
 				return t->m_targetMip == t->m_residentMip || t->m_targetMip == NoMip;
 			});
-		std::sort(m_plan.begin(), m_plan.end(), [](const State* a, const State* b)
+		std::sort(m_plan.begin(), m_plan.end(), [this](const State* a, const State* b)
 			{
 				const bool demote = a->m_targetMip > a->m_residentMip;
 				if (demote != (b->m_targetMip > b->m_residentMip))
 				{
 					return demote;
+				}
+				if (demote && m_bKeepUnderBudget && a->m_residentBytes != b->m_residentBytes)
+				{
+					return a->m_residentBytes > b->m_residentBytes;
 				}
 				return a->m_pixels != b->m_pixels ? a->m_pixels > b->m_pixels : a->m_slot < b->m_slot;
 			});

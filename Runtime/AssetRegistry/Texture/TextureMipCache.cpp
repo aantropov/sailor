@@ -1,6 +1,7 @@
 #include "TextureMipCache.h"
 #include "Platform/AtomicFile.h"
 #include "Platform/FileSystem.h"
+#include "RHI/Types.h"
 
 #include <algorithm>
 #include <bit>
@@ -54,6 +55,79 @@ namespace Sailor::TextureStreaming
 			const uint32_t edge = (std::max)(header.m_width, header.m_height);
 			return PreviewMip(edge, previewSize);
 		}
+	}
+
+	bool ReadAstc4x4(const std::filesystem::path& path, bool srgb, uint32_t requestedMip,
+		uint32_t previewSize, Image& out)
+	{
+		// Only the tightly packed, non-supercompressed 2D KTX2 files produced
+		// by the iOS cooker are accepted. Small mips come first, so previews
+		// only read the beginning of a stored archive entry.
+		struct KtxHeader
+		{
+			uint8_t m_id[12];
+			uint32_t m_format, m_unit, m_width, m_height, m_depth, m_layers, m_faces, m_levels, m_compression;
+			uint32_t m_dfdOffset, m_dfdSize, m_keyOffset, m_keySize;
+			uint64_t m_globalOffset, m_globalSize;
+		};
+		struct KtxLevel
+		{
+			uint64_t m_offset, m_bytes, m_raw;
+		};
+		static_assert(sizeof(KtxHeader) == 80 && sizeof(KtxLevel) == 24);
+		constexpr uint8_t id[] = { 0xab, 'K', 'T', 'X', ' ', '2', '0', 0xbb, 13, 10, 26, 10 };
+		const auto format = srgb ? RHI::ETextureFormat::ASTC_4x4_SRGB_BLOCK : RHI::ETextureFormat::ASTC_4x4_UNORM_BLOCK;
+		KtxHeader h{};
+		auto file = FileSystem::OpenRead(path);
+		if (!file)
+		{
+			return false;
+		}
+		// Query the entry length before reading, so a preview stays in the
+		// archive reader's first buffer across header and data reads.
+		const auto length = file->seekg(0, std::ios::end).tellg();
+		if (!file->seekg(0).read(reinterpret_cast<char*>(&h), sizeof(h)) || std::memcmp(id, h.m_id, sizeof(id)) ||
+			h.m_format != static_cast<uint32_t>(format) || h.m_unit != 1 || !h.m_width || !h.m_height ||
+			h.m_width > 16384 || h.m_height > 16384 || h.m_depth || h.m_layers || h.m_faces != 1 || h.m_compression)
+		{
+			return false;
+		}
+		const uint32_t mip = requestedMip == NoMip ? PreviewMip((std::max)(h.m_width, h.m_height), previewSize) : requestedMip;
+		KtxLevel levels[15];
+		if (h.m_levels != std::bit_width((std::max)(h.m_width, h.m_height)) || mip >= h.m_levels ||
+			!file->read(reinterpret_cast<char*>(levels), sizeof(KtxLevel) * h.m_levels))
+		{
+			return false;
+		}
+		const uint64_t start = levels[h.m_levels - 1u].m_offset;
+		if (start < sizeof(h) + sizeof(KtxLevel) * h.m_levels || start > UINT32_MAX || start % 16u)
+		{
+			return false;
+		}
+		uint64_t end = start;
+		for (uint32_t i = h.m_levels; i-- > 0;)
+		{
+			const auto& level = levels[i];
+			const auto bytes = RHI::Astc4x4MipBytes((std::max)(1u, h.m_width >> i), (std::max)(1u, h.m_height >> i));
+			if (level.m_offset != end || level.m_bytes != bytes ||
+				level.m_raw != level.m_bytes)
+			{
+				return false;
+			}
+			end += bytes;
+		}
+		if (length != std::streamoff(end))
+		{
+			return false;
+		}
+		TVector<uint8_t> blocks;
+		blocks.Resize(levels[mip].m_offset + levels[mip].m_bytes - start);
+		if (!file->seekg(start).read(reinterpret_cast<char*>(blocks.GetData()), blocks.Num()))
+		{
+			return false;
+		}
+		out = Image{ std::move(blocks), int32_t(h.m_width), int32_t(h.m_height), h.m_levels, mip, format };
+		return true;
 	}
 
 	bool MipCache::Read(uint32_t requestedMip, Image& out) const

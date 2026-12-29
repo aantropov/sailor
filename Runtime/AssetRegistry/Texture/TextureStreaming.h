@@ -2,6 +2,7 @@
 
 #include "Core/Defines.h"
 #include "Containers/Containers.h"
+#include "RHI/Types.h"
 #include <cstdint>
 #include <algorithm>
 #include <bit>
@@ -20,6 +21,7 @@ namespace Sailor::TextureStreaming
 	struct Stats
 	{
 		uint64_t m_budgetBytes = 0;
+		uint64_t m_effectiveBudgetBytes = 0;
 		uint64_t m_hysteresisBytes = 0;
 		uint64_t m_pinnedBytes = 0;
 		uint64_t m_residentBytes = 0;
@@ -34,7 +36,11 @@ namespace Sailor::TextureStreaming
 		uint32_t m_demotions = 0;
 		uint32_t m_evictions = 0;
 		uint32_t m_failures = 0;
+		uint32_t m_memoryWarnings = 0;
 	};
+
+	SAILOR_API void UpdateBudget(Stats& stats, double now, double& nextRecovery, bool memoryWarning,
+		uint64_t processHeadroom = UINT64_MAX);
 
 	// Mip zero is the original image. A resident mip includes the entire tail.
 	struct State
@@ -54,6 +60,7 @@ namespace Sailor::TextureStreaming
 		uint64_t m_measuredBytes[32]{};
 		// Cooked packages may stop at a preview instead of providing every mip.
 		uint32_t m_lastMip = 31u;
+		RHI::ETextureFormat m_format{};
 		uint32_t Preview(uint32_t edge = PreviewSize) const
 		{
 			return (std::min)(m_lastMip, PreviewMip((std::max)(m_width, m_height), edge));
@@ -66,5 +73,5 @@ namespace Sailor::TextureStreaming
 	};
 
 	SAILOR_API void Plan(TVector<State*>& textures, uint64_t budgetBytes, uint64_t hysteresisBytes,
-		double now, bool& trimming);
+		double now, bool& trimming, bool keepUnderBudget = false);
 }
