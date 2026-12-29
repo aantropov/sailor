@@ -10,7 +10,9 @@
 #include "Tasks/Scheduler.h"
 #include "AssetRegistry/AssetRegistry.h"
 #include "ImGuiInput.h"
+#if !defined(SAILOR_IOS)
 #include "Editor/EditorRuntimeBridge.h"
+#endif
 
 #include "Memory/MemoryBlockAllocator.hpp"
 #include "RHI/Renderer.h"
@@ -124,6 +126,7 @@ void ImGuiApi::NewFrame()
 		io.DisplaySize = ImVec2(displayWidth, displayHeight);
 
 		const glm::ivec2 renderArea = window->GetRenderArea();
+#if !defined(SAILOR_IOS)
 		// Remote pointer events use the visible drawable, independent of the
 		// hidden window, Retina backing scale and internal scene resolution.
 		if (App::IsEditorMode())
@@ -137,6 +140,7 @@ void ImGuiApi::NewFrame()
 		{
 			io.DisplaySize = ImVec2(static_cast<float>(renderArea.x), static_cast<float>(renderArea.y));
 		}
+#endif
 #endif
 		io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
 		if (io.DisplaySize.x > 0 && io.DisplaySize.y > 0 && renderArea.x > 0 && renderArea.y > 0)

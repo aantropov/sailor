@@ -172,6 +172,14 @@ const Sailor::Workspace::WorkspaceModuleLoadResult& Sailor::Workspace::Workspace
 			"Workspace module build configuration is invalid: '" + m_result.m_buildConfig + "'.");
 	}
 
+#if defined(SAILOR_STATIC_WORKSPACE)
+	// Mobile workspaces link into the player. Keep the same V1 identity,
+	// ABI, reflection and factory validation as a desktop game module.
+	const auto& modulePath = context.GetManifest();
+	m_result.m_modulePath = modulePath;
+	m_state = EWorkspaceModuleState::Loaded;
+	const auto getModuleApi = &SailorGetWorkspaceModuleApiV1;
+#else
 	pathError.clear();
 	const std::filesystem::path modulePath = std::filesystem::weakly_canonical(
 		context.GetLogicOutput() / PathFromUtf8(m_result.m_buildConfig) / GetModuleFilename(moduleName),
@@ -225,6 +233,7 @@ const Sailor::Workspace::WorkspaceModuleLoadResult& Sailor::Workspace::Workspace
 	static_assert(sizeof(TGetWorkspaceModuleApiV1) == sizeof(getModuleApiSymbol));
 	TGetWorkspaceModuleApiV1 getModuleApi = nullptr;
 	std::memcpy(&getModuleApi, &getModuleApiSymbol, sizeof(getModuleApi));
+#endif
 
 	const WorkspaceModuleApiV1* moduleApi = getModuleApi();
 	if (moduleApi == nullptr ||

@@ -6,7 +6,9 @@
 #include "Components/LandscapeComponent.h"
 #include "ECS/LandscapeECS.h"
 #include "ECS/StaticMeshRendererECS.h"
+#if !defined(SAILOR_IOS)
 #include "Editor/EditorViewportController.h"
+#endif
 #endif
 #include "Core/LogMacros.h"
 #include <algorithm>
@@ -187,7 +189,7 @@ void GameObject::EditorTick(float deltaTime)
 
 void GameObject::DrawEditorSelectedGizmo()
 {
-#if !defined(SAILOR_WEBGPU)
+#if !defined(SAILOR_WEBGPU) && !defined(SAILOR_IOS)
 	auto& transform = GetTransformComponent();
 	const glm::vec4 worldPosition = transform.GetWorldPosition();
 	const glm::vec4 localScale = transform.GetScale();

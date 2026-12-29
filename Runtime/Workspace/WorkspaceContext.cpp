@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <fstream>
 #include <format>
 #include <limits>
@@ -802,18 +803,44 @@ Sailor::Workspace::WorkspaceContextResolveResult Sailor::Workspace::ResolveWorks
 	}
 
 	CreatedDirectoriesRollback rollback;
+#if defined(SAILOR_IOS)
+	// Signed app resources are read-only even for a loose-content build.
+	if (!bContentExists && !bArchivedContent)
+	{
+		return Fail(EWorkspaceContextResolveStatus::ContentMissing, "Missing bundled iOS content.");
+	}
+	std::filesystem::path cacheRoot;
+	if (packageCache.empty())
+	{
+		const char* home = std::getenv("HOME");
+		if (!home || !PathFromUtf8(home).is_absolute())
+		{
+			return Fail(EWorkspaceContextResolveStatus::DirectoryCreationFailed, "Missing iOS data container.");
+		}
+		cacheRoot = std::filesystem::weakly_canonical(PathFromUtf8(home) / "Library" / "Caches", pathError);
+		if (pathError)
+		{
+			return Fail(EWorkspaceContextResolveStatus::PathInvalid, "Invalid iOS cache directory.");
+		}
+		context.m_cache = cacheRoot / "Sailor";
+	}
+#else
+	const auto& cacheRoot = root;
 	if (!bContentExists && !bArchivedContent &&
 		!EnsureDirectory(root, context.m_content, "contentPath", rollback, error))
 	{
 		return Fail(EWorkspaceContextResolveStatus::DirectoryCreationFailed, std::move(error));
 	}
-	if (packageCache.empty() && !EnsureDirectory(root, context.m_cache, "cachePath", rollback, error))
+#endif
+	if (packageCache.empty() && !EnsureDirectory(cacheRoot, context.m_cache, "cachePath", rollback, error))
 	{
 		return Fail(EWorkspaceContextResolveStatus::DirectoryCreationFailed, std::move(error));
 	}
-
-	if ((!bArchivedContent && !RecanonicalizeDirectory(root, context.m_content, "contentPath", error)) ||
-		(packageCache.empty() && !RecanonicalizeDirectory(root, context.m_cache, "cachePath", error)))
+	if (packageCache.empty() && !RecanonicalizeDirectory(cacheRoot, context.m_cache, "cachePath", error))
+	{
+		return Fail(EWorkspaceContextResolveStatus::PathInvalid, std::move(error));
+	}
+	if (!bArchivedContent && !RecanonicalizeDirectory(root, context.m_content, "contentPath", error))
 	{
 		return Fail(EWorkspaceContextResolveStatus::PathInvalid, std::move(error));
 	}
@@ -828,6 +855,9 @@ Sailor::Workspace::WorkspaceContextResolveResult Sailor::Workspace::ResolveWorks
 		}
 		context.m_cache = std::move(packageCache);
 	}
+#if defined(SAILOR_IOS)
+	context.m_build = context.m_cache / "Build";
+#endif
 	if (context.m_bLegacy)
 	{
 		context.m_engineRoot = context.m_root;

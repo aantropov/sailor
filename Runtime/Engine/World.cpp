@@ -204,7 +204,7 @@ void World::Tick(FrameState& frameState)
 #endif
 	TickGameObjects(deltaTime);
 
-#if !defined(SAILOR_WEBGPU)
+#if !defined(SAILOR_WEBGPU) && !defined(SAILOR_IOS)
 	if (bShouldEditorTick)
 	{
 		if (auto editor = App::GetSubmodule<Editor>())

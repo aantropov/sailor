@@ -45,10 +45,12 @@ void Sailor::LogMessage(ELogSeverity severity, const char* format, ...)
 	std::vsnprintf(buffer, sizeof(buffer), format, arguments);
 	va_end(arguments);
 
+#if !defined(SAILOR_IOS)
 	if (auto* editor = App::GetSubmodule<Editor>())
 	{
 		editor->PushMessage(buffer);
 	}
+#endif
 
 	auto* scheduler = App::GetSubmodule<Tasks::Scheduler>();
 	if (scheduler && !scheduler->IsMainThread())
