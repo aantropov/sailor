@@ -25,6 +25,11 @@ if(TARGET SailorExec)
     add_test(NAME ArchiveCommandLineTests
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/ArchiveCommandLineTests.py $<TARGET_FILE:SailorExec>)
     set_tests_properties(ArchiveCommandLineTests PROPERTIES TIMEOUT 90)
+    if(APPLE)
+        add_test(NAME IOSBuildTests
+            COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/IOSBuildTests.py $<TARGET_FILE:SailorExec>)
+        set_tests_properties(IOSBuildTests PROPERTIES TIMEOUT 90)
+    endif()
 endif()
 
 add_executable(SpinLockTests SpinLockTests.cpp)
