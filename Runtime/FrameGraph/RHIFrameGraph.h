@@ -40,6 +40,7 @@ namespace Sailor::RHI
 		SAILOR_API const TVector<FrameGraphNodePtr>& GetGraph() const { return m_graph; }
 		SAILOR_API bool HasPresentationIntent() const;
 		bool AreLocalShadowsEnabled() const { return m_bLocalShadowsEnabled; }
+		bool AreReflectionProbesEnabled() const { return m_bReflectionProbesEnabled; }
 
 		SAILOR_API void SetSampler(StringHash name, RHI::RHITexturePtr sampler);
 		SAILOR_API void SetRenderTarget(StringHash name, RHI::RHIRenderTargetPtr sampler);
@@ -167,6 +168,7 @@ namespace Sailor::RHI
 
 		bool m_bUsesCameraOutput = false;
 		bool m_bLocalShadowsEnabled = true;
+		bool m_bReflectionProbesEnabled = true;
 		Settings::GraphicsExtent m_cameraOutputExtent{0u, 0u};
 		Settings::EGraphicsQuality m_cameraQuality = Settings::EGraphicsQuality::Medium;
 		Settings::GraphicsQualityProfile m_cameraQualityProfile{};

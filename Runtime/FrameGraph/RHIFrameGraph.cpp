@@ -503,6 +503,10 @@ bool RHIFrameGraph::Build(const FrameGraphAsset& asset)
 		{
 			m_bLocalShadowsEnabled = pNewNode->IsOptionEnabled("LocalShadows"_h);
 		}
+		else if (name == "Environment"_h)
+		{
+			m_bReflectionProbesEnabled = pNewNode->IsOptionEnabled("ReflectionProbes"_h);
+		}
 
 		for (const auto& param : node.m_renderTargets)
 		{
@@ -547,6 +551,7 @@ void RHIFrameGraph::Clear()
 	m_renderTargets.Clear();
 	m_bUsesCameraOutput = false;
 	m_bLocalShadowsEnabled = true;
+	m_bReflectionProbesEnabled = true;
 	m_surfaces.Clear();
 	m_msaaSources.Clear();
 	m_msaaSurfaces.Clear();

@@ -13,7 +13,7 @@ glslCompute: |
 
   const float Epsilon = 0.00001;
 
-  #if defined(SAILOR_WEBGPU)
+  #if defined(SAILOR_WEBGPU) || defined(SAILOR_IOS)
   const uint NumSamples = 1024;
   #else
   const uint NumSamples = 64 * 1024;

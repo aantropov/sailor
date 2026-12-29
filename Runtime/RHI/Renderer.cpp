@@ -22,6 +22,7 @@
 #include "Tasks/Scheduler.h"
 #include "Memory/MemoryBlockAllocator.hpp"
 #include "FrameGraph/SkyNode.h"
+#include "FrameGraph/EnvironmentNode.h"
 #include "RHI/Fence.h"
 #include "RHI/ViewSubmissionResources.h"
 #if !defined(SAILOR_WEBGPU)
@@ -999,6 +1000,10 @@ bool Renderer::PushFrame(const Sailor::FrameState& frame)
 					{
 						skyNode->SetSkyParams(pass.m_skyParameters, pass.m_solarMinute);
 					}
+					else if (auto environment = pass.m_frameGraph->GetGraphNode("Environment"_h).DynamicCast<Framegraph::EnvironmentNode>())
+					{
+						environment->SelectEnvironmentMap(pass.m_skyParameters, pass.m_solarMinute);
+					}
 
 					// Bind BackBuffer if needed
 					pass.m_bUsesNativeOutput = pass.m_bWantsPresent && current->m_bHasSwapchainImage && (!m_pViewport || !m_pViewport->IsIconic());
@@ -1153,18 +1158,21 @@ void Renderer::CaptureSceneView(FrameSubmission& submission, const Sailor::Frame
 
 	auto lighting = world->GetECS<LightingECS>();
 	const uint32_t firstCaptureCamera = static_cast<uint32_t>(rhiSceneView->m_cameras.Num());
-	submission.m_reflections = lighting->GetLocalReflectionState();
-	if (submission.m_reflections)
+	if (submission.m_frameGraph->AreReflectionProbesEnabled())
 	{
-		submission.m_reflectionCapture = submission.m_reflections->Capture(rhiSceneView);
-	}
-	if (auto* reflections = world->GetECS<ReflectionsECS>())
-	{
-		submission.m_reflectionProbes = reflections->GetRenderState();
-		if (submission.m_reflectionProbes)
+		submission.m_reflections = lighting->GetLocalReflectionState();
+		if (submission.m_reflections)
 		{
-			rhiSceneView->m_reflections = submission.m_reflectionProbes->GetSnapshot();
-			submission.m_probeCaptures = submission.m_reflectionProbes->Capture(rhiSceneView);
+			submission.m_reflectionCapture = submission.m_reflections->Capture(rhiSceneView);
+		}
+		if (auto* reflections = world->GetECS<ReflectionsECS>())
+		{
+			submission.m_reflectionProbes = reflections->GetRenderState();
+			if (submission.m_reflectionProbes)
+			{
+				rhiSceneView->m_reflections = submission.m_reflectionProbes->GetSnapshot();
+				submission.m_probeCaptures = submission.m_reflectionProbes->Capture(rhiSceneView);
+			}
 		}
 	}
 	if (rhiSceneView->m_cameras.Num() > firstCaptureCamera)

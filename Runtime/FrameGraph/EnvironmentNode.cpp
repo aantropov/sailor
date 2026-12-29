@@ -14,10 +14,40 @@
 #include "FrameGraph/EnvironmentSource.h"
 #include "AssetRegistry/AssetRegistry.h"
 #include "Tasks/Tasks.h"
+#include <algorithm>
+#include <bit>
 
 using namespace Sailor;
 using namespace Sailor::RHI;
 using namespace Sailor::Framegraph;
+
+void EnvironmentNode::SelectEnvironmentMap(const SkyParameters& sky, int32_t solarMinute)
+{
+	// Use the actual solar elevation to keep the horizon in step with direct lighting.
+	StringHash parameter = "EnvironmentMap"_h;
+	if (solarMinute >= 0)
+	{
+		const float elevation = -sky.m_lightDirection.y;
+		if (elevation < 0.0f)
+		{
+			parameter = "EnvironmentMapNight"_h;
+		}
+		else if (elevation < 0.34202014f) // sin(20 degrees)
+		{
+			parameter = solarMinute < 720 ? "EnvironmentMapMorning"_h : "EnvironmentMapEvening"_h;
+		}
+	}
+	std::string_view path;
+	if (parameter != "EnvironmentMap"_h && (!TryGetString(parameter, path) || path.empty()))
+	{
+		parameter = "EnvironmentMap"_h;
+	}
+	if (m_mapParameter != parameter)
+	{
+		m_mapParameter = parameter;
+		MarkDirty();
+	}
+}
 
 bool EnvironmentNode::TryRestoreEnvironment(RHIFrameGraphPtr frameGraph,
 	const SkyEnvironmentKey& key, RHICubemapPtr rawCubemap)
@@ -107,7 +137,8 @@ void EnvironmentNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 		m_computeIrradianceBindings = driver->CreateShaderBindings();
 	}
 
-	if (!m_filter.Prepare() || !m_pComputeBrdfShader || !m_pComputeBrdfShader->IsReady() ||
+	const bool filterSheen = IsOptionEnabled("SheenFilter"_h);
+	if (!m_filter.Prepare(false, filterSheen) || !m_pComputeBrdfShader || !m_pComputeBrdfShader->IsReady() ||
 		!m_pComputeIrradianceShader || !m_pComputeIrradianceShader->IsReady())
 	{
 		commands->EndDebugRegion(commandList);
@@ -159,12 +190,25 @@ void EnvironmentNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 	if (m_bIsDirty)
 	{
 		std::string environmentMap;
-		TryGetString("EnvironmentMap"_h, environmentMap);
+		TryGetString(m_mapParameter, environmentMap);
+		uint32_t mapSize = EnvMapSize;
+		if (m_floatParams.ContainsKey("CubemapSize"_h))
+		{
+			const float size = GetFloat("CubemapSize"_h);
+			if (size >= 16.0f && size <= float(EnvMapSize))
+			{
+				mapSize = std::bit_floor(static_cast<uint32_t>(size));
+			}
+		}
+		const uint32_t mapLevels = std::bit_width(mapSize);
 		TRefPtr<SkyNode> skyNode;
 		SkyParameters skyParameters;
 		if (environmentMap.empty())
 		{
-			if (auto node = frameGraph->GetGraphNode("Sky"_h)) skyNode = node.DynamicCast<SkyNode>();
+			if (auto node = frameGraph->GetGraphNode("Sky"_h))
+			{
+				skyNode = node.DynamicCast<SkyNode>();
+			}
 			if (skyNode && !skyNode->GetEnvironmentSkyParams(skyParameters))
 			{
 				commands->EndDebugRegion(commandList);
@@ -217,8 +261,8 @@ void EnvironmentNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 				return;
 			}
 
-			rawEnvCubemap = RHI::Renderer::GetDriver()->CreateCubemap(ivec2(EnvMapSize, EnvMapSize),
-				EnvMapLevels,
+			rawEnvCubemap = RHI::Renderer::GetDriver()->CreateCubemap(ivec2(mapSize),
+				mapLevels,
 				RHI::EFormat::R16G16B16A16_SFLOAT,
 				RHI::ETextureFiltration::Linear,
 				RHI::ETextureClamping::Clamp,
@@ -258,7 +302,7 @@ void EnvironmentNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 				commands->EndDebugRegion(commandList);
 				return;
 			}
-			rawEnvCubemap = driver->CreateCubemap(ivec2(EnvMapSize), EnvMapLevels,
+			rawEnvCubemap = driver->CreateCubemap(ivec2(mapSize), mapLevels,
 				EFormat::R16G16B16A16_SFLOAT, ETextureFiltration::Linear, ETextureClamping::Clamp, usage);
 			if (!rawEnvCubemap)
 			{
@@ -307,9 +351,9 @@ void EnvironmentNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 			driver->SetDebugName(map, name);
 			return true;
 		};
-		if (!create(envCubemap, "g_envCubemap"_h, EnvMapSize, EnvMapLevels) ||
+		if (!create(envCubemap, "g_envCubemap"_h, mapSize, mapLevels) ||
 			!create(irradianceCubemap, "g_irradianceCubemap"_h, IrradianceMapSize, 1u) ||
-			!create(sheenEnvCubemap, "g_sheenEnvCubemap"_h, SheenEnvMapSize, SheenEnvMapLevels))
+			(filterSheen && !create(sheenEnvCubemap, "g_sheenEnvCubemap"_h, SheenEnvMapSize, SheenEnvMapLevels)))
 		{
 			commands->EndDebugRegion(commandList);
 			return;
@@ -321,6 +365,10 @@ void EnvironmentNode::Process(RHIFrameGraphPtr frameGraph, RHI::RHICommandListPt
 		{
 			commands->EndDebugRegion(commandList);
 			return;
+		}
+		if (!filterSheen)
+		{
+			sheenEnvCubemap = envCubemap;
 		}
 		sheenEnvCubemap->ForceSetDefaultLayout(EImageLayout::ShaderReadOnlyOptimal);
 
