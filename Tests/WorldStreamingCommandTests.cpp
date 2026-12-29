@@ -782,8 +782,129 @@ namespace Sailor::Tests
 		Manifest parsed;
 		std::string parsedDiagnostic;
 		Require(ParseManifest(YAML::Dump(controllerManifest), parsed, parsedDiagnostic) && parsed.m_chunks.Num() == 1 &&
-			parsed.m_chunks[0].m_proxyFar.m_world == chunk.m_proxyFar.m_world,
+			parsed.m_gridCellSize == 0 && parsed.m_chunks[0].m_proxyFar.m_world == chunk.m_proxyFar.m_world,
 			"shipping manifest schema must parse all three prepared representations");
+		{
+			auto grid = ManifestDocument(manifest);
+			grid["hysteresis"] = 8;
+			for (const auto* invalid : { "0", "-1", "16", "15", ".inf", ".nan", "invalid" })
+			{
+				grid["gridCellSize"] = invalid;
+				Require(!ParseManifest(YAML::Dump(grid), parsed, parsedDiagnostic) && !parsedDiagnostic.empty(),
+					"an explicit grid size must be finite, positive and greater than twice the hysteresis");
+			}
+			grid["gridCellSize"] = 32;
+			grid["hysteresis"] = 2;
+			grid["chunks"][0]["min"] = glm::vec3(-128, -1, -3);
+			grid["chunks"][0]["max"] = glm::vec3(128, 1, 5);
+			Require(ParseManifest(YAML::Dump(grid), parsed, parsedDiagnostic), "32 metre grid must parse");
+			const auto& wide = parsed.m_chunks[0];
+			const auto detail = [&](float x, float z)
+			{
+				return SelectDetail(parsed, wide, { x, 0, z }, EChunkDetail::Unloaded);
+			};
+			Require(detail(-160, 32) == EChunkDetail::Full && detail(159, -32) == EChunkDetail::Full &&
+				detail(-161, 0) == EChunkDetail::ProxyFar && detail(160, 0) == EChunkDetail::ProxyFar &&
+				detail(191, -64) == EChunkDetail::ProxyFar && detail(192, 0) == EChunkDetail::Unloaded &&
+				detail(-193, 0) == EChunkDetail::Unloaded && detail(0, -65) == EChunkDetail::Unloaded,
+				"wide layers must use the nearest occupied cell, with an exclusive maximum and a single owner on the narrow axis");
+			parsed.m_bUseNeighborProxies = true;
+			Require(detail(-128, 0) == EChunkDetail::Full && detail(127, 0) == EChunkDetail::Full &&
+				detail(-129, -1) == EChunkDetail::Proxy && detail(128, 32) == EChunkDetail::Proxy &&
+				detail(160, 32) == EChunkDetail::ProxyFar && detail(192, 0) == EChunkDetail::Unloaded,
+				"a wide mesh must remain full throughout its footprint and use both HLODs outside it");
+			grid["hysteresis"] = 8;
+			// The centre (-1, 130) belongs to (-1, 1). Neither AABB corner occupies that cell.
+			grid["gridCellSize"] = 128;
+			grid["chunks"][0]["min"] = glm::vec3(-12, -1, 116);
+			grid["chunks"][0]["max"] = glm::vec3(10, 1, 144);
+			Require(ParseManifest(YAML::Dump(grid), parsed, parsedDiagnostic) && parsed.m_gridCellSize == 128 &&
+				parsed.m_hysteresis == 8, "version 1 must support a grid alongside distance settings");
+			const auto& cell = parsed.m_chunks[0];
+			Require(SelectDetail(parsed, cell, { 127, 9000, 0 }, EChunkDetail::Unloaded) == EChunkDetail::Full &&
+				SelectDetail(parsed, cell, { 128, 0, -1 }, EChunkDetail::Full) == EChunkDetail::ProxyFar &&
+				SelectDetail(parsed, cell, { 256, 0, 0 }, EChunkDetail::ProxyFar) == EChunkDetail::Unloaded,
+				"stateless grid selection must floor XZ and use square rings regardless of altitude or resident detail");
+			streamer.SetManifest(parsed);
+			const auto beforeGrid = streamer.GetStatistics();
+			settle({ 0, 0, 0 }, EChunkDetail::Full);
+			settle({ 135.75f, 9000, -8 }, EChunkDetail::Full);
+			const auto inside = streamer.GetStatistics();
+			Require(inside.m_liveRoots == 1 && inside.m_publications == beforeGrid.m_publications + 1 &&
+				inside.m_unloads == beforeGrid.m_unloads && !inside.m_queuedChunks,
+				"altitude and motion inside the expanded cell must not churn a published full-detail root");
+			// Crossing +X must not also move Z, even while Z is just below zero.
+			settle({ 136, 0, -1 }, EChunkDetail::ProxyFar);
+			settle({ 120, 0, -1 }, EChunkDetail::ProxyFar);
+			settle({ 119.75f, 0, -1 }, EChunkDetail::Full);
+			settle({ 0, 0, -8.25f }, EChunkDetail::ProxyFar);
+			settle({ 0, 0, 8 }, EChunkDetail::Full);
+
+			grid.remove("fullDistance");
+			grid.remove("proxySwitchDistance");
+			grid.remove("proxyDistance");
+			grid["chunks"][0]["min"] = glm::vec3(116, -1, -12);
+			grid["chunks"][0]["max"] = glm::vec3(144, 1, 10);
+			Require(ParseManifest(YAML::Dump(grid), parsed, parsedDiagnostic),
+				"grid manifests must not require distance thresholds");
+			streamer.SetManifest(parsed);
+			// First observation must floor -1 to cell -1, not retain the previous manifest's cell 0.
+			settle({ -1, 0, 0 }, EChunkDetail::ProxyFar);
+			settle({ 8, 0, 0 }, EChunkDetail::Full);
+			settle({ -8, 0, 135.75f }, EChunkDetail::Full);
+			settle({ -8.25f, 0, 0 }, EChunkDetail::ProxyFar);
+			settle({ -8.25f, 0, 136 }, EChunkDetail::ProxyFar);
+			settle({ 8, 0, 136 }, EChunkDetail::ProxyFar);
+			settle({ 8, 0, 119.75f }, EChunkDetail::Full);
+			const auto beforeJump = streamer.GetStatistics();
+			const glm::vec3 jump(130, 0, 400);
+			Math::Frustum gridView;
+			gridView.ExtractFrustumPlanes(glm::translate(glm::mat4(1), jump), 1, 60, 0.1f, 700);
+			Require(gridView.ContainsPoint({ 130, 0, -1 }), "the distant grid cell must be visible to this camera");
+			streamer.Update(jump, &gridView);
+			const auto afterJump = streamer.GetStatistics();
+			Require(afterJump.m_unloads == beforeJump.m_unloads + 1 && afterJump.m_publications == beforeJump.m_publications &&
+				!afterJump.m_liveRoots && !afterJump.m_queuedChunks && !afterJump.m_pendingChunks &&
+				!afterJump.m_fullChunks && !afterJump.m_proxyChunks && !afterJump.m_farProxyChunks,
+				"jumping several cells must immediately evict even a visible chunk beyond the second ring");
+			streamer.Clear();
+			tick();
+
+			grid["gridCellSize"] = 64;
+			grid["hysteresis"] = 4;
+			grid["chunks"][0]["min"] = glm::vec3(-64, -1, 0);
+			grid["chunks"][0]["max"] = glm::vec3(0, 1, 64);
+			Require(ParseManifest(YAML::Dump(grid), parsed, parsedDiagnostic), "64 metre grid must parse");
+			parsed.m_bUseNeighborProxies = true;
+			for (int x = -3; x <= 3; ++x)
+			{
+				for (int z = -3; z <= 3; ++z)
+				{
+					const auto ring = (std::max)(std::abs(x), std::abs(z));
+					const EChunkDetail expected[] = { EChunkDetail::Full, EChunkDetail::Proxy,
+						EChunkDetail::ProxyFar, EChunkDetail::Unloaded };
+					const glm::vec3 observer(x * 64 - 32, 1000, z * 64 + 32);
+					Require(SelectDetail(parsed, parsed.m_chunks[0], observer, EChunkDetail::Full) == expected[ring],
+						"only the observer cell may select full detail, including across negative coordinates and corners");
+				}
+			}
+			streamer.SetManifest(parsed);
+			settle({ -32, 0, 32 }, EChunkDetail::Full);
+			const auto initial = streamer.GetStatistics();
+			settle({ 3.75f, 0, 67.75f }, EChunkDetail::Full);
+			Require(streamer.GetStatistics().m_publications == initial.m_publications,
+				"sub-margin diagonal movement must not reload the cell");
+			settle({ 4, 0, 68 }, EChunkDetail::Proxy);
+			settle({ -4, 0, 60 }, EChunkDetail::Proxy);
+			settle({ 68, 0, 68 }, EChunkDetail::ProxyFar);
+			settle({ 59.75f, 0, 32 }, EChunkDetail::Proxy);
+			settle({ -4.25f, 0, 32 }, EChunkDetail::Full);
+			Require(streamer.GetStatistics().m_publications == initial.m_publications + 4 &&
+				streamer.GetStatistics().m_liveRoots == 1 && resident,
+				"only actual ring transitions may replace a streamed root, preserving resident gameplay");
+			streamer.Clear();
+			tick();
+		}
 		std::ofstream(workspace / "Content" / "ControllerChunks.yaml") << controllerManifest;
 		Require(registry->ScanContentFolder() && registry->CompleteScanProcessing(),
 			"shipping manifest must be discoverable through the real Content resolver");

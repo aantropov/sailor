@@ -87,6 +87,10 @@ public sealed class WorldChunkPreparationTests : IDisposable
         Assert.Equal(2, result.SourceTriangles);
         var manifest = Read(result.Manifest);
         Assert.Equal("1", manifest["version"].ToString());
+        Assert.False(manifest.Children.ContainsKey("gridCellSize"));
+        Assert.Equal("256", manifest["fullDistance"].ToString());
+        Assert.Equal("768", manifest["proxySwitchDistance"].ToString());
+        Assert.Equal("1600", manifest["proxyDistance"].ToString());
         Assert.Equal("3", manifest["maxConcurrentLoads"].ToString());
         Assert.Equal("2", manifest["maxPublicationsPerFrame"].ToString());
         var chunk = (YamlMappingNode)((YamlSequenceNode)manifest["chunks"])[0];
@@ -103,6 +107,31 @@ public sealed class WorldChunkPreparationTests : IDisposable
         Assert.Equal(2, report.RootElement.GetProperty("proxyTriangles").GetInt32());
         await Assert.ThrowsAsync<InvalidOperationException>(() => _service.PrepareAsync(Content, null,
             new() { World = "Source.world", Output = "Generated/Chunks" }));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(3)]
+    public async Task GridStreamingUsesPartitionSizeAndOmitsDistanceThresholds(int hysteresis)
+    {
+        var result = await _service.PrepareAsync(Content, null, new()
+        {
+            World = "Source.world", UseGridStreaming = true, CellSize = 8, Hysteresis = hysteresis,
+            FullDistance = 0, ProxySwitchDistance = 0, ProxyDistance = float.NaN,
+            MaxConcurrentLoads = 4, MaxPublicationsPerFrame = 2,
+        });
+        var manifest = Read(result.Manifest);
+        Assert.Equal("1", manifest["version"].ToString());
+        Assert.Equal("8", manifest["gridCellSize"].ToString());
+        Assert.Equal(hysteresis.ToString(), manifest["hysteresis"].ToString());
+        Assert.Equal("4", manifest["maxConcurrentLoads"].ToString());
+        Assert.Equal("2", manifest["maxPublicationsPerFrame"].ToString());
+        Assert.False(manifest.Children.ContainsKey("fullDistance"));
+        Assert.False(manifest.Children.ContainsKey("proxySwitchDistance"));
+        Assert.False(manifest.Children.ContainsKey("proxyDistance"));
+        var chunks = (YamlSequenceNode)manifest["chunks"];
+        Assert.Equal(2, chunks.Children.Count);
+        Assert.Equal("cell-1-0", chunks[1]["name"].ToString());
     }
 
     [Fact]
@@ -185,6 +214,11 @@ public sealed class WorldChunkPreparationTests : IDisposable
             options with { MaxPublicationsPerFrame = 0 },
             options with { ProxyDistance = 768 },
             options with { Hysteresis = 256 },
+            options with { UseGridStreaming = true, CellSize = 8, Hysteresis = 4 },
+            options with { UseGridStreaming = true, Hysteresis = -1 },
+            options with { UseGridStreaming = true, Hysteresis = float.NaN },
+            options with { UseGridStreaming = true, CellSize = 0, Hysteresis = 0 },
+            options with { UseGridStreaming = true, MaxConcurrentLoads = 0 },
             options with { World = "Missing.world" },
             options with { Output = "../Outside" },
         })

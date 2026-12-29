@@ -62,22 +62,39 @@ namespace Sailor::WorldStreaming
 			{
 				throw std::runtime_error("unsupported world chunk manifest version");
 			}
-			result.m_fullDistance = root["fullDistance"].as<float>();
-			result.m_proxySwitchDistance = root["proxySwitchDistance"].as<float>();
-			result.m_proxyDistance = root["proxyDistance"].as<float>();
 			result.m_hysteresis = root["hysteresis"].as<float>();
 			result.m_maxConcurrentLoads = root["maxConcurrentLoads"].as<uint32_t>(2);
 			result.m_maxPublicationsPerFrame = root["maxPublicationsPerFrame"].as<uint32_t>(1);
-			if (!std::isfinite(result.m_fullDistance) || !std::isfinite(result.m_proxyDistance) ||
-				!std::isfinite(result.m_proxySwitchDistance) ||
-				!std::isfinite(result.m_hysteresis) || result.m_hysteresis < 0.0f ||
-				result.m_fullDistance <= result.m_hysteresis ||
-				result.m_proxySwitchDistance <= result.m_fullDistance + result.m_hysteresis ||
-				result.m_proxyDistance <= result.m_proxySwitchDistance + result.m_hysteresis ||
+			if (!std::isfinite(result.m_hysteresis) || result.m_hysteresis < 0.0f ||
 				result.m_maxConcurrentLoads == 0 || result.m_maxConcurrentLoads > 32 ||
 				result.m_maxPublicationsPerFrame == 0 || result.m_maxPublicationsPerFrame > 32)
 			{
-				throw std::runtime_error("invalid world chunk distances or frame budgets");
+				throw std::runtime_error("invalid world chunk hysteresis or frame budgets");
+			}
+			if (const auto grid = root["gridCellSize"])
+			{
+				result.m_gridCellSize = grid.as<float>();
+				if (!std::isfinite(result.m_gridCellSize) || result.m_gridCellSize <= 2.0f * result.m_hysteresis)
+				{
+					throw std::runtime_error("gridCellSize must be finite and greater than twice the hysteresis");
+				}
+#if defined(SAILOR_IOS)
+				result.m_bUseNeighborProxies = true;
+#endif
+			}
+			else
+			{
+				result.m_fullDistance = root["fullDistance"].as<float>();
+				result.m_proxySwitchDistance = root["proxySwitchDistance"].as<float>();
+				result.m_proxyDistance = root["proxyDistance"].as<float>();
+				if (!std::isfinite(result.m_fullDistance) || !std::isfinite(result.m_proxyDistance) ||
+					!std::isfinite(result.m_proxySwitchDistance) ||
+					result.m_fullDistance <= result.m_hysteresis ||
+					result.m_proxySwitchDistance <= result.m_fullDistance + result.m_hysteresis ||
+					result.m_proxyDistance <= result.m_proxySwitchDistance + result.m_hysteresis)
+				{
+					throw std::runtime_error("invalid world chunk distances");
+				}
 			}
 			if (!root["chunks"].IsSequence())
 			{
@@ -117,6 +134,64 @@ namespace Sailor::WorldStreaming
 			diagnostic = error.what();
 			return false;
 		}
+	}
+
+	glm::dvec2 ObserverCell(const Manifest& manifest, const glm::vec3& observer, const glm::dvec2* previous)
+	{
+		const double size = manifest.m_gridCellSize;
+		const double margin = manifest.m_hysteresis;
+		// Hold each axis independently so crossing X cannot release Z inside its dead band.
+		const auto axis = [&](double position, int index)
+		{
+			if (previous)
+			{
+				const double cell = (*previous)[index];
+				if (position >= cell * size - margin && position < (cell + 1.0) * size + margin)
+				{
+					return cell;
+				}
+			}
+			return std::floor(position / size);
+		};
+		return { axis(observer.x, 0), axis(observer.z, 1) };
+	}
+
+	EChunkDetail SelectGridDetail(const Manifest& manifest, const Chunk& chunk, const glm::dvec2& cell)
+	{
+		// A small boundary object belongs to one cell. A wide, indivisible mesh
+		// (e.g. terrain) must remain available even far from its midpoint.
+		const double size = manifest.m_gridCellSize;
+		const auto gap = [size](double low, double high, double observer)
+		{
+			if (high - low <= size)
+			{
+				return std::abs(std::floor((low + high) / (2.0 * size)) - observer);
+			}
+			const double first = std::floor(low / size);
+			const double last = std::ceil(high / size) - 1.0;
+			return (std::max)({ first - observer, observer - last, 0.0 });
+		};
+		const double ring = (std::max)(gap(chunk.m_min.x, chunk.m_max.x, cell.x),
+			gap(chunk.m_min.z, chunk.m_max.z, cell.y));
+		if (ring == 0.0)
+		{
+			return EChunkDetail::Full;
+		}
+		if (ring == 1.0)
+		{
+			return manifest.m_bUseNeighborProxies ? EChunkDetail::Proxy : EChunkDetail::Full;
+		}
+		return ring == 2.0 ? EChunkDetail::ProxyFar : EChunkDetail::Unloaded;
+	}
+
+	EChunkDetail SelectDetail(const Manifest& manifest, const Chunk& chunk,
+		const glm::vec3& position, EChunkDetail resident)
+	{
+		if (manifest.m_gridCellSize > 0.0f)
+		{
+			return SelectGridDetail(manifest, chunk, ObserverCell(manifest, position, nullptr));
+		}
+		return SelectDetail(manifest, DistanceToChunk(chunk, position), resident);
 	}
 
 	float DistanceToChunk(const Chunk& chunk, const glm::vec3& position)
