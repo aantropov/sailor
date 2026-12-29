@@ -1,6 +1,7 @@
 #include "Platform/FileSystem.h"
 #include "AssetRegistry/AssetRegistry.h"
 #include "Core/FileRevision.h"
+#include "Core/Localization.h"
 #include "Support/TempDirectory.h"
 #include "Workspace/WorkspacePathEncoding.h"
 #include "Workspace/WorkspacePackage.h"
@@ -236,6 +237,82 @@ namespace
 		Require(!WriteZipArchive(source, source / "inside.zip", compression, diagnostic), "recursive archive output must be rejected");
 	}
 
+	void TestLocalizedContent()
+	{
+		Tests::TempDirectory fixture("localization");
+		const auto root = fixture.Path("translations");
+		std::filesystem::create_directory(root);
+		Save(root / "en.yaml", "menu.resume: Resume\n");
+		Require(Localization(root, "fr-FR").Get("menu.resume"_h) == "Resume", "unknown locale uses fallback");
+		const auto package = fixture.Path("content.bundle");
+		Save(package, RawZip({
+			{ "en.yaml", "menu.resume: Continue\nmenu.new: Start\n" },
+			{ "ru.yaml", "menu.resume: Продолжить\nlevel: '007'\n" },
+			{ "ru-ru.yaml", "level: '008'\n" },
+			{ "de.yaml", "menu.new: Spiel\nmenu.new: Starten\n" },
+			{ "it.yaml", "menu: [Inizia]\n" }
+		}));
+		std::string diagnostic;
+		auto mount = MountZipArchive(root, package, diagnostic);
+		Require(static_cast<bool>(mount), diagnostic);
+		const Localization text(root, "RU_ru.UTF-8");
+		Require(text.Language() == "ru-ru" && text.Get("menu.resume"_h) == "Продолжить" &&
+			text.Get("menu.new"_h) == "Start" && text.Get("level"_h) == "008" &&
+			text.Find("missing") == nullptr, "language and region overlay the archived dictionary by tag");
+		Require(Localization(root, "ru-UA").Language() == "ru" && Localization(root, "../ru").Language() == "en",
+			"locale selection must stay inside the dictionary directory");
+		for (const auto id : { "de", "it" })
+		{
+			bool rejected = false;
+			try
+			{
+				const Localization invalid(root, id);
+			}
+			catch (const std::runtime_error&)
+			{
+				rejected = true;
+			}
+			Require(rejected, "duplicate or non-scalar translations must fail");
+		}
+	}
+
+	void TestMultipleMountsAndAliases()
+	{
+		Tests::TempDirectory fixture("zip-lookup");
+		const auto engine = fixture.Path("Engine");
+		const auto game = fixture.Path("Game");
+		const auto cache = fixture.Path("Cache");
+		const auto engineZip = fixture.Path("Engine.bundle");
+		const auto gameZip = fixture.Path("Content.bundle");
+		std::filesystem::create_directories(game / "Content");
+		std::filesystem::create_directories(cache / "TextureMips");
+		Save(engineZip, RawZip({{"entry", "engine"}}));
+		Save(gameZip, RawZip({{"entry", "game"}}));
+		Save(cache / "TextureMips" / "entry", "local");
+		std::string diagnostic, text;
+		auto first = MountZipArchive(engine, engineZip, diagnostic);
+		Require(static_cast<bool>(first), diagnostic);
+		auto second = MountZipArchive(game / "Content", gameZip, diagnostic);
+		Require(static_cast<bool>(second), diagnostic);
+		Require(ReadText(game / "Content" / "entry", text) && text == "game" &&
+			ReadText(engine / "entry", text) && text == "engine", "each archive must resolve its own paths");
+		Require(ReadText(cache / "TextureMips" / "entry", text) && text == "local" &&
+			!IsReadOnly(cache / "TextureMips" / "new"), "the loose mip cache must remain writable");
+#if !defined(_WIN32)
+		const auto alias = fixture.Path("Alias");
+		std::filesystem::create_directory_symlink(game, alias);
+		std::filesystem::create_directory_symlink(cache, game / "Content" / "escape");
+		Require(ReadText(alias / "Content" / "entry", text) && text == "game",
+			"an alias of the second archive's parent must resolve the mount");
+		Require(!ReadText(alias / "Content" / "escape" / "TextureMips" / "entry", text) &&
+			IsReadOnly(alias / "Content" / "escape" / "new"), "a loose link inside a mount must stay hidden");
+		std::filesystem::remove(alias);
+		std::filesystem::create_directory_symlink(cache, alias);
+		Require(ReadText(alias / "TextureMips" / "entry", text) && text == "local" &&
+			!IsReadOnly(alias / "Content" / "entry"), "retargeting a native link must not reuse a stale mount");
+#endif
+	}
+
 	void TestInvalidArchives()
 	{
 		Tests::TempDirectory fixture("invalid-zip");
@@ -286,6 +363,57 @@ namespace
 		corrupted.resize(corrupted.size() - 15);
 		Save(zip, corrupted);
 		Require(!MountZipArchive(root, zip, diagnostic), "truncated ZIP directories must fail to mount");
+	}
+
+	void TestSharedPackagePayload()
+	{
+		Tests::TempDirectory fixture("catalog-alias");
+		const auto game = fixture.Path("game");
+		std::filesystem::create_directories(game);
+		const auto first = FileId::CreateNewFileId();
+		const auto second = FileId::CreateNewFileId();
+		const auto red = CreateAssetInfoMetadata<AssetInfo>(first, "payload.txt");
+		const auto blue = CreateAssetInfoMetadata<AssetInfo>(second, "payload.txt");
+		YAML::Node catalog;
+		catalog["version"] = 1;
+		auto owner = catalog["assets"][first.ToString()];
+		owner["path"] = "payload.txt";
+		owner["alias"] = "original/red.txt";
+		owner["metadata"] = red;
+		auto sampler = catalog["assets"][second.ToString()];
+		sampler["path"] = "payload.txt";
+		sampler["meta"] = "variant.txt.asset";
+		sampler["alias"] = "original/blue.txt";
+		sampler["metadata"] = blue;
+		Save(game / "Content.bundle", RawZip({{"assets.yaml", "version: 1\nassets: {}\n"}}));
+		Save(game / "TextureMips.bundle", RawZip({{"assets.yaml", YAML::Dump(catalog)},
+			{"payload.txt", "shared"}, {"payload.txt.asset", YAML::Dump(red)}, {"variant.txt.asset", YAML::Dump(blue)}}));
+		Save(game / "GamePackage.json", nlohmann::json{{"packageVersion", 1}, {"packageId", NewPackageId()},
+			{"initialCache", nullptr}, {"archives", {{{"root", "Content"}, {"file", "Content.bundle"}},
+			{{"root", "Bundles/TextureMips"}, {"file", "TextureMips.bundle"}}}}}.dump());
+		const auto resolved = Workspace::ResolveWorkspaceContext(game);
+		Require(resolved.IsSuccess(), resolved.m_message);
+		TVector<ArchiveMountPtr> mounts;
+		std::string diagnostic;
+		Require(Workspace::MountPackageContent(resolved.m_context, mounts, diagnostic) && mounts.Num() == 2, diagnostic);
+		Tests::TaskTestApp app;
+		auto& scheduler = app.GetScheduler();
+		scheduler.Initialize();
+		AssetRegistry registry(resolved.m_context, &scheduler);
+		App::AddSubmodule(TSubmodule<DefaultAssetInfoHandler>::Make(&registry));
+		Require(registry.LoadCatalog(mounts, diagnostic), diagnostic);
+		Require(registry.GetOrLoadFile("original/blue.txt") == second &&
+			registry.GetOrLoadFile("original/red.txt") == first && registry.GetOrLoadFile("payload.txt") == first,
+			"original names must select the correct asset even when both use the same physical payload");
+		const auto* a = registry.GetAssetInfoPtr(first);
+		const auto* b = registry.GetAssetInfoPtr(second);
+		Require(a && b && a != b && a->GetAssetFilepath() == b->GetAssetFilepath() &&
+			a->GetVirtualMetaFilepath() == "payload.txt.asset" && b->GetVirtualMetaFilepath() == "variant.txt.asset",
+			"coalescing cooked bytes must retain distinct metadata per asset");
+		std::string text;
+		Require(registry.ReadContentText("original/blue.txt", text) && text == "shared",
+			"an original path must read from the separate mounted payload");
+		App::RemoveSubmodule<DefaultAssetInfoHandler>();
 	}
 
 	void TestPackagedWorkspace()
@@ -492,8 +620,11 @@ int main()
 		{
 			TestCompressionAndMount(compression);
 		}
+		TestLocalizedContent();
+		TestMultipleMountsAndAliases();
 		TestInvalidArchives();
 		TestPackagedWorkspace();
+		TestSharedPackagePayload();
 		TestInitialCache();
 		std::cout << "Archive filesystem behavior passed\n";
 		return 0;

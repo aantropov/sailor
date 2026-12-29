@@ -130,44 +130,71 @@ namespace
 		{
 			return {};
 		}
+		const auto setRelative = [&](const std::filesystem::path& logicalRoot)
+		{
+			// Windows prefixes compare without case sensitivity. lexically_relative
+			// would compare those same components case-sensitively.
+			auto component = candidate.begin();
+			for (auto it = logicalRoot.begin(); it != logicalRoot.end(); ++it)
+			{
+				++component;
+			}
+			std::filesystem::path tail;
+			for (; component != candidate.end(); ++component)
+			{
+				tail /= *component;
+			}
+			relative = Workspace::PathToUtf8(tail);
+		};
+
+		// A direct hit in the game archive must not walk every parent on disk
+		// just because the engine archive was mounted first.
 		for (const auto& mount : candidates)
 		{
-			std::filesystem::path logicalRoot = mount->GetRoot();
-			bool within = Workspace::IsPathWithin(logicalRoot, candidate);
-			if (!within)
+			if (Workspace::IsPathWithin(mount->GetRoot(), candidate))
 			{
-				// Resolve aliases leading to a mount, but never follow loose symlinks
-				// underneath it: the archive owns that whole namespace.
-				auto prefix = candidate.root_path();
-				for (const auto& part : candidate.relative_path())
+				setRelative(mount->GetRoot());
+				return mount;
+			}
+		}
+
+		// Resolve aliases once per prefix for all mounts. Stop at the mount
+		// boundary so loose symlinks underneath cannot redirect archive reads.
+		auto prefix = candidate.root_path();
+#if !defined(_WIN32)
+		bool hasAlias = false;
+#endif
+		for (const auto& part : candidate.relative_path())
+		{
+			prefix /= part;
+#if !defined(_WIN32)
+			if (!hasAlias)
+			{
+				const auto status = std::filesystem::symlink_status(prefix, error);
+				if (error || !std::filesystem::exists(status))
 				{
-					prefix /= part;
-					const auto resolved = std::filesystem::weakly_canonical(prefix, error);
-					if (!error && Workspace::IsPathWithin(logicalRoot, resolved) &&
-						Workspace::IsPathWithin(resolved, logicalRoot))
-					{
-						logicalRoot = prefix;
-						within = true;
-						break;
-					}
+					break;
+				}
+				hasAlias = std::filesystem::is_symlink(status);
+				if (!hasAlias)
+				{
+					continue;
 				}
 			}
-			if (within)
+#endif
+			const auto resolved = std::filesystem::weakly_canonical(prefix, error);
+			if (error)
 			{
-				// IsPathWithin compares Windows prefixes without case sensitivity;
-				// lexically_relative would compare those same components case-sensitively.
-				auto component = candidate.begin();
-				for (auto rootComponent = logicalRoot.begin(); rootComponent != logicalRoot.end(); ++rootComponent)
+				continue;
+			}
+			for (const auto& mount : candidates)
+			{
+				if (Workspace::IsPathWithin(mount->GetRoot(), resolved) &&
+					Workspace::IsPathWithin(resolved, mount->GetRoot()))
 				{
-					++component;
+					setRelative(prefix);
+					return mount;
 				}
-				std::filesystem::path tail;
-				for (; component != candidate.end(); ++component)
-				{
-					tail /= *component;
-				}
-				relative = Workspace::PathToUtf8(tail);
-				return mount;
 			}
 		}
 		return {};
