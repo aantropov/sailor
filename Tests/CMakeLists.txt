@@ -41,6 +41,9 @@ target_link_libraries(ImGuiDrawDataSnapshotTests PRIVATE Sailor::Runtime imgui::
 add_test(NAME ImGuiDrawDataSnapshotTests COMMAND ImGuiDrawDataSnapshotTests)
 
 add_executable(InputContractTests InputContractTests.cpp)
+if(APPLE)
+    target_sources(InputContractTests PRIVATE "${SAILOR_RUNTIME_DIR}/Platform/iOS/Window.cpp")
+endif()
 target_compile_features(InputContractTests PRIVATE cxx_std_20)
 target_include_directories(InputContractTests PRIVATE ${SAILOR_RUNTIME_DIR})
 target_link_libraries(InputContractTests PRIVATE Sailor::Runtime)
