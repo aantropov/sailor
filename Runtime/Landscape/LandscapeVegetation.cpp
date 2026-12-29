@@ -89,12 +89,8 @@ namespace Sailor::LandscapeInternal
 			return data.m_bVegetationAssetLoaded;
 		}
 
-		const uint64_t instanceCount = loaded.GetInstanceCount();
 		data.m_vegetationAssetData = std::move(loaded);
 		data.m_bVegetationAssetLoaded = true;
-		SAILOR_LOG("LandscapeECS: loaded %llu instances from vegetation asset %s.",
-			static_cast<unsigned long long>(instanceCount),
-			data.m_vegetationAsset.ToString().c_str());
 		return true;
 	}
 
